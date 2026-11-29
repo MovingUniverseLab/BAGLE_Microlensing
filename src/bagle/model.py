@@ -19385,6 +19385,228 @@ class BSPL_PhotAstromParam3(PSPL_Param):
         return
 
 
+class BSPL_PhotAstromParam8(PSPL_Param):
+    """BSPL model for astrometry and photometry, with no orbital motion.
+
+    The binary source analog of :class:`PSPL_PhotAstromParam8`. Same as
+    :class:`BSPL_PhotAstromParam3` except the microlensing parallax is
+    sampled as an amplitude and direction,
+    :math:`\\log_{10}\\pi_E` and :math:`\\phi_{\\mu_\\mathrm{rel}}`,
+    and the sign of ``u0_amp`` is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}`, so
+
+    .. math::
+
+        (\\pi_{E,E},\\,\\pi_{E,N})
+        = 10^{\\log_{10}\\pi_E}\\,(\\sin\\phi,\\,\\cos\\phi)
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The two sources share the same proper motion and keep a
+    fixed separation vector (static binary).
+
+    Note the attributes, RA (raL) and Dec (decL) are required
+    if you are calculating a model with parallax.
+
+    Attributes
+    ----------
+    t0: float
+        Time (MJD.DDD) of closest projected approach between the lens and
+        the source primary, as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and the source primary on the
+        plane of the sky at closest approach in units of thetaE. Positive
+        when the source primary lies along :math:`(\\cos\\phi, -\\sin\\phi)`
+        from the lens; negative when it lies along
+        :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_thetaE : float
+        log10 of the Einstein radius in mas.
+    piS : float
+        Amplitude of the parallax (1AU/dS) of the source. (mas)
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    xS0_E : array
+        R.A. of source primary position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    xS0_N : array
+        Dec. of source primary position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    muS_E : float
+        RA Source proper motion (mas/yr)
+        Identical proper motions are assumed for the source primary and secondary.
+    muS_N : float
+        Dec Source proper motion (mas/yr)
+        Identical proper motions are assumed for the source primary and secondary.
+    sep: float
+        Angular separation of the source secondary from the
+        source primary (mas).
+    alpha: float
+        Angle made between the binary source axis and North;
+        measured in degrees East of North.
+    fratio_bin: float
+        Flux ratio of secondary flux / primary flux. One entry per filter.
+    mag_base : array or list
+        Photometric magnitude of the base. This must be passed in as a
+        list or array, with one entry for each photometric filter.
+        Note that
+            :math:`flux_{base} = f_{src1} + f_{src2} + f_{blend}`
+    b_sff: array or list
+        The ratio of the source flux to the total (source + neighbors + lens)
+        :math:`b_sff = (f_{S1} + f_{S2}) / (f_{S1} + f_{s2} + f_L + f_N)`.
+        This must be passed in as a list or
+        array, with one entry for each photometric filter.
+    raL: float, optional
+        Right ascension of the lens in decimal degrees.
+    decL: float, optional
+        Declination of the lens in decimal degrees.
+    obsLocation: str or list[str], optional
+        The observers location for each photometric dataset (def=['earth'])
+        such as 'jwst' or 'spitzer'. Can be a single string if all observer
+        locations are identical. Otherwise, array of same length as mag_base
+        or b_sff (e.g. other photometric parameters).
+    """
+
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'log10_thetaE',
+        'piS',
+        'log10_piE',
+        'phi_muRel',
+        'xS0_E',
+        'xS0_N',
+        'muS_E',
+        'muS_N',
+        'sep',
+        'alpha',
+        'fratio_bin',
+        'mag_base',
+        'b_sff',
+    ]
+    filt_param_names = ['xS0_E', 'xS0_N', 'fratio_bin', 'mag_base', 'b_sff']
+    filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
+    additional_param_names = ['thetaE_amp', 'piE_E', 'piE_N',
+                              'mL', 'piL', 'piRel',
+                              'muL_E', 'muL_N',
+                              'muRel_E', 'muRel_N']
+
+    paramAstromFlag = True
+    paramPhotFlag = True
+    orbitFlag = False
+
+    def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
+                 log10_piE, phi_muRel,
+                 xS0_E, xS0_N,
+                 muS_E, muS_N,
+                 sep, alpha, fratio_bin,
+                 mag_base, b_sff,
+                 raL=None, decL=None, obsLocation='earth'):
+        self.t0 = t0  # time of closest approach for system=primary pos
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.log10_thetaE = log10_thetaE
+        self.thetaE_amp = 10 ** log10_thetaE
+        self.piS = piS
+        self.log10_piE = log10_piE
+        self.phi_muRel = phi_muRel  # degrees
+        self.xS0_E = xS0_E
+        self.xS0_N = xS0_N
+        self.muS = np.array([muS_E, muS_N])
+        self.mag_base = np.array(mag_base)
+        self.b_sff = np.array(b_sff)
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+
+        # Binary source parameters.
+        self.sep = sep  # mas
+        self.alpha = alpha
+        self.fratio_bin = np.array(fratio_bin)
+        self.alpha_rad = self.alpha * np.pi / 180.0
+
+        self.mag_src_pri = self.mag_base \
+                           - 2.5 * np.log10(self.b_sff) \
+                           + 2.5 * np.log10(1.0 + self.fratio_bin)
+        self.mag_src_sec = self.mag_base \
+                           - 2.5 * np.log10(self.b_sff) \
+                           + 2.5 * np.log10(1.0 + (1.0 / self.fratio_bin))
+
+        # Must call after setting parameters.
+        # This checks for proper parameter formatting.
+        super().__init__()
+
+        # Microlensing parallax vector from amplitude and direction.
+        self.phi_muRel_rad = np.deg2rad(phi_muRel)
+        self.piE_amp = 10 ** log10_piE
+        self.piE = self.piE_amp * np.array([np.sin(self.phi_muRel_rad),
+                                            np.cos(self.phi_muRel_rad)])
+        self.piE_E, self.piE_N = self.piE
+
+        # Derived quantities
+        self.beta = self.u0_amp * self.thetaE_amp
+        self.piRel = self.piE_amp * self.thetaE_amp
+        self.muRel_amp = self.thetaE_amp / (self.tE / days_per_year)
+        self.piL = self.piRel + self.piS
+
+        kappa_tmp = 4.0 * const.G / (const.c ** 2 * units.AU)
+        kappa = kappa_tmp.to(units.mas / units.Msun,
+                             equivalencies=units.dimensionless_angles()).value
+        self.mL = self.thetaE_amp ** 2 / (self.piRel * kappa)
+
+        # Calculate the distance to source and lens.
+        dL = (self.piL * units.mas).to(units.parsec,
+                                       equivalencies=units.parallax())
+        dS = (self.piS * units.mas).to(units.parsec,
+                                       equivalencies=units.parallax())
+        self.dL = dL.to('pc').value
+        self.dS = dS.to('pc').value
+
+        # Get the directional vectors.
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+        self.thetaE = self.thetaE_amp * self.thetaE_hat
+
+        # Calculate the relative proper motion vector.
+        self.muRel = self.muRel_amp * self.thetaE_hat
+        self.muRel_E, self.muRel_N = self.muRel
+        self.muL = self.muS - self.muRel
+        self.muL_E, self.muL_N = self.muL
+
+        # Trajectory-relative u0 sign (same as PSPL_PhotAstromParam8):
+        # u0_hat is thetaE_hat rotated by -90 deg, times sign(u0_amp).
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        # Angular separation vector between source and lens
+        # (vector from lens to source)
+        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
+
+        # Calculate the position of the lens on the sky at time, t0
+        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+
+        #####
+        # Derived binary source parameters.
+        #####
+        # Primary -- at origin
+        self.t0_pri = self.t0
+        self.xS0_pri = self.xS0
+        self.u0_amp_pri = self.u0_amp
+        self.u0_pri = self.u0
+
+        # Secondary
+        sep_vec = self.sep * np.array((np.sin(self.alpha_rad),
+                                       np.cos(self.alpha_rad)))  # mas
+
+        self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
+
+        return
+
+
 class BSPL_GP_PhotParam1(BSPL_PhotParam1):
     """BSPL model for photometry only, with GP.
 
@@ -31588,6 +31810,36 @@ class BSPL_PhotAstrom_Par_Param3(ModelClassABC,
                                  BSPL_PhotAstrom,
                                  BSPL_Parallax,
                                  BSPL_PhotAstromParam3):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
+class BSPL_PhotAstrom_noPar_Param8(ModelClassABC,
+                                   BSPL_PhotAstrom,
+                                   BSPL_noParallax,
+                                   BSPL_PhotAstromParam8):
+    """
+    Static binary source with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
+class BSPL_PhotAstrom_Par_Param8(ModelClassABC,
+                                 BSPL_PhotAstrom,
+                                 BSPL_Parallax,
+                                 BSPL_PhotAstromParam8):
+    """
+    Static binary source with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         startbases(self)

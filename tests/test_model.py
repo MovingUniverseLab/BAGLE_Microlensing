@@ -1273,6 +1273,61 @@ def test_pspl_photastrom_param8_matches_param7():
                                        p7.get_astrometry(t), atol=1e-12)
 
 
+def test_bspl_photastrom_param8_matches_param3():
+    """BSPL Param8 matches Param3 after u0_amp8 = u0_amp3 * sign(cos(phi))."""
+    raL = 17.5 * 15.0
+    decL = -30.0
+    t0 = 57650.0
+    tE = 80.0
+    log10_thetaE = np.log10(1.5)
+    piS = 0.125
+    piE_amp = 0.1
+    xS0_E, xS0_N = [0.0], [0.0]
+    muS_E, muS_N = -4.0, -4.0
+    sep, alpha = 2.0, 70.0
+    fratio_bin = [0.4]
+    mag_base = [19.0]
+    b_sff = [0.9]
+    t = np.linspace(t0 - 400, t0 + 400, 200)
+
+    for phi_muRel in [30.0, 120.0, 200.0, 269.5, 270.5, 330.0]:
+        phi_rad = np.deg2rad(phi_muRel)
+        piE_E = piE_amp * np.sin(phi_rad)
+        piE_N = piE_amp * np.cos(phi_rad)
+
+        for u0_amp3 in [0.2, -0.2]:
+            u0_amp8 = u0_amp3 * np.sign(np.cos(phi_rad))
+
+            for p3_cls, p8_cls, kw in [
+                (model.BSPL_PhotAstrom_Par_Param3,
+                 model.BSPL_PhotAstrom_Par_Param8,
+                 dict(raL=raL, decL=decL)),
+                (model.BSPL_PhotAstrom_noPar_Param3,
+                 model.BSPL_PhotAstrom_noPar_Param8,
+                 {}),
+            ]:
+                p3 = p3_cls(t0, u0_amp3, tE, log10_thetaE, piS,
+                            piE_E, piE_N, xS0_E, xS0_N, muS_E, muS_N,
+                            sep, alpha, fratio_bin, mag_base, b_sff, **kw)
+                p8 = p8_cls(t0, u0_amp8, tE, log10_thetaE, piS,
+                            np.log10(piE_amp), phi_muRel,
+                            xS0_E, xS0_N, muS_E, muS_N,
+                            sep, alpha, fratio_bin, mag_base, b_sff, **kw)
+
+                np.testing.assert_allclose(p8.piE, p3.piE, atol=1e-14)
+                np.testing.assert_allclose(p8.u0, p3.u0, atol=1e-14)
+                np.testing.assert_allclose(p8.xL0, p3.xL0, atol=1e-14)
+                np.testing.assert_allclose(p8.xS0_sec, p3.xS0_sec, atol=1e-14)
+                np.testing.assert_allclose(p8.mL, p3.mL, rtol=1e-12)
+                np.testing.assert_allclose(p8.get_photometry(t),
+                                           p3.get_photometry(t), rtol=1e-12)
+                np.testing.assert_allclose(p8.get_astrometry(t),
+                                           p3.get_astrometry(t), atol=1e-12)
+                np.testing.assert_allclose(
+                    p8.get_resolved_astrometry(t),
+                    p3.get_resolved_astrometry(t), atol=1e-12)
+
+
 def test_pspl_phot_param5_matches_param4():
     """Param5 matches Param4 after u0_amp5 = u0_amp4 * sign(cos(phi))."""
     raL = 17.5 * 15.0
