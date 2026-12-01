@@ -271,6 +271,147 @@ def _quintic_coeffs(w, z1, z2, m1, m2):
     return np.stack([a5, a4, a3, a2, a1, a0], axis=1)
 
 
+def stable_frame(z1, z2, m1, m2):
+    """
+    Frame of the cancellation-free binary-lens quintic.
+
+    NumPy twin of :func:`bagle.jax_physics.stable_frame` (Wang, Wang & Dong
+    2025, Eq. 6): origin at the centre of mass, lens axis along the real
+    axis, lengths in the Einstein radius of the total mass, heavier lens
+    ``a`` at ``-s f_b`` and lighter lens ``b`` at ``+s f_a``.
+
+    Parameters
+    ----------
+    z1, z2 : complex or ndarray, complex
+        Lens positions.
+    m1, m2 : float or ndarray
+        Lens masses (fractions or any common unit).
+
+    Returns
+    -------
+    cm : complex or ndarray
+        Centre of mass in the input frame.
+    e_hat : complex or ndarray
+        Unit vector from the heavier to the lighter lens.
+    s : float or ndarray
+        Lens separation in units of ``L``.
+    f_a, f_b : float or ndarray
+        Heavier and lighter mass fractions.
+    L : float or ndarray
+        Length unit, ``sqrt(m1 + m2)`` (1 for mass fractions).
+    """
+    # Label the lighter lens 'b' (it sits at the polynomial origin).
+    light2 = m2 <= m1
+    z_a = np.where(light2, z1, z2)
+    z_b = np.where(light2, z2, z1)
+    m_a = np.where(light2, m1, m2)
+    m_b = np.where(light2, m2, m1)
+
+    # Mass fractions and the Einstein radius of the total mass.
+    m_tot = m_a + m_b
+    f_a = m_a / m_tot
+    f_b = m_b / m_tot
+    L = np.sqrt(m_tot)
+
+    # Separation (units of L), axis direction and centre of mass.
+    sep = z_b - z_a
+    s = np.abs(sep) / L
+    e_hat = sep / np.abs(sep)
+    cm = f_a * z_a + f_b * z_b
+
+    return cm, e_hat, s, f_a, f_b, L
+
+
+def stable_quintic_coeffs(zeta, s, f_a, f_b):
+    """
+    Cancellation-free binary-lens quintic coefficients.
+
+    NumPy twin of :func:`bagle.jax_physics.stable_quintic_coeffs`: Wang,
+    Wang & Dong (2025, ApJS 276, 40), Eq. 6, as implemented in Twinkle
+    (``yield_lens_coef``). The polynomial is in ``eta = z - s f_a``, the
+    image position relative to the lighter lens, in the frame of
+    :func:`stable_frame`.
+
+    Parameters
+    ----------
+    zeta : ndarray, complex, shape (N,)
+        Source positions in the stable frame.
+    s : float
+        Lens separation (frame units).
+    f_a, f_b : float
+        Heavier and lighter mass fractions.
+
+    Returns
+    -------
+    coeffs : ndarray, complex, shape (N, 6)
+        ``[c5, c4, c3, c2, c1, c0]`` (high degree first).
+    """
+    # Source relative to the lighter lens and the paper's helper terms:
+    # v_c = conj(y) + s and v_p = 1 + s conj(y).
+    y = zeta - s * f_a
+    y_bar = np.conj(y)
+    y_re = y.real
+    y_im = y.imag
+    y_abs2 = y_re * y_re + y_im * y_im
+    t0 = f_b * s
+    v_c = np.conj(zeta) + t0
+    v_p = (1.0 - s * s) + s * v_c
+
+    # Coefficients high degree first; every term in c2 is O(q).
+    c5 = -y_bar * v_c
+    c4 = (y_abs2 - 1.0 - 2.0 * s * y_bar) * v_c + t0
+    c3 = ((2.0 * y - s) * (v_p * v_c + 2j * y_im - t0)
+          + (t0 - y) * 4j * y_im)
+    c2 = (v_p.real * (v_p.real * v_c.real + 1j * y_im * (1.0 - s * y_re))
+          + s * y_im * y_im * (2.0 + s * v_c)
+          + t0 * (2.0 * y_abs2 + s * (-y_re + 3j * y_im) - 1.0))
+    c1 = t0 * ((s + 2.0 * y) * v_p + s * (2j * s * y_im - f_b))
+    c0 = t0 * t0 * y
+
+    return np.stack([c5, c4, c3, c2, c1, c0], axis=-1)
+
+
+def _poly_newton(coeffs, roots, n_iter=2):
+    """
+    Newton polish of quintic roots on the polynomial itself.
+
+    Polishing on the polynomial keeps each root's identity. (A Newton step
+    on the lens equation can pull a ghost root onto a nearby real image and
+    count that image twice.)
+
+    Parameters
+    ----------
+    coeffs : ndarray, complex, shape (N, 6)
+        Coefficients, high degree first.
+    roots : ndarray, complex, shape (N, 5)
+        Roots to polish.
+    n_iter : int, optional
+        Number of Newton steps.
+
+    Returns
+    -------
+    roots : ndarray, complex, shape (N, 5)
+        Polished roots.
+    """
+    # Derivative coefficients 5 c5, 4 c4, ..., c1.
+    d_coeffs = coeffs[:, :-1] * np.arange(_N_IMG, 0, -1)
+
+    for _ in range(int(n_iter)):
+        # Horner evaluation of p and p' at every root; shape (N, 5).
+        p = np.zeros_like(roots)
+        for k in range(_N_IMG + 1):
+            p = p * roots + coeffs[:, k:k + 1]
+        dp = np.zeros_like(roots)
+        for k in range(_N_IMG):
+            dp = dp * roots + d_coeffs[:, k:k + 1]
+
+        # Newton step, skipped where p' vanishes.
+        step = np.where(dp != 0, p / np.where(dp != 0, dp, 1.0), 0.0)
+        roots = roots - step
+
+    return roots
+
+
 def _companion_roots(coeffs):
     """
     Roots of monic quintics via companion-matrix eigenvalues.
@@ -344,6 +485,56 @@ def _newton_polish(z, w, z1, z2, m1, m2, n_iter=2):
     return z
 
 
+def physical_root_mask(z, w, z1, z2, m1, m2, tol):
+    """
+    Which of the five quintic roots are physical binary-lens images.
+
+    NumPy twin of :func:`bagle.jax_physics.physical_root_mask`: roots are
+    ranked by the length of the Newton step onto the lens equation; the
+    three best are physical and the last two only together, when both pass
+    ``tol``. The count is always 3 or 5.
+
+    Parameters
+    ----------
+    z : ndarray, complex, shape (N, 5)
+        Candidate roots.
+    w : ndarray, complex, shape (N,)
+        Source positions.
+    z1, z2 : complex
+        Lens positions.
+    m1, m2 : float
+        Lens masses.
+    tol : float or ndarray, shape (N,)
+        Tolerance on the Newton step length (relative to ``max(1, |z|)``).
+
+    Returns
+    -------
+    good : ndarray, bool, shape (N, 5)
+        True for physical images.
+    """
+    # Source-plane residual delta and the lens-map derivative kappa.
+    d1 = z - z1
+    d2 = z - z2
+    with np.errstate(invalid='ignore', divide='ignore'):
+        delta = w[:, None] - (z - m1 / np.conj(d1) - m2 / np.conj(d2))
+        kappa = m1 / (d1 * d1) + m2 / (d2 * d2)
+        jac = 1.0 - (kappa.real ** 2 + kappa.imag ** 2)
+        jac = np.where(np.abs(jac) < 1e-300, 1e-300, jac)
+
+        # Newton step length onto the lens equation, relative to max(1, |z|).
+        step = np.abs((delta - np.conj(kappa) * np.conj(delta)) / jac)
+        step = step / np.maximum(1.0, np.abs(z))
+    step = np.where(np.isfinite(step), step, np.inf)
+
+    # Rank the roots: three best always physical, the last two as a pair.
+    order = np.argsort(step, axis=1)
+    rank = np.argsort(order, axis=1)
+    worst = np.take_along_axis(step, order[:, 4:5], axis=1)
+    pair_ok = worst <= np.reshape(tol, (-1, 1))
+
+    return (rank < 3) | pair_ok
+
+
 def binary_images(w, z1, z2, m1, m2, root_tol=_ROOT_TOL, n_polish=2):
     """
     Physical binary-lens images of source points (Witt quintic).
@@ -359,7 +550,8 @@ def binary_images(w, z1, z2, m1, m2, root_tol=_ROOT_TOL, n_polish=2):
     root_tol : float, optional
         Maximum lens-equation residual for a physical image.
     n_polish : int, optional
-        Newton polish iterations after the companion-matrix solve.
+        Newton polish iterations on the polynomial after the
+        companion-matrix solve.
 
     Returns
     -------
@@ -377,15 +569,26 @@ def binary_images(w, z1, z2, m1, m2, root_tol=_ROOT_TOL, n_polish=2):
                 np.zeros((0, _N_IMG), dtype=float),
                 np.zeros(0, dtype=int))
 
-    coeffs = _quintic_coeffs(w, z1, z2, m1, m2)
-    z_img = _companion_roots(coeffs)
-    z_img = _newton_polish(z_img, w, z1, z2, m1, m2, n_iter=n_polish)
+    # Quintic in the cancellation-free frame (Wang, Wang & Dong 2025):
+    # rotate and shift so the lighter lens sits at the polynomial origin.
+    cm, e_hat, s, f_a, f_b, L = stable_frame(z1, z2, m1, m2)
+    zeta_frame = np.conj(e_hat) * (w - cm) / L
+    coeffs = stable_quintic_coeffs(zeta_frame, s, f_a, f_b)
 
-    # Lens-equation residual; keep only physical roots.
-    resid = np.abs(lens_map(z_img, z1, z2, m1, m2) - w[:, None])
-    scale = np.maximum(1.0, np.abs(w))
-    tol = np.maximum(root_tol * scale, 1e-8)[:, None]
-    good = resid <= tol
+    # Roots eta = z - s f_a; polish on the polynomial, then back to the
+    # input frame and units.
+    eta = _companion_roots(coeffs)
+    eta = _poly_newton(coeffs, eta, n_iter=n_polish)
+    z_img = cm + e_hat * L * (eta + s * f_a)
+
+    # Physical images: ranked by the Newton step onto the lens equation
+    # (always 3 or 5 images; see physical_root_mask).
+    good = physical_root_mask(z_img, w, z1, z2, m1, m2, max(root_tol, 1e-8))
+
+    # One Newton step on the lens equation for the physical images only
+    # (matches the traced kernel's differentiable step).
+    z_img = np.where(good, _newton_polish(z_img, w, z1, z2, m1, m2, n_iter=1),
+                     z_img)
 
     # Drop near-duplicate roots (eigvals can repeat).
     for i in range(_N_IMG):
@@ -452,25 +655,64 @@ def _segment_area_moments(z0, z1, dz0, dz1, wp0, wp1, step, parabolic):
     return area, mom_x, mom_y
 
 
-def _chord_area_moments(z_neg, z_pos):
+def _chord_area_moments(z_start, z_end, dz_start=0j, dz_end=0j, wp_start=0.0,
+                        wp_end=0.0, sign=0.0, step=np.inf):
     """
-    Area and moment of a creation/annihilation chord (trapezoid only).
+    Area and moments of a creation/annihilation chord.
 
-    The chord is traversed from the negative-parity image to the
-    positive-parity image so the signed area closes the newly created
-    (or annihilated) image pair (Gould & Gaucherel 1997).
+    The chord joins the two images of a pair that appears (or disappears)
+    between two limb samples (Gould & Gaucherel 1997). The trapezoid term is
+    corrected to parabolic order at the critical point (Bozza 2010 Eqs.
+    27-29; Bozza et al. 2021 Eqs. 23-29): the limb distance to the point
+    where the pair merges is estimated from the pair,
+    ``dth = |z_end - z_start| / sqrt(|x'_start . x'_end|)`` (capped at the
+    sample step), and the correction is ``(dth^3 / 24) [f(end) - f(start)]``
+    with the same per-image terms ``f`` as the regular parabolic correction.
+    The traced kernel (:mod:`bagle.jax.fsbl_contour`) uses the same formula.
 
     Parameters
     ----------
-    z_neg, z_pos : complex or ndarray, complex
-        Negative- and positive-parity image positions.
+    z_start, z_end : complex
+        Chord end points: from the negative to the positive image for a
+        creation, from the positive to the negative image for an
+        annihilation.
+    dz_start, dz_end : complex, optional
+        ``dz / dtheta`` of the two images (0 gives the trapezoid only).
+    wp_start, wp_end : float, optional
+        Curvature wedges ``x' ^ x''`` of the two images.
+    sign : float, optional
+        +1 for a creation, -1 for an annihilation, 0 for no correction.
+    step : float, optional
+        Limb-angle step of the segment (cap on ``dth``).
 
     Returns
     -------
-    area, mom_x, mom_y : float or ndarray
+    area, mom_x, mom_y : float
     """
-    # Zero derivatives / wedges: trapezoid only, no parabolic term.
-    return _segment_area_moments(z_neg, z_pos, 0j, 0j, 0.0, 0.0, 0.0, False)
+    # Trapezoid along the chord.
+    area, mom_x, mom_y = _segment_area_moments(z_start, z_end, 0j, 0j, 0.0,
+                                               0.0, 0.0, False)
+
+    # Limb distance from the sample to the creation / annihilation point.
+    dot = abs((np.conjugate(dz_start) * dz_end).real)
+    if sign == 0.0 or dot == 0.0:
+        return area, mom_x, mom_y
+    dth = min(np.sqrt(abs(z_end - z_start) ** 2 / dot), step)
+    h3 = sign * dth ** 3 / 24.0
+
+    # Per-image parabolic terms (area, x moment, y moment), as in
+    # _segment_area_moments.
+    def f_terms(z, dz, wp):
+        x, y, xd, yd = z.real, z.imag, dz.real, dz.imag
+        return wp, 0.5 * xd * xd * yd + x * wp, 0.5 * yd * yd * xd - y * wp
+
+    fa0, fx0, fy0 = f_terms(z_start, dz_start, wp_start)
+    fa1, fx1, fy1 = f_terms(z_end, dz_end, wp_end)
+    area = area + h3 * (fa1 - fa0)
+    mom_x = mom_x + h3 * (fx1 - fx0)
+    mom_y = mom_y - h3 * (fy1 - fy0)
+
+    return area, mom_x, mom_y
 
 
 def _match_images(z_a, p_a, z_b, p_b):
@@ -678,7 +920,9 @@ def _integrate_epoch(theta, z_img, parity, dz, wedge, jac, rho):
         new_neg = [k for k in range(_N_IMG)
                    if k not in used_b and p_b[k] < 0 and np.isfinite(z_b[k])]
         for ip, ineg in zip(new_pos, new_neg):
-            a, mx, my = _chord_area_moments(z_b[ineg], z_b[ip])
+            a, mx, my = _chord_area_moments(
+                z_b[ineg], z_b[ip], dz[j, ineg], dz[j, ip], wedge[j, ineg],
+                wedge[j, ip], sign=1.0, step=step)
             area += a
             mom_x += mx
             mom_y += my
@@ -693,7 +937,9 @@ def _integrate_epoch(theta, z_img, parity, dz, wedge, jac, rho):
         old_neg = [k for k in range(_N_IMG)
                    if k not in used_a and p_a[k] < 0 and np.isfinite(z_a[k])]
         for ip, ineg in zip(old_pos, old_neg):
-            a, mx, my = _chord_area_moments(z_a[ip], z_a[ineg])
+            a, mx, my = _chord_area_moments(
+                z_a[ip], z_a[ineg], dz[i, ip], dz[i, ineg], wedge[i, ip],
+                wedge[i, ineg], sign=-1.0, step=step)
             # Chord positive -> negative at the earlier sample (weight +1).
             area += a
             mom_x += mx

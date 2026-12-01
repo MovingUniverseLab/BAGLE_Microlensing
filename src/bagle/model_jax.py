@@ -897,6 +897,7 @@ from bagle.binary_frames import (BinaryFramesMixin, KeplerianFrame,
                                  clear_lazy_frames)
 from bagle import fspl_contour
 from bagle import fsbl_contour
+from bagle import fsbl_resolved
 from bagle import orbits as orbits
 from bagle import parallax
 from bagle.model import (
@@ -28153,12 +28154,6 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
 class FSPL(PSPL):
     """Finite-Source, Point-Lens models."""
 
-    # Adaptive limb sampling (used when |u| < 2 rho); see
-    # bagle.fspl_contour.adaptive_limb_images_amps.
-    amg_tol = 1e-4
-    amg_n_init = 64
-    amg_max_pts = 2048
-
     # Gauss-Legendre nodes per sub-interval of the limb-darkening radial
     # integral; see bagle.fspl_contour.ld_images_amps.
     ld_n_nodes = 8
@@ -28200,9 +28195,10 @@ class FSPL(PSPL):
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
+            Image positions relative to the lens (Einstein radii).
         amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
+            Image magnifications ``[+, -]`` (branch split, both
+            non-negative).
         """
         gamma = self.limb_gamma(filt_idx)
 
@@ -28230,83 +28226,6 @@ class FSPL(PSPL):
         if hasattr(self, "thetaE_amp"):
             return self.radiusS * 1e3 / self.thetaE_amp
         return self.radiusS
-
-    def amg_numpy(self, zeta_c, radiusS, filt_idx=0):
-        """
-        Adaptive-mesh FSPL images and magnifications (NumPy host path).
-
-        Error-controlled limb sampling (``amg_tol``, ``amg_n_init``,
-        ``amg_max_pts``): segments are bisected where the parabolic contour
-        approximation is poor, which concentrates samples where the limb
-        passes near the lens. See
-        :func:`bagle.fspl_contour.adaptive_limb_images_amps`.
-
-        Parameters
-        ----------
-        zeta_c : array_like, complex, shape (N_times,)
-            Source centres relative to the lens in Einstein radii
-            (complex East + i North).
-        radiusS : float
-            Source radius in Einstein radii.
-        filt_idx : int, optional
-            Index of the filter or data set (selects limb darkening).
-
-        Returns
-        -------
-        images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
-        amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
-        """
-        # Uniform disks with error-controlled limb sampling.
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.adaptive_limb_images_amps(
-                zeta_rows, rho_rows, n_init=self.amg_n_init, tol=self.amg_tol,
-                max_pts=self.amg_max_pts)
-
-        return self.fspl_disk_images_amps(zeta_c, radiusS, disk_images_amps,
-                                          filt_idx=filt_idx)
-
-    def get_all_arrays_amg(self, t, filt_idx=0):
-        """
-        Obtain the image and amplitude arrays for each t via adaptive mesh.
-
-        The limb sampling is refined where the parabolic contour
-        approximation is poor, i.e. where the source limb passes close to
-        the lens.
-
-        Parameters
-        ----------
-        t : array_like
-            Array of times to model.
-        filt_idx : int, optional
-            Index of the astrometric filter or data set.
-
-        Returns
-        -------
-        images : array_like
-            Array of positions of each lensed image at each t.
-            Shape = [len(t), n_images=2, [E,N]] in arcseconds.
-        amp_arr : array_like
-            Amplification of each lensed image at each t.
-            Shape = [len(t), n_images=2]
-
-        Notes
-        -----
-        Uses Green's theorem (Bozza et al. 2021) with parabolic corrections
-        from the analytic limb derivatives and error-controlled limb
-        refinement (:mod:`bagle.fspl_contour`). The source centre includes
-        parallax via ``filt_idx`` / ``obsLocation[filt_idx]``.
-        """
-        t = np.atleast_1d(np.asarray(t, dtype=float))
-
-        # Source centre relative to the lens (Einstein radii).
-        zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
-
-        images, amps = self.amg_numpy(zeta_c, self.source_radius_thetaE_units(),
-                                      filt_idx=filt_idx)
-
-        return self.fspl_images_to_sky(images, t, filt_idx=filt_idx), amps
 
     def im_pos1(self, w, z1):
         """
@@ -28414,11 +28333,12 @@ class FSPL(PSPL):
             Image centroids, East + i North. Arcsec on the sky for
             astrometric models; Einstein radii relative to the lens otherwise.
         amps : ndarray, shape = [len(t), N_sources=1, [+, -]]
-            Signed image amplifications (the minus image is negative while
-            the lens is inside the source).
+            Image magnifications of the branch split (light outside and
+            inside the Einstein ring); both are non-negative and their sum
+            is the total magnification.
         """
-        # Real centroids [N_times, [+, -], [E, N]] and amps [N_times, [+, -]].
-        # The JAX kernel (clustered limb), not the evenly spaced NumPy sampler.
+        # Real positions [N_times, [+, -], [E, N]] and amps [N_times, [+, -]]
+        # from the JAX limb-integral kernel.
         img_real, amps = self._get_all_arrays_real(t, filt_idx=filt_idx)
 
         # Complex East + i North with the source axis: [N_times, 1, [+, -]].
@@ -28432,10 +28352,9 @@ class FSPL(PSPL):
         """
         Real-valued FSPL image centroids and amplifications (host path).
 
-        The clustered-limb JAX kernel (:func:`bagle.jax.fspl.fspl_images_amps`)
-        at this model's ``n_outline``. That is the same sampler the traced
-        likelihood uses. ``get_all_arrays_CI`` and ``get_all_arrays_amg``
-        remain the older NumPy paths.
+        The JAX limb-integral kernel (:func:`bagle.jax.fspl.fspl_images_amps`)
+        on this model's ``n_outline`` limb nodes, the same kernel the traced
+        likelihood uses. :meth:`get_all_arrays_CI` is its NumPy twin.
 
         Parameters
         ----------
@@ -28447,9 +28366,9 @@ class FSPL(PSPL):
         Returns
         -------
         images : ndarray, shape (len(t), 2, 2)
-            Image centroids ``[+, -]`` x ``[E, N]``.
+            Image positions ``[+, -]`` x ``[E, N]``.
         amps : ndarray, shape (len(t), 2)
-            Image amplifications.
+            Image magnifications ``[+, -]`` (branch split).
         """
         from bagle.jax.fspl import fspl_images_amps, static_n_outline
 
@@ -28470,30 +28389,8 @@ class FSPL(PSPL):
         # Astrometric models want sky arcsec; photometry stays in thetaE.
         images = np.asarray(
             self.fspl_images_to_sky(images, t, filt_idx=filt_idx), dtype=float)
-        self.amgFlag = False
 
         return images, amps
-
-    def get_all_arrays_amg_only(self, t, filt_idx=0):
-        """
-        Alias for :meth:`get_all_arrays_amg` (host adaptive-mesh path).
-
-        Parameters
-        ----------
-        t : array_like
-            Array of times to model.
-        filt_idx : int, optional
-            Index of the astrometric filter or data set.
-
-        Returns
-        -------
-        images : ndarray, shape (len(t), 2, 2)
-            Image centroids in arcsec.
-        amps : ndarray, shape (len(t), 2)
-            Image amplifications.
-        """
-        return self.get_all_arrays_amg(t, filt_idx=filt_idx)
-
 
     def get_all_arrays_CI(self, t, filt_idx=0):
         """
@@ -28521,26 +28418,28 @@ class FSPL(PSPL):
 
         Notes
         -----
-        The source limb is sampled at ``n_outline`` equally spaced angles and
-        each point is mapped to its plus and minus images. Green's theorem
-        turns the image areas and centroid moments into contour sums
-        (Bozza et al. 2021, Eqs. 9 and 19). The parabolic corrections
-        (Eqs. 10 and 21-22) use the analytic first and second derivatives of
-        each image along the limb, as in VBMicrolensing. See
-        :mod:`bagle.fspl_contour`. Limb-darkened sources
-        (:meth:`limb_gamma` non-zero) sum nested uniform disks.
+        Each uniform disk is integrated with the source-plane limb integral
+        of :func:`bagle.fspl_contour.green_limb_images_amps` on
+        ``n_outline`` fixed limb nodes (the elliptic-integral subtraction
+        makes the remainder smooth, so no adaptive mesh is needed).
+        Per-image values use the branch split: light outside (+) and
+        inside (-) the Einstein ring. Limb-darkened sources
+        (:meth:`limb_gamma` non-zero) sum nested uniform disks. See
+        ``docs/dev/finite_source_kernels.md``.
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
 
         # Source centre relative to the lens (Einstein radii, complex E + iN).
         zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
 
-        # Uniform disks sampled at n_outline equally spaced limb angles.
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.uniform_limb_images_amps(zeta_rows, rho_rows,
-                                                         self.n_outline)
+        # Uniform disks integrated on n_outline fixed limb nodes.
+        n_nodes = fspl_contour.limb_node_count(getattr(self, 'n_outline', None))
 
-        # Lens-relative images (Einstein radii) and signed magnifications.
+        def disk_images_amps(zeta_rows, rho_rows):
+            return fspl_contour.green_limb_images_amps(zeta_rows, rho_rows,
+                                                       n_nodes)
+
+        # Lens-relative images (Einstein radii) and branch magnifications.
         images, amps = self.fspl_disk_images_amps(
             zeta_c, self.source_radius_thetaE_units(), disk_images_amps,
             filt_idx=filt_idx)
@@ -29495,8 +29394,9 @@ class FSPL_PhotParam2(PSPL_Param):
         Photometric magnitude of the base. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
 
     Notes
     -----
@@ -29683,8 +29583,9 @@ class FSPL_PhotAstromParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -29991,8 +29892,9 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -30274,9 +30176,8 @@ class FSPL_Limb_PhotParam1(FSPL_PhotParam1):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -30355,9 +30256,8 @@ class FSPL_Limb_PhotParam2(FSPL_PhotParam2):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -30445,9 +30345,8 @@ class FSPL_Limb_PhotAstromParam1(FSPL_PhotAstromParam1):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -30541,9 +30440,8 @@ class FSPL_Limb_PhotAstromParam2(FSPL_PhotAstromParam2):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -30825,17 +30723,95 @@ class FSBL(PSBL):
         """
         return np.asarray(cent, dtype=np.float64)
 
+    def get_all_arrays_resolved(self, t, filt_idx=0):
+        """
+        Branch-split per-image magnifications and positions (host, plotting).
+
+        Each image contour is labelled by the host contour integrator and
+        the light of positive and of negative parity is reported separately
+        (:mod:`bagle.fsbl_resolved`): a contour that crosses the critical
+        curve is split along it, and a ring image gives up the region inside
+        its critical loop to its inner (negative) image. The per-image
+        values sum to the totals of :meth:`get_all_arrays`. Not used in
+        fitting.
+
+        Parameters
+        ----------
+        t : array_like
+            Times in MJD.
+        filt_idx : int, optional
+            Index of the filter or data set.
+
+        Returns
+        -------
+        amps : ndarray, shape = [N_times, N_sources=1, 5]
+            Image magnifications, sorted by decreasing magnification; NaN
+            in unused slots.
+        positions : ndarray, shape = [N_times, N_sources=1, 5, [E, N]]
+            Light-weighted image positions in the frame of
+            :meth:`get_resolved_astrometry` (arcsec on the sky for
+            astrometric models, Einstein radii from the lens origin
+            otherwise); NaN in unused slots.
+        """
+        t = np.atleast_1d(np.asarray(t, dtype=float))
+        zeta_c, z1, z2, m1, m2, rho, shift = self._contour_frame(t, filt_idx)
+        gamma = float(self.limb_gamma(filt_idx))
+
+        # Per-image values in the midpoint frame of the contour integrals.
+        amps, pos, _parity, _outlines = fsbl_resolved.resolved_limb_images(
+            zeta_c, rho, z1, z2, m1, m2, n_init=self._contour_n_init(),
+            tol=self.amg_tol, max_pts=self.amg_max_pts, gamma=gamma,
+            n_ld=self.ld_n_nodes)
+
+        # Back to the lens-origin frame of get_u, then to the model frame
+        # one image slot at a time.
+        pos = pos + shift[:, None]
+        positions = np.full((t.size, 5, 2), np.nan)
+        for k in range(5):
+            cent = np.stack([pos[:, k].real, pos[:, k].imag], axis=-1)
+            positions[:, k] = self._image_frame(t, cent, filt_idx=filt_idx)
+
+        return amps[:, np.newaxis, :], positions[:, np.newaxis]
+
+    def get_resolved_amplification(self, t, filt_idx=0, amp_arr=None):
+        """
+        Magnification of each FSBL image (branch split).
+
+        Parameters
+        ----------
+        t : array_like
+            Times in MJD.
+        filt_idx : int, optional
+            Index of the filter or data set.
+        amp_arr : array_like, optional
+            Per-image magnifications from :meth:`get_all_arrays_resolved`;
+            returned as given.
+
+        Returns
+        -------
+        A : ndarray, shape = [N_times, N_sources=1, 5]
+            Image magnifications, sorted by decreasing magnification; NaN in
+            unused slots. They sum to :meth:`get_amplification`.
+        """
+        if amp_arr is not None:
+            return np.asarray(amp_arr, dtype=float)
+
+        amps, _positions = self.get_all_arrays_resolved(t, filt_idx=filt_idx)
+
+        return amps
+
     def get_resolved_astrometry(self, t, image_arr=None, amp_arr=None, filt_idx=0):
         """
-        Position of the combined FSBL source image.
+        Light-weighted position of each FSBL image (branch split).
 
         Parameters
         ----------
         t : array_like, shape = [N_times]
             Array of times to model.
         image_arr : array_like, optional
-            Complex images from :meth:`get_all_arrays`,
-            shape = [N_times, N_sources=1, 1].
+            Complex images from :meth:`get_all_arrays` (the combined image,
+            shape = [N_times, 1, 1]). When given, that combined position is
+            returned in the old layout instead of the per-image positions.
         amp_arr : array_like, optional
             Unused; accepted for API symmetry.
         filt_idx : int, optional
@@ -30843,17 +30819,19 @@ class FSBL(PSBL):
 
         Returns
         -------
-        model_pos : ndarray, shape = [N_times, N_sources=1, 1, [E, N]]
-            Arcsec on the sky for astrometric models; Einstein radii from
-            the lens origin otherwise.
+        model_pos : ndarray, shape = [N_times, N_sources=1, 5, [E, N]]
+            Per-image positions (same order as
+            :meth:`get_resolved_amplification`): arcsec on the sky for
+            astrometric models; Einstein radii from the lens origin
+            otherwise. NaN in unused slots.
         """
-        if image_arr is None:
-            image_arr, amp_arr = self.get_all_arrays(t, filt_idx=filt_idx)
+        if image_arr is not None:
+            # Combined image from get_all_arrays, split into [E, N].
+            return _complex_to_vec(image_arr)
 
-        # Split complex positions into [E, N].
-        model_pos = _complex_to_vec(image_arr)
+        _amps, positions = self.get_all_arrays_resolved(t, filt_idx=filt_idx)
 
-        return model_pos
+        return positions
 
     def get_u(self, t, filt_idx=0):
         """
@@ -31086,7 +31064,8 @@ class FSBL(PSBL):
 
         return zeta_c, z1, z2, m1, m2, rho, shift
 
-    def _image_outline(self, t, filt_idx=0, n_outline=None, adaptive=False):
+    def _image_outline(self, t, filt_idx=0, n_outline=None, adaptive=False,
+                       ordered=False):
         """
         Binary-lens images of points on the source limb (image outlines).
 
@@ -31107,6 +31086,10 @@ class FSBL(PSBL):
             Use the limb angles chosen by the adaptive contour integrator
             for each epoch. Those are also the outer-disk angles of the
             limb-darkened integral.
+        ordered : bool, optional
+            Return each image contour as an ordered closed outline (one
+            contour per slot, see Notes) instead of the raw roots at each
+            limb sample.
 
         Returns
         -------
@@ -31123,11 +31106,19 @@ class FSBL(PSBL):
 
         Notes
         -----
-        The five slots are unordered solver roots, not image identities: a
-        slot can jump between images from one limb sample to the next.
+        By default the five slots are unordered solver roots, not image
+        identities: a slot can jump between images from one limb sample to
+        the next. With ``ordered=True`` the layout is
+        ``z_out [N_times, 5, N_pts]`` with one closed image contour per slot
+        (largest contour first, from the adaptive limb sampling),
+        ``parity [N_times, 5, N_pts]`` per vertex, ``theta`` set to None and
+        ``counts [N_times, 5]`` vertices per contour.
         """
         zeta_c, z1, z2, m1, m2, rho, shift = self._contour_frame(t, filt_idx)
         n_times = zeta_c.size
+
+        if ordered:
+            return self._ordered_outlines(zeta_c, z1, z2, m1, m2, rho, shift)
 
         # Limb angles: the integrator's adaptive choice, or a uniform grid.
         if adaptive:
@@ -31162,6 +31153,59 @@ class FSBL(PSBL):
             parity[i, :n_i] = par
 
         return z_out, parity, theta, counts
+
+    def _ordered_outlines(self, zeta_c, z1, z2, m1, m2, rho, shift):
+        """
+        Ordered closed outline of each image contour (uniform source).
+
+        Parameters
+        ----------
+        zeta_c : ndarray, complex, shape (N_times,)
+            Source centres in the contour frame.
+        z1, z2 : ndarray, complex, shape (N_times,)
+            Lens positions in the contour frame.
+        m1, m2 : float
+            Lens mass fractions.
+        rho : float
+            Source radius.
+        shift : ndarray, complex, shape (N_times,)
+            Contour-frame origin relative to the lens origin of get_u.
+
+        Returns
+        -------
+        z_out : ndarray, complex, shape (N_times, 5, N_pts)
+            Contour vertices (lens-origin frame, Einstein radii), largest
+            contour first; NaN padding.
+        parity : ndarray, float, shape (N_times, 5, N_pts)
+            Parity of each vertex (0 in padding).
+        theta : None
+            Not defined for ordered outlines.
+        counts : ndarray of int, shape (N_times, 5)
+            Vertices per contour.
+        """
+        n_times = zeta_c.size
+        _amps, _pos, _par, outlines = fsbl_resolved.resolved_limb_images(
+            zeta_c, rho, z1, z2, m1, m2, n_init=self._contour_n_init(),
+            tol=self.amg_tol, max_pts=self.amg_max_pts)
+
+        # Largest contours first, at most five per epoch.
+        per_epoch = []
+        for i, outl in enumerate(outlines):
+            outl = sorted(outl, key=lambda o: -o['z'].size)[:5]
+            per_epoch.append(outl)
+        n_pts = max((o['z'].size for outl in per_epoch for o in outl), default=1)
+
+        z_out = np.full((n_times, 5, n_pts), np.nan + 1j * np.nan)
+        parity = np.zeros((n_times, 5, n_pts))
+        counts = np.zeros((n_times, 5), dtype=int)
+        for i, outl in enumerate(per_epoch):
+            for k, o in enumerate(outl):
+                n_k = o['z'].size
+                z_out[i, k, :n_k] = o['z'] + shift[i]
+                parity[i, k, :n_k] = o['parity']
+                counts[i, k] = n_k
+
+        return z_out, parity, None, counts
 
  
 class FSBL_Phot(FSBL, PSPL_Phot):
@@ -31663,7 +31707,7 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
 
 
     def get_resolved_shift_outline(self, t, filt_idx=0, n_outline=None,
-                                   adaptive=False):
+                                   adaptive=False, ordered=False):
         """
         Lensed-image outlines relative to the lens origin, in mas.
 
@@ -31680,6 +31724,9 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
             Number of uniform limb samples (ignored when ``adaptive``).
         adaptive : bool, optional
             Use the limb angles chosen by the adaptive contour integrator.
+        ordered : bool, optional
+            One ordered closed contour per image slot; the layout is then
+            ``(N_times, 5, N_pts, [E, N])`` (see :meth:`_image_outline`).
 
         Returns
         -------
@@ -31689,7 +31736,8 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
             image slots and limb padding.
         """
         z_out, _parity, _theta, _counts = self._image_outline(
-            t, filt_idx=filt_idx, n_outline=n_outline, adaptive=adaptive)
+            t, filt_idx=filt_idx, n_outline=n_outline, adaptive=adaptive,
+            ordered=ordered)
 
         # Einstein radii -> mas, East / North on the last axis.
         xSL_outline = np.stack([z_out.real, z_out.imag], axis=-1) * self.thetaE_amp
@@ -31697,7 +31745,8 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
         return xSL_outline
 
     def get_resolved_astrometry_outline(self, t, filt_idx=0, n_outline=None,
-                                        adaptive=False, return_all=False):
+                                        adaptive=False, return_all=False,
+                                        ordered=False):
         """
         Sky positions of the lensed-image outlines of the source limb.
 
@@ -31721,6 +31770,12 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
             For limb-darkened models these are the angles of the outer disk.
         return_all : bool, optional
             Also return the image parities, limb angles and sample counts.
+        ordered : bool, optional
+            Return one ordered, closed outline per image contour (for drawing
+            the images as curves). The layout is then
+            ``xS_outline (N_times, 5, N_pts, [E, N])``, largest contour
+            first, with NaN padding; ``parity (N_times, 5, N_pts)``,
+            ``theta`` None and ``counts (N_times, 5)``.
 
         Returns
         -------
@@ -31744,13 +31799,15 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
         z_out, parity, theta, counts = self._image_outline(
-            t, filt_idx=filt_idx, n_outline=n_outline, adaptive=adaptive)
+            t, filt_idx=filt_idx, n_outline=n_outline, adaptive=adaptive,
+            ordered=ordered)
 
         # Lens origin on the sky, shape [N_times, 2] (arcsec).
         xL0 = np.asarray(self.get_lens_origin_astrometry(t, filt_idx=filt_idx))
 
         # Einstein radii -> arcsec, offset from the lens origin.
-        # Shape of xS_outline: [N_times, N_pts, 5, 2].
+        # Shape of xS_outline: [N_times, N_pts, 5, 2] (or [N_times, 5,
+        # N_pts, 2] when ordered).
         xSL = np.stack([z_out.real, z_out.imag], axis=-1) * self.thetaE_amp * 1e-3
         xS_outline = xL0[:, np.newaxis, np.newaxis, :] + xSL
 
@@ -31869,10 +31926,11 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
 
         rs = self.get_source_astrometry_unlensed(t, filt_idx=filt_idx)  # position of source
         rl = self.get_lens_astrometry(t, filt_idx=filt_idx)  # position of lens
-        images = self.get_resolved_astrometry(t, filt_idx=filt_idx)  # positions of images
-        #print(images.shape)
-        plus = images[:, 0, :]  # plus image
-        minus = images[:, 1, :]  # minus image
+        # Per-image positions [N_times, 5, [E, N]], brightest first; the
+        # animation follows the two brightest images.
+        images = self.get_resolved_astrometry(t, filt_idx=filt_idx)[:, 0]
+        plus = images[:, 0, :]  # brightest image
+        minus = images[:, 1, :]  # second-brightest image
         #print(filt_idx)
         #C = self.get_centroid_shift(t, filt_idx=filt_idx)
         A = self.get_amplification(t)
@@ -32060,7 +32118,7 @@ class FSBL_PhotParam1(PSBL_PhotParam1):
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced FSBL photometry log-likelihood (``radiusS`` in Einstein radii).
 
@@ -32079,6 +32137,10 @@ class FSBL_PhotParam1(PSBL_PhotParam1):
         n_outline : int or None, optional
             Initial uniform limb samples per disk for the traced contour
             (static); ``None`` uses the kernel default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
 
         Returns
         -------
@@ -32104,7 +32166,7 @@ class FSBL_PhotParam1(PSBL_PhotParam1):
             parallax_vectors=parallax_vectors,
             piE_E=p['piE_E'], piE_N=p['piE_N'],
             gp_params=gp_params, fixed_jitter=fixed_jitter,
-            gamma=p.get('gamma'),
+            gamma=p.get('gamma'), k_contour=k_contour,
         )
 
     def __init__(self, t0, u0_amp, tE, piE_E, piE_N, q, sep, phi, radiusS,
@@ -32218,7 +32280,7 @@ class FSBL_PhotAstromParam1(PSPL_Param):
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced FSBL PhotAstrom photometry (``radiusS`` in arcsec).
 
@@ -32237,6 +32299,10 @@ class FSBL_PhotAstromParam1(PSPL_Param):
         n_outline : int or None, optional
             Initial uniform limb samples per disk for the traced contour
             (static); ``None`` uses the kernel default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
 
         Returns
         -------
@@ -32266,13 +32332,14 @@ class FSBL_PhotAstromParam1(PSPL_Param):
             parallax_vectors=parallax_vectors,
             piE_E=piE_E, piE_N=piE_N,
             gp_params=gp_params, fixed_jitter=fixed_jitter,
-            gamma=p.get('gamma'),
+            gamma=p.get('gamma'), k_contour=k_contour,
         )
 
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None, n_outline=None):
+                                  parallax_vectors=None, n_outline=None,
+                                  k_contour=None):
         """
         Traced FSBL PhotAstrom absolute astrometry (``radiusS`` in arcsec).
 
@@ -32292,6 +32359,10 @@ class FSBL_PhotAstromParam1(PSPL_Param):
         n_outline : int or None, optional
             Initial uniform limb samples per disk (static); ``None`` uses
             the kernel default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
 
         Returns
         -------
@@ -32318,6 +32389,7 @@ class FSBL_PhotAstromParam1(PSPL_Param):
             rho, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
             piS=piS, piL=piL, gamma=p.get('gamma'), n_outline=n_outline,
+            k_contour=k_contour,
         )
 
     def __init__(self, mLp, mLs, t0, radiusS, xS0_E, xS0_N,
@@ -32464,7 +32536,7 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced orbiting-FSBL photometry log-likelihood.
 
@@ -32485,6 +32557,10 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
         n_outline : int or None, optional
             Initial uniform limb samples per disk; ``None`` uses the kernel
             default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
 
         Returns
         -------
@@ -32499,12 +32575,13 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
             t, *args, mag_src, b_sff, mag_obs, mag_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
             gamma=p.get('gamma'), n_outline=n_outline, gp_params=gp_params,
-            fixed_jitter=fixed_jitter)
+            fixed_jitter=fixed_jitter, k_contour=k_contour)
 
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None, n_outline=None):
+                                  parallax_vectors=None, n_outline=None,
+                                  k_contour=None):
         """
         Traced orbiting-FSBL absolute astrometry log-likelihood.
 
@@ -32522,6 +32599,10 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
         n_outline : int or None, optional
             Initial uniform limb samples per disk; ``None`` uses the kernel
             default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
 
         Returns
         -------
@@ -32535,7 +32616,8 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
         return fsbl_log_likely_astrometry(
             t, *args, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            piS=piS, piL=piL, gamma=p.get('gamma'), n_outline=n_outline)
+            piS=piS, piL=piL, gamma=p.get('gamma'), n_outline=n_outline,
+            k_contour=k_contour)
 
 
 class FSBL_PhotAstrom_LinOrbs_Param1(_FSBLOrbitTracedParam1,
@@ -38212,7 +38294,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
     filt_param_usage = BSBL_PhotAstromParam1.filt_param_usage
 
     @classmethod
-    def _jax_bfsbl_args(cls, vec, parallax_vectors=None, n_outline=None):
+    def _jax_bfsbl_args(cls, vec, parallax_vectors=None, n_outline=None,
+                        k_contour=None):
         """
         Traced BFSBL Param1 forward-model arguments from a packed vector.
 
@@ -38224,6 +38307,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
             Precomputed parallax table (parallax classes only).
         n_outline : int or None, optional
             Initial limb samples per disk (static).
+        k_contour : int or None, optional
+            Contour-tier rows over both sources (static).
 
         Returns
         -------
@@ -38259,7 +38344,7 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
                 rho_pri, rho_sec)
         kw = dict(gamma_pri=p.get('gamma_pri'), gamma_sec=p.get('gamma_sec'),
                   parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-                  n_outline=n_outline)
+                  n_outline=n_outline, k_contour=k_contour)
 
         return p, args, kw
 
@@ -38267,7 +38352,7 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced BFSBL photometric log-likelihood.
 
@@ -38288,6 +38373,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
             GP likelihood inputs (unused by these classes).
         n_outline : int or None, optional
             Initial limb samples per disk (static).
+        k_contour : int or None, optional
+            Contour-tier rows over both sources (static).
 
         Returns
         -------
@@ -38296,7 +38383,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
         """
         from bagle.jax.bfs import bfsbl_log_likely_photometry
 
-        p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline)
+        p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline,
+                                          k_contour=k_contour)
 
         # Source magnitudes from the fitter tuple or the class vector.
         if isinstance(mag_src, (tuple, list)):
@@ -38311,7 +38399,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, dmag_Lp_Ls=None,
-                                  parallax_vectors=None, n_outline=None):
+                                  parallax_vectors=None, n_outline=None,
+                                  k_contour=None):
         """
         Traced BFSBL astrometric log-likelihood.
 
@@ -38331,6 +38420,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
             Precomputed parallax table (parallax classes only).
         n_outline : int or None, optional
             Initial limb samples per disk (static).
+        k_contour : int or None, optional
+            Contour-tier rows over both sources (static).
 
         Returns
         -------
@@ -38339,7 +38430,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
         """
         from bagle.jax.bfs import bfsbl_log_likely_astrometry
 
-        p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline)
+        p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline,
+                                          k_contour=k_contour)
         if dmag_Lp_Ls is None:
             dmag_Lp_Ls = p['dmag_Lp_Ls']
 
@@ -39486,11 +39578,6 @@ class BFSPL(PSPL):
     flux-weighted sum of the two sources.
     """
 
-    # Adaptive limb sampling when |u| < 2 rho; see fspl_contour.
-    amg_tol = 1e-4
-    amg_n_init = 64
-    amg_max_pts = 2048
-
     # Gauss-Legendre nodes per LD sub-interval; see ld_images_amps.
     ld_n_nodes = 8
 
@@ -39588,9 +39675,9 @@ class BFSPL(PSPL):
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
+            Image positions relative to the lens (Einstein radii).
         amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
+            Image magnifications ``[+, -]`` (branch split).
         """
         if gamma == 0:
             return disk_images_amps(zeta_c, rho)
@@ -39598,9 +39685,9 @@ class BFSPL(PSPL):
         return fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk_images_amps,
                                            n_ld=self.ld_n_nodes)
 
-    def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline, use_amg):
+    def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline):
         """
-        Contour images and amplifications for one binary source.
+        Branch-split images and magnifications for one binary source.
 
         Parameters
         ----------
@@ -39611,26 +39698,19 @@ class BFSPL(PSPL):
         gamma : float
             Linear limb-darkening coefficient (Gamma law).
         n_outline : int
-            Uniform limb samples when not using the adaptive mesh.
-        use_amg : bool
-            If True, use error-controlled adaptive limb sampling.
+            Number of limb nodes of the disk integral.
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Plus / minus image centroids (Einstein radii, lens-relative).
+            Plus / minus image positions (Einstein radii, lens-relative).
         amps : ndarray, shape (N_times, 2)
-            Signed magnifications ``[+, -]``.
+            Image magnifications ``[+, -]`` (branch split).
         """
-        if use_amg:
-            def disk_images_amps(zeta_rows, rho_rows):
-                return fspl_contour.adaptive_limb_images_amps(
-                    zeta_rows, rho_rows, n_init=self.amg_n_init,
-                    tol=self.amg_tol, max_pts=self.amg_max_pts)
-        else:
-            def disk_images_amps(zeta_rows, rho_rows):
-                return fspl_contour.uniform_limb_images_amps(
-                    zeta_rows, rho_rows, n_outline)
+        # Uniform disks through the limb-integral kernel.
+        def disk_images_amps(zeta_rows, rho_rows):
+            return fspl_contour.green_limb_images_amps(zeta_rows, rho_rows,
+                                                       n_outline)
 
         return self._bfspl_disk_images_amps(zeta_c, rho, gamma,
                                             disk_images_amps)
@@ -39639,9 +39719,9 @@ class BFSPL(PSPL):
         """
         Image centroids and amplifications for both finite sources.
 
-        Each source uses the clustered-limb JAX kernel
-        (:func:`bagle.jax.fspl.fspl_images_amps`) at that source's
-        ``n_outline``. Limb darkening sums nested uniform disks inside
+        Each source uses the JAX limb-integral kernel
+        (:func:`bagle.jax.fspl.fspl_images_amps`) on that source's
+        ``n_outline`` limb nodes. Limb darkening sums nested uniform disks inside
         the kernel.
 
         Parameters
@@ -39658,7 +39738,7 @@ class BFSPL(PSPL):
             :meth:`get_resolved_astrometry`: arcsec on the sky for
             astrometric models, Einstein radii from the lens otherwise.
         amps : ndarray, shape (N_times, 2, 2)
-            Signed magnifications ``[source, image]``.
+            Branch-split magnifications ``[source, image]``.
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
         n_t = t.size
@@ -39672,10 +39752,10 @@ class BFSPL(PSPL):
         n_pri = self._bfspl_outline('pri')
         n_sec = self._bfspl_outline('sec')
 
-        # Same clustered limb the traced likelihood uses, per source.
+        # Same kernel the traced likelihood uses, per source.
         def _disk(u_rows, rho, gamma, n_out):
             """
-            One source through the clustered-limb kernel.
+            One source through the JAX limb-integral kernel.
 
             Parameters
             ----------
@@ -40077,8 +40157,9 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional

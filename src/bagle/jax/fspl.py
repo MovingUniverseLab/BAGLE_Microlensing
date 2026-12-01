@@ -1,11 +1,16 @@
-"""FSPL finite-source point-lens helpers (JAX Bozza contour + host wrappers).
+"""FSPL finite-source point-lens kernel (JAX) and host wrappers.
 
-The JAX kernel uses a static ``n_outline`` limb, closed-form point-lens
-images, and Bozza et al. (2021) contour integrals (area, centroid, parabolic
-corrections from the analytic limb derivatives, as in VBMicrolensing and
-:mod:`bagle.fspl_contour`) as ``jnp`` reductions, ``vmap``-friendly over
-epochs. Traced
-``fspl_log_likely_*`` helpers support milestone (c) parameter-class wiring;
+The kernel integrates each uniform source disk with a source-plane limb
+integral: the radial part is done analytically, the part that is not smooth
+when the lens is near the limb is removed in closed form with complete
+elliptic integrals (fixed arithmetic-geometric mean), and the smooth
+remainder is summed on fixed limb nodes. Every step is fixed arithmetic at
+fixed nodes, so JAX autodiff gives exact derivatives. Per-image values use
+the branch split (light outside / inside the Einstein ring). The NumPy twin
+is :func:`bagle.fspl_contour.green_limb_images_amps`; the derivation and
+measurements are in ``docs/dev/finite_source_kernels.md``.
+
+Traced ``fspl_log_likely_*`` helpers support the parameter-class wiring;
 host NumPy wrappers remain for parity and notebooks.
 """
 from __future__ import annotations
@@ -16,6 +21,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from bagle.fspl_contour import (
+    AM1_FLOOR,
+    K_MAX,
+    K_SERIES,
+    R2_FLOOR,
+    limb_node_count,
+)
 from bagle.jax_physics import (
     gaussian_astrometry_log_likelihood_sum,
     gaussian_log_likelihood_sum,
@@ -26,257 +38,186 @@ from bagle.jax_physics import (
     pspl_u,
 )
 
-# Singularity floor when a limb point sits on the lens (contour-artifact
-# fix from host AMG ``c913b38`` / ``e1bc6ec``).
-_U_EPS = 1e-15
-
-
-def _point_lens_images(zeta, eps=_U_EPS):
+def _ellip_ke_agm(k, n_iter=10):
     """
-    Plus and minus images of complex source points (point lens at origin).
+    Complete elliptic integrals K(k), E(k) and E - (1 - k^2) K by the AGM.
+
+    JAX twin of :func:`bagle.fspl_contour.ellip_ke_agm` (modulus ``k``, not
+    ``m = k^2``); see there for the cancellation-free ``D``. The fixed
+    iteration count keeps shapes static and makes the result exactly
+    differentiable.
 
     Parameters
     ----------
-    zeta : jnp.ndarray, complex
-        Source positions relative to the lens (Einstein radii).
-    eps : float, optional
-        Floor on ``|zeta|`` so the lens map stays finite on the limb.
-
-    Returns
-    -------
-    z_plus, z_minus : jnp.ndarray, complex
-        Image positions, same shape as ``zeta``.
-    """
-    # Floor |zeta| at the lens singularity (keep the direction).
-    abs_zeta = jnp.abs(zeta)
-    zeta = jnp.where(abs_zeta < eps, eps + 0j, zeta)
-    abs_zeta = jnp.maximum(abs_zeta, eps)
-
-    # Lens equation zeta = z - 1 / conj(z).
-    z_plus = zeta * (1.0 + jnp.sqrt(1.0 + 4.0 / abs_zeta ** 2)) / 2.0
-    z_minus = -1.0 / jnp.conj(z_plus)
-
-    return z_plus, z_minus
-
-
-def _image_derivative_wedge(z, dzeta, rho, eps=_U_EPS):
-    """
-    Image derivative and curvature wedge along a circular source limb.
-
-    JAX port of :func:`bagle.fspl_contour.point_lens_image_derivatives`.
-
-    Parameters
-    ----------
-    z : jnp.ndarray, complex
-        Image positions relative to the lens.
-    dzeta : jnp.ndarray, complex
-        Limb derivative ``i rho e^{i theta}``.
-    rho : float
-        Source radius in Einstein radii.
-    eps : float, optional
-        Floor on ``|J|`` at the critical curve.
-
-    Returns
-    -------
-    dz : jnp.ndarray, complex
-        ``dz/dtheta``.
-    wedge : jnp.ndarray
-        ``x' ^ x''`` (Bozza et al. 2021 Eq. 14 with d2 = -2/z^3).
-    """
-    inv_zb = 1.0 / jnp.conj(z)
-    abs2 = z.real * z.real + z.imag * z.imag
-
-    # Jacobian determinant with a floor at the critical curve.
-    jac = 1.0 - 1.0 / (abs2 * abs2)
-    jac = jnp.where(jnp.abs(jac) < eps, eps, jac)
-
-    # zeta' = z' + conj(z')/zb^2 solved for z'.
-    dz = (dzeta - jnp.conj(dzeta) * inv_zb * inv_zb) / jac
-
-    # Eq. 14: x' ^ x'' = [rho^2 + Im(z'^2 zeta' (-2/z^3))] / J.
-    wedge = (rho * rho + (dz * dz * dzeta * (-2.0 / (z * z * z))).imag) / jac
-
-    return dz, wedge
-
-
-def _contour_area_moments(z, dz, wedge, step, parabolic):
-    """
-    Area and centroid moments of closed, uniformly sampled contours.
-
-    JAX port of :func:`bagle.fspl_contour.contour_area_moments` for a static
-    limb (no padding). Trapezoid sums (Bozza et al. 2021 Eqs. 9, 19) plus
-    parabolic corrections from the analytic derivatives (Eqs. 10, 21-22 with
-    1/2 on the ``x'^2 y'`` terms).
-
-    Parameters
-    ----------
-    z, dz : jnp.ndarray, complex, shape (N_times, n_outline)
-        Contour samples and their limb-angle derivatives.
-    wedge : jnp.ndarray, shape (N_times, n_outline)
-        ``x' ^ x''`` at each sample.
-    step : float or jnp.ndarray, shape (N_times, n_outline)
-        Limb-angle step from each sample to the next (the last one closes
-        the contour).
-    parabolic : jnp.ndarray of bool, shape (N_times,)
-        Epochs that get the parabolic corrections; the rest use the
-        trapezoid sums only.
-
-    Returns
-    -------
-    area, mom_x, mom_y : jnp.ndarray, shape (N_times,)
-        ``oint x dy``, ``1/2 oint x^2 dy`` and ``-1/2 oint y^2 dx``.
-    """
-    x, y = z.real, z.imag
-    xd, yd = dz.real, dz.imag
-
-    # Next sample on the closed contour.
-    xn = jnp.roll(x, -1, axis=1)
-    yn = jnp.roll(y, -1, axis=1)
-
-    # Trapezoid terms.
-    sx, sy = x + xn, y + yn
-    area = 0.5 * jnp.sum(sx * (yn - y), axis=1)
-    mom_x = jnp.sum(sx * sx * (yn - y), axis=1) / 8.0
-    mom_y = -jnp.sum(sy * sy * (xn - x), axis=1) / 8.0
-
-    # Parabolic integrands at each sample; every segment uses both ends.
-    f_a = wedge
-    f_x = 0.5 * xd * xd * yd + x * wedge
-    f_y = 0.5 * yd * yd * xd - y * wedge
-    h3 = jnp.where(parabolic[:, None], step ** 3 / 24.0, 0.0)
-
-    area = area + jnp.sum(h3 * (f_a + jnp.roll(f_a, -1, axis=1)), axis=1)
-    mom_x = mom_x + jnp.sum(h3 * (f_x + jnp.roll(f_x, -1, axis=1)), axis=1)
-    mom_y = mom_y - jnp.sum(h3 * (f_y + jnp.roll(f_y, -1, axis=1)), axis=1)
-
-    return area, mom_x, mom_y
-
-
-def _clustered_limb_angles(zeta_c, rho, n_outline, c_step=0.05, a_max=16.0,
-                           n_iter=12):
-    """
-    Static-count limb angles clustered toward the lens.
-
-    A uniform grid ``psi`` in ``(-pi, pi)`` (half-step offset, so no sample
-    sits on the limb point nearest the lens) is mapped to
-    ``phi = pi sinh(a psi / pi) / sinh(a)`` measured from that point. The
-    smallest step is ``a / sinh(a)`` times the uniform step, so ``a`` is set
-    per row to make it about ``c_step * d / rho``, with ``d`` the lens-limb
-    distance; far from the limb ``a -> 0`` and the grid is uniform. This is
-    a fixed-shape stand-in for the adaptive refinement of
-    :func:`bagle.fspl_contour.adaptive_limb_images_amps`. The angles carry
-    no gradient: the contour integral does not depend on the
-    parameterisation of the limb.
-
-    Parameters
-    ----------
-    zeta_c : jnp.ndarray, complex, shape (N_rows,)
-        Disk centres relative to the lens (Einstein radii).
-    rho : jnp.ndarray, shape (N_rows,)
-        Disk radii (Einstein radii).
-    n_outline : int
-        Static limb sample count.
-    c_step : float, optional
-        Target smallest step in units of ``d / rho``.
-    a_max : float, optional
-        Cap on the clustering strength (largest step is about ``a_max``
-        times the uniform step).
+    k : jnp.ndarray, float
+        Elliptic modulus, ``0 <= k < 1``.
     n_iter : int, optional
-        Fixed-point iterations for ``a / sinh(a) = kappa``.
+        Number of AGM iterations (static).
 
     Returns
     -------
-    theta : jnp.ndarray, shape (N_rows, n_outline)
-        Increasing limb angles.
-    step : jnp.ndarray, shape (N_rows, n_outline)
-        Angle step from each sample to the next (the last one wraps).
+    K, E : jnp.ndarray, float
+        Complete elliptic integrals of the first and second kind.
+    D : jnp.ndarray, float
+        ``E - (1 - k^2) K``, accurate to full relative precision.
     """
-    zeta_c = jax.lax.stop_gradient(zeta_c)
-    rho = jax.lax.stop_gradient(rho)
+    # AGM starting values a_0 = 1, b_0 = sqrt(1 - k^2), c_0 = k.
+    a = jnp.ones_like(k)
+    b = jnp.sqrt(1.0 - k * k)
 
-    # Required clustering a / sinh(a) = kappa from the lens-limb distance.
-    dist = jnp.abs(jnp.abs(zeta_c) - rho)
-    kappa = jnp.clip(c_step * n_outline * dist / (2.0 * jnp.pi * rho),
-                     1e-12, 1.0)
+    # Sum of 2^(n-1) c_n^2 over n >= 1 (n = 0 term k^2 / 2 kept separate).
+    c_sum = jnp.zeros_like(k)
 
-    # Solve a = asinh(a / kappa) by fixed-point iteration (a ~ 0 if uniform).
-    a = jnp.full_like(kappa, 3.0)
-    for _ in range(n_iter):
-        a = jnp.arcsinh(a / kappa)
-    a = jnp.where(kappa > 0.95, 1e-3, jnp.clip(a, 1e-3, a_max))[:, None]
+    # Each step averages a and b; the right-hand side uses the old values.
+    for n in range(1, n_iter + 1):
+        a, b, c = 0.5 * (a + b), jnp.sqrt(a * b), 0.5 * (a - b)
+        c_sum = c_sum + 2.0 ** (n - 1) * c * c
 
-    # Uniform psi grid (half-step offset) mapped through the sinh law.
-    psi = (-jnp.pi + 2.0 * jnp.pi * (jnp.arange(n_outline) + 0.5)
-           / n_outline)[None, :]
-    phi = jnp.pi * jnp.sinh(a * psi / jnp.pi) / jnp.sinh(a)
+    # K = pi / (2 a_inf), E = K [1 - k^2/2 - c_sum], D = K [k^2/2 - c_sum].
+    K = jnp.pi / (2.0 * a)
+    E = K * (1.0 - 0.5 * k * k - c_sum)
+    D = K * (0.5 * k * k - c_sum)
 
-    # Steps to the next sample; the last closes the contour.
-    step = jnp.concatenate([phi[:, 1:] - phi[:, :-1],
-                            phi[:, :1] + 2.0 * jnp.pi - phi[:, -1:]], axis=1)
-
-    # Measure phi from the limb point nearest the lens.
-    theta = jnp.angle(-zeta_c)[:, None] + phi
-
-    return theta, step
+    return K, E, D
 
 
-def _disk_images_amps(zeta_c, rho, n_outline):
+def _disk_moments(zeta_c, rho, n_nodes):
     """
-    Uniform-disk images and signed amplifications on a static limb.
+    Magnified flux and image moments of uniform disks by a limb integral.
+
+    JAX twin of :func:`bagle.fspl_contour.limb_disk_moments`; see there and
+    ``docs/dev/finite_source_kernels.md`` (section 2) for the method.
 
     Parameters
     ----------
     zeta_c : jnp.ndarray, complex, shape (N_rows,)
         Disk centres relative to the lens (Einstein radii).
-    rho : jnp.ndarray, shape (N_rows,)
-        Disk radius of each row (Einstein radii).
-    n_outline : int
-        Static limb sample count (clustered toward the lens; see
-        :func:`_clustered_limb_angles`).
+    rho : jnp.ndarray, float, shape (N_rows,)
+        Disk radii (Einstein radii).
+    n_nodes : int
+        Number of limb nodes (static).
+
+    Returns
+    -------
+    flux : jnp.ndarray, float, shape (N_rows,)
+        Magnified flux in area units, ``pi rho^2 A``.
+    mom_sum : jnp.ndarray, complex, shape (N_rows,)
+        Total first moment ``N``.
+    mom_diff : jnp.ndarray, complex, shape (N_rows,)
+        Difference of the image moments ``M``.
+    """
+    # Lens-to-centre distance d with a gradient-safe value at d = 0: the
+    # double where keeps sqrt away from 0 in both branches.
+    d2 = zeta_c.real ** 2 + zeta_c.imag ** 2
+    nonzero = d2 > 0.0
+    d = jnp.where(nonzero, jnp.sqrt(jnp.where(nonzero, d2, 1.0)), 0.0)
+    d_safe = jnp.where(nonzero, d, 1.0)
+
+    # Elliptic modulus: k = d / rho with the lens inside the disk, k = rho / d
+    # outside. Clamped below 1 for the lens exactly on the limb.
+    inside = d < rho
+    k = jnp.where(inside, d / rho, rho / d_safe)
+    k = jnp.minimum(k, K_MAX)
+    k2 = k * k
+    K, E, D = _ellip_ke_agm(k)
+
+    # I0 = integral of 1/u over the disk (Gould / Yoo high-magnification
+    # term): 4 rho E inside, 4 d [E - (1 - k^2) K] = 4 d D outside.
+    I0 = jnp.where(inside, 4.0 * rho * E, 4.0 * d * D)
+
+    # B = (1 + k^2) E - (1 - k^2) K = D + k^2 E enters J (no cancellation);
+    # near k = 0 use the series B / k^2 = (3 pi / 4)(1 - k^2 / 8).
+    B = D + k2 * E
+    small_k = k < K_SERIES
+    B_over_k2 = jnp.where(small_k, 0.75 * jnp.pi * (1.0 - k2 / 8.0),
+                          B / jnp.where(small_k, 1.0, k2))
+
+    # J / d (avoids e_hat at d = 0): 4 rho B / (3 k^2) inside, 4 d B / 3 outside.
+    J_over_d = jnp.where(inside, 4.0 * rho * B_over_k2 / 3.0, 4.0 * d * B / 3.0)
+
+    # M = area x centre + 2D Gauss's law field pi min(d, rho)^2 / d^2 x centre.
+    gauss = jnp.where(inside, jnp.pi, jnp.pi * rho ** 2 / d_safe ** 2)
+    mom_diff = (jnp.pi * rho ** 2 + gauss) * zeta_c
+
+    # Fixed limb nodes phi_j = 2 pi (j + 1/2) / n about the disk centre.
+    phi = 2.0 * jnp.pi * (jnp.arange(n_nodes) + 0.5) / n_nodes
+    e_iphi = jnp.exp(1j * phi)[None, :]
+
+    # Limb points relative to the lens. Shape of z, r2, r, S: [N_rows, n_nodes].
+    rho_col = rho[:, None]
+    z = zeta_c[:, None] + rho_col * e_iphi
+    r2 = jnp.maximum(z.real ** 2 + z.imag ** 2, R2_FLOOR)
+    r = jnp.sqrt(r2)
+    S = jnp.sqrt(r2 + 4.0)
+
+    # d theta / d phi = rho Re(e^{i phi} conj(z)) / |z|^2 (polar angle rate).
+    dtheta = rho_col * jnp.real(e_iphi * jnp.conj(z)) / r2
+
+    # Smooth remainders G - r and H - (3/4) r^2, cancellation-free forms.
+    G_rem = r2 * r / (2.0 * (S + 2.0))
+    H_rem = r2 * r2 * (4.0 * S + 7.0) / (12.0 * (S + 2.0) ** 2)
+
+    # Trapezoid sums plus the closed-form parts.
+    h = 2.0 * jnp.pi / n_nodes
+    flux = I0 + h * jnp.sum(G_rem * dtheta, axis=1)
+    mom_sum = (1.5 * J_over_d * zeta_c
+               + h * jnp.sum(H_rem * (z / r) * dtheta, axis=1))
+
+    return flux, mom_sum, mom_diff
+
+
+def _disk_images_amps(zeta_c, rho, n_nodes):
+    """
+    Uniform-disk branch-split images and magnifications.
+
+    JAX twin of :func:`bagle.fspl_contour.green_limb_images_amps`. The plus
+    (minus) branch is the light outside (inside) the Einstein ring:
+    ``A_+- = (A +- 1) / 2`` and ``X_+- = (N +- M) / (pi rho^2 (A +- 1))``.
+
+    Parameters
+    ----------
+    zeta_c : jnp.ndarray, complex, shape (N_rows,)
+        Disk centres relative to the lens (Einstein radii).
+    rho : jnp.ndarray, float, shape (N_rows,)
+        Disk radii (Einstein radii).
+    n_nodes : int
+        Number of limb nodes (static).
 
     Returns
     -------
     images : jnp.ndarray, shape (N_rows, 2, 2)
-        Image centroids ``[+, -]`` x ``[E, N]`` relative to the lens.
+        Image positions ``[+, -]`` x ``[E, N]`` relative to the lens.
     amps : jnp.ndarray, shape (N_rows, 2)
-        Signed image amplifications.
+        Image magnifications ``[+, -]``, both non-negative.
     """
-    # A lens exactly on the limb maps to the whole Einstein ring. Move
-    # |zeta_c| off rho by 1e-6 rho (about the closest approach the clustered
-    # static limb resolves), keeping the side of the limb.
-    abs_c = jnp.abs(zeta_c)
-    nudge = 1e-6 * rho
-    on_limb = jnp.abs(abs_c - rho) < nudge
-    dir_c = zeta_c / jnp.where(abs_c > 0, abs_c, 1.0)
-    abs_new = jnp.where(abs_c < rho, rho - nudge, rho + nudge)
-    zeta_c = jnp.where(on_limb, abs_new * dir_c, zeta_c)
+    # Disk integrals pi rho^2 A, N and M.
+    flux, mom_sum, mom_diff = _disk_moments(zeta_c, rho, n_nodes)
+    area = jnp.pi * rho ** 2
+    A = flux / area
 
-    # Radius as a column for broadcasting over limb samples.
-    rho_c = rho[:, None]
+    # Branch magnifications: they always differ by exactly 1.
+    amp_plus = 0.5 * (A + 1.0)
+    amp_minus = 0.5 * (A - 1.0)
 
-    # Source limb (complex E + iN) and its limb-angle derivative.
-    theta, step = _clustered_limb_angles(zeta_c, rho, n_outline)
-    e_it = jnp.exp(1j * theta)
-    zeta = zeta_c[:, None] + rho_c * e_it
-    dzeta = 1j * rho_c * e_it
+    # Plus image position from the branch moment (N + M) / 2.
+    x_plus = 0.5 * (mom_sum + mom_diff) / (area * amp_plus)
 
-    # The parabolic expansion fails when a limb sample lies within one step
-    # of the lens (|J| -> 0 there); those epochs use the trapezoid sums.
-    parabolic = ~jnp.any(jnp.abs(zeta) < rho_c * step, axis=1)
+    # Minus image from (N - M) / 2. Far from the lens (A - 1 tiny) N - M
+    # cancels, so use the point-source minus image of the disk centre,
+    # x_- = (1 - sqrt(1 + 4 / d^2)) zeta_c / 2. The where-guarded
+    # denominators keep both branches finite for autodiff.
+    far = (A - 1.0) < AM1_FLOOR
+    x_minus_disk = 0.5 * (mom_sum - mom_diff) / (area * jnp.where(far, 1.0, amp_minus))
+    d2_safe = jnp.where(far, zeta_c.real ** 2 + zeta_c.imag ** 2, 1.0)
+    x_minus_point = 0.5 * (1.0 - jnp.sqrt(1.0 + 4.0 / d2_safe)) * zeta_c
+    x_minus = jnp.where(far, x_minus_point, x_minus_disk)
 
-    images = []
-    amps = []
-    src_area = jnp.pi * rho ** 2
+    # Real layout [N_rows, [+, -], [E, N]].
+    images = jnp.stack([jnp.stack([x_plus.real, x_plus.imag], axis=-1),
+                        jnp.stack([x_minus.real, x_minus.imag], axis=-1)], axis=1)
+    amps = jnp.stack([amp_plus, amp_minus], axis=1)
 
-    # Plus image has parity +1, minus image parity -1.
-    for z, parity in zip(_point_lens_images(zeta), (1.0, -1.0)):
-        dz, wedge = _image_derivative_wedge(z, dzeta, rho_c)
-        area, mom_x, mom_y = _contour_area_moments(z, dz, wedge, step,
-                                                   parabolic)
-        images.append(jnp.stack([mom_x / area, mom_y / area], axis=-1))
-        amps.append(parity * area / src_area)
-
-    return jnp.stack(images, axis=1), jnp.stack(amps, axis=1)
+    return images, amps
 
 
 def _ld_radius_nodes(u_amp, rho, n_ld):
@@ -322,7 +263,7 @@ def _ld_radius_nodes(u_amp, rho, n_ld):
 @partial(jax.jit, static_argnames=("n_outline", "n_ld"))
 def fspl_images_amps(u, rho, n_outline, gamma=None, n_ld=8):
     """
-    FSPL image centroids and signed amplifications (static limb).
+    FSPL branch-split image positions and magnifications (JAX kernel).
 
     Parameters
     ----------
@@ -332,7 +273,7 @@ def fspl_images_amps(u, rho, n_outline, gamma=None, n_ld=8):
     rho : float
         Source radius in Einstein radii.
     n_outline : int
-        Static limb sample count (JIT static).
+        Number of fixed limb nodes of the disk integral (JIT static).
     gamma : float or None, optional
         Linear limb-darkening coefficient (Gamma convention). ``None`` is a
         uniform source (one disk per epoch); otherwise the images and
@@ -344,11 +285,12 @@ def fspl_images_amps(u, rho, n_outline, gamma=None, n_ld=8):
     Returns
     -------
     images : jnp.ndarray, shape (N_times, 2, 2)
-        Image centroids ``[+, -]`` x ``[E, N]`` relative to the lens.
+        Light-weighted image positions ``[+, -]`` x ``[E, N]`` relative to
+        the lens.
     amps : jnp.ndarray, shape (N_times, 2)
-        Signed image amplifications. The minus entry is negative when the
-        lens is inside the source (hole of the ring image); total
-        magnification is their sum.
+        Image magnifications ``[+, -]`` of the branch split (light outside
+        and inside the Einstein ring). Both are non-negative and their sum
+        is the total magnification.
     """
     u = jnp.atleast_2d(jnp.asarray(u, dtype=jnp.float64))
     rho = jnp.asarray(rho, dtype=jnp.float64)
@@ -364,8 +306,10 @@ def fspl_images_amps(u, rho, n_outline, gamma=None, n_ld=8):
     gamma = jnp.broadcast_to(jnp.asarray(gamma, dtype=jnp.float64),
                              (n_times,))[:, None]
     s, w_s = _ld_radius_nodes(jnp.abs(zeta_c), rho, n_ld)
-    radii = jnp.concatenate([jnp.broadcast_to(rho, (n_times, 1)),
-                             rho * jnp.sqrt(1.0 - s ** 2)], axis=1)
+    # Inner radii rho sqrt(1 - s^2), floored at 1e-12 rho: with the lens at
+    # the disk centre the upper nodes sit at s = 1 (zero radius, zero weight).
+    inner = rho * jnp.sqrt(jnp.maximum(1.0 - s ** 2, 1e-24))
+    radii = jnp.concatenate([jnp.broadcast_to(rho, (n_times, 1)), inner], axis=1)
     weights = jnp.concatenate([1.0 - gamma, 1.5 * gamma * w_s], axis=1)
     n_disk = radii.shape[1]
 
@@ -396,7 +340,7 @@ def fspl_magnification_centroid(u, rho, n_outline, gamma=None, n_ld=8):
     rho : float
         Source radius in Einstein radii.
     n_outline : int
-        Static limb sample count (JIT static).
+        Number of fixed limb nodes (JIT static).
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
@@ -407,16 +351,15 @@ def fspl_magnification_centroid(u, rho, n_outline, gamma=None, n_ld=8):
     mag : jnp.ndarray, shape (N_times,)
         Total finite-source magnification.
     centroid : jnp.ndarray, shape (N_times, 2)
-        Flux-weighted image centroid relative to the lens (Einstein radii).
-        Uses signed image weights, matching host unresolved astrometry.
+        Light-weighted centroid of both images relative to the lens
+        (Einstein radii).
     """
     images, amps = fspl_images_amps(u, rho, n_outline, gamma=gamma, n_ld=n_ld)
 
-    # Total magnification is the signed image sum.
+    # Total magnification is the sum over the two branches.
     mag = jnp.sum(amps, axis=1)
 
-    # Unresolved centroid with signed image weights (the ring's hole is
-    # subtracted when the lens is inside the source).
+    # Unresolved centroid: light-weighted mean of the two image positions.
     centroid = jnp.sum(images * amps[:, :, None], axis=1) / mag[:, None]
 
     return mag, centroid
@@ -434,7 +377,7 @@ def fspl_magnification(u, rho, n_outline, gamma=None, n_ld=8):
     rho : float
         Source radius in Einstein radii.
     n_outline : int
-        Static limb sample count.
+        Number of fixed limb nodes.
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
@@ -519,34 +462,24 @@ def fspl_point_source_limit_mag(u):
 
 def static_n_outline(*values):
     """
-    Limb sample count used by the traced FSPL and BFSPL likelihoods.
+    Number of limb nodes used by the traced FSPL and BFSPL likelihoods.
 
-    ``False`` and ``None`` are the host point-source flags and are skipped.
-    When every value is skipped the host default of 50 is used. When
-    several counts are given (BFSPL primary and secondary), the larger
-    one is used so both disks share one static compile.
+    Same rule as the host paths, :func:`bagle.fspl_contour.limb_node_count`:
+    ``None`` and ``False`` are skipped, the default is
+    :data:`bagle.fspl_contour.DEFAULT_N_NODES`, and the largest of several
+    counts is used (BFSPL primary and secondary share one static compile).
 
     Parameters
     ----------
     values : int, bool, or None
-        Candidate limb counts.
+        Candidate node counts (model ``n_outline`` values).
 
     Returns
     -------
     n_outline : int
-        Static limb sample count.
+        Number of limb nodes.
     """
-    counts = []
-    for value in values:
-        # Point-source flag or an unset outline: not a sample count.
-        if value is None or value is False:
-            continue
-        counts.append(int(value))
-
-    if not counts:
-        return 50
-
-    return max(counts)
+    return limb_node_count(*values)
 
 
 # ---------------------------------------------------------------------------

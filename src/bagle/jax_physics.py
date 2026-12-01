@@ -1838,9 +1838,254 @@ _vmap_quintic_roots = jax.vmap(
 )
 
 
+def stable_frame(z1, z2, m1, m2):
+    """
+    Frame of the cancellation-free binary-lens quintic.
+
+    Wang, Wang & Dong (2025, ApJS 276, 40, Eq. 6) write the quintic with the
+    origin at the centre of mass, the lens axis along the real axis, lengths
+    in the Einstein radius of the total mass, the heavier lens ``a`` at
+    ``-s f_b`` and the lighter lens ``b`` at ``+s f_a``. In that frame no
+    coefficient cancels terms of order unity down to order ``q``, so the
+    roots stay accurate for small mass ratios.
+
+    Parameters
+    ----------
+    z1, z2 : complex or array_like, complex
+        Lens positions (any frame and length unit).
+    m1, m2 : float or array_like
+        Lens masses (fractions or any common unit).
+
+    Returns
+    -------
+    cm : complex or jnp.ndarray
+        Centre of mass in the input frame.
+    e_hat : complex or jnp.ndarray
+        Unit vector from the heavier to the lighter lens.
+    s : float or jnp.ndarray
+        Lens separation in units of ``L``.
+    f_a, f_b : float or jnp.ndarray
+        Heavier and lighter mass fractions (``f_a + f_b = 1``).
+    L : float or jnp.ndarray
+        Length unit of the frame, ``sqrt(m1 + m2)`` in input units (1 for
+        mass fractions).
+    """
+    # Label the lighter lens 'b' (it sits at the polynomial origin).
+    light2 = m2 <= m1
+    z_a = jnp.where(light2, z1, z2)
+    z_b = jnp.where(light2, z2, z1)
+    m_a = jnp.where(light2, m1, m2)
+    m_b = jnp.where(light2, m2, m1)
+
+    # Mass fractions and the Einstein radius of the total mass.
+    m_tot = m_a + m_b
+    f_a = m_a / m_tot
+    f_b = m_b / m_tot
+    L = jnp.sqrt(m_tot)
+
+    # Separation (in units of L), axis direction and centre of mass.
+    sep = z_b - z_a
+    s = jnp.abs(sep) / L
+    e_hat = sep / jnp.abs(sep)
+    cm = f_a * z_a + f_b * z_b
+
+    return cm, e_hat, s, f_a, f_b, L
+
+
+def stable_quintic_coeffs(zeta, s, f_a, f_b):
+    """
+    Cancellation-free binary-lens quintic coefficients (high degree first).
+
+    Wang, Wang & Dong (2025, Eq. 6), as implemented in Twinkle
+    (``yield_lens_coef``). The polynomial is in ``eta = z - s f_a``, the
+    image position relative to the lighter lens in the frame of
+    :func:`stable_frame`.
+
+    Parameters
+    ----------
+    zeta : jnp.ndarray, complex
+        Source positions in the stable frame.
+    s : float
+        Lens separation (frame units).
+    f_a, f_b : float
+        Heavier and lighter mass fractions.
+
+    Returns
+    -------
+    coeffs : jnp.ndarray, complex, shape zeta.shape + (6,)
+        ``[c5, c4, c3, c2, c1, c0]``.
+    """
+    # Source relative to the lighter lens; v_c = conj(y) + s, v_p = 1 + s conj(y).
+    y = zeta - s * f_a
+    y_bar = jnp.conj(y)
+    y_re = y.real
+    y_im = y.imag
+    y_abs2 = y_re * y_re + y_im * y_im
+    t0 = f_b * s
+    v_c = jnp.conj(zeta) + t0
+    v_p = (1.0 - s * s) + s * v_c
+
+    # Coefficients high degree first; every term in c2 is O(q).
+    c5 = -y_bar * v_c
+    c4 = (y_abs2 - 1.0 - 2.0 * s * y_bar) * v_c + t0
+    c3 = ((2.0 * y - s) * (v_p * v_c + 2j * y_im - t0)
+          + (t0 - y) * 4j * y_im)
+    c2 = (v_p.real * (v_p.real * v_c.real + 1j * y_im * (1.0 - s * y_re))
+          + s * y_im * y_im * (2.0 + s * v_c)
+          + t0 * (2.0 * y_abs2 + s * (-y_re + 3j * y_im) - 1.0))
+    c1 = t0 * ((s + 2.0 * y) * v_p + s * (2j * s * y_im - f_b))
+    c0 = t0 * t0 * y
+
+    return jnp.stack([c5, c4, c3, c2, c1, c0], axis=-1)
+
+
+def poly_newton(coeffs, roots, n_iter):
+    """
+    Newton polish of quintic roots on the polynomial itself.
+
+    Keeps each root's identity: a Newton step on the lens equation can pull
+    a ghost root onto a nearby real image, which is then counted twice.
+
+    Parameters
+    ----------
+    coeffs : jnp.ndarray, complex, shape (N, 6)
+        Coefficients, high degree first.
+    roots : jnp.ndarray, complex, shape (N, 5)
+        Roots to polish.
+    n_iter : int
+        Number of Newton steps (static).
+
+    Returns
+    -------
+    roots : jnp.ndarray, complex, shape (N, 5)
+        Polished roots.
+    """
+    # Derivative coefficients 5 c5, 4 c4, ..., c1, broadcast over roots.
+    c = coeffs[:, None, :]
+    dc = c[:, :, :-1] * jnp.arange(5, 0, -1)
+
+    for _ in range(int(n_iter)):
+        # Horner evaluation of p and p'; shape (N, 5).
+        p = jnp.zeros_like(roots)
+        for k in range(6):
+            p = p * roots + c[:, :, k]
+        dp = jnp.zeros_like(roots)
+        for k in range(5):
+            dp = dp * roots + dc[:, :, k]
+
+        # Newton step, skipped where p' vanishes.
+        nonzero = dp != 0
+        roots = roots - jnp.where(nonzero, p / jnp.where(nonzero, dp, 1.0), 0.0)
+
+    return roots
+
+
+def stable_quintic_roots(w, z1, z2, m1, m2, n_polish=2):
+    """
+    All five roots of the binary-lens quintic in the input frame.
+
+    Builds the cancellation-free quintic of :func:`stable_quintic_coeffs`,
+    solves it with companion-matrix eigenvalues, polishes the roots on the
+    polynomial and maps them back to the input frame and units.
+
+    Parameters
+    ----------
+    w : jnp.ndarray, complex, shape (N,)
+        Source positions.
+    z1, z2 : jnp.ndarray, complex, shape (N,) or scalar
+        Lens positions.
+    m1, m2 : float
+        Lens masses (fractions or any common unit).
+    n_polish : int, optional
+        Newton steps on the polynomial (static).
+
+    Returns
+    -------
+    roots : jnp.ndarray, complex, shape (N, 5)
+        Roots in the input frame: physical images and ghost roots.
+    """
+    # Source in the stable frame (rotated, centred, in units of L).
+    cm, e_hat, s, f_a, f_b, L = stable_frame(z1, z2, m1, m2)
+    zeta_frame = jnp.conj(e_hat) * (w - cm) / L
+    coeffs = stable_quintic_coeffs(zeta_frame, s, f_a, f_b)
+
+    # Companion-matrix roots per epoch, then polish on the polynomial.
+    eta = jnp.asarray(_vmap_quintic_roots(*[coeffs[:, k] for k in range(6)]))
+    eta = poly_newton(coeffs, eta, n_polish)
+
+    # eta = z - s f_a in the frame; back to the input frame and units.
+    cm_col = jnp.reshape(cm, (-1, 1))
+    e_col = jnp.reshape(e_hat, (-1, 1))
+    L_col = jnp.reshape(L, (-1, 1))
+    s_col = jnp.reshape(s * f_a, (-1, 1))
+
+    return cm_col + e_col * L_col * (eta + s_col)
+
+
+def physical_root_mask(z, w, z1, z2, m1, m2, tol):
+    """
+    Which of the five quintic roots are physical binary-lens images.
+
+    Each root gets the length of the Newton step that would move it onto
+    the lens equation, ``|dz|`` with ``dz = (delta - conj(kappa)
+    conj(delta)) / J``. This is a position error, so it stays meaningful
+    for an image very close to a low-mass lens, where the source-plane
+    residual ``|delta|`` is hugely amplified. The roots are then ranked
+    (as in VBMicrolensing): a binary lens always has at least three images,
+    so the three best roots are physical, and the remaining two are
+    physical only together, when both pass ``tol``. The count is therefore
+    always 3 or 5.
+
+    Parameters
+    ----------
+    z : jnp.ndarray, complex, shape (N, 5)
+        Candidate roots.
+    w : jnp.ndarray, complex, shape (N,)
+        Source positions.
+    z1, z2 : complex or jnp.ndarray, complex, shape (N,)
+        Lens positions.
+    m1, m2 : float or jnp.ndarray, shape (N,)
+        Lens masses.
+    tol : float or jnp.ndarray, shape (N,)
+        Tolerance on the Newton step length (relative to ``max(1, |z|)``).
+
+    Returns
+    -------
+    good : jnp.ndarray, bool, shape (N, 5)
+        True for physical images.
+    """
+    # Broadcast lens parameters over the five roots.
+    z1 = jnp.reshape(z1, (-1, 1))
+    z2 = jnp.reshape(z2, (-1, 1))
+    m1 = jnp.reshape(m1, (-1, 1))
+    m2 = jnp.reshape(m2, (-1, 1))
+    tol = jnp.reshape(tol, (-1, 1))
+
+    # Source-plane residual delta and the lens-map derivative kappa.
+    d1 = z - z1
+    d2 = z - z2
+    delta = w[:, None] - (z - m1 / jnp.conj(d1) - m2 / jnp.conj(d2))
+    kappa = m1 / (d1 * d1) + m2 / (d2 * d2)
+    jac = 1.0 - (kappa.real ** 2 + kappa.imag ** 2)
+    jac = jnp.where(jnp.abs(jac) < 1e-300, 1e-300, jac)
+
+    # Newton step length onto the lens equation, relative to max(1, |z|).
+    step = jnp.abs((delta - jnp.conj(kappa) * jnp.conj(delta)) / jac)
+    step = step / jnp.maximum(1.0, jnp.abs(z))
+    step = jnp.where(jnp.isfinite(step), step, jnp.inf)
+
+    # Rank the roots: three best always physical, the last two as a pair.
+    order = jnp.argsort(step, axis=1)
+    rank = jnp.argsort(order, axis=1)
+    worst = jnp.take_along_axis(step, order[:, 4:5], axis=1)
+    pair_ok = worst <= tol
+
+    return (rank < 3) | pair_ok
+
+
 def _psbl_invalid_root_mask(z_arr, w, z1, z2, m1, m2, root_tol):
     """
-    Boolean mask of Witt roots that fail the complex lens equation.
+    Boolean mask of quintic roots that are not physical images.
 
     Parameters
     ----------
@@ -1862,23 +2107,14 @@ def _psbl_invalid_root_mask(z_arr, w, z1, z2, m1, m2, root_tol):
     Returns
     -------
     bad : jnp.ndarray, dtype=bool, shape (N_times, N_images)
-        True where the lens-equation residual exceeds ``root_tol``.
+        True for non-physical (ghost) roots, as decided by
+        :func:`physical_root_mask` with ``root_tol`` on the Newton step.
     """
-    n = w.shape[0]
+    # Physical images by Newton step length and root ranking (always 3 or
+    # 5); see physical_root_mask.
+    good = physical_root_mask(z_arr, w, z1, z2, m1, m2, root_tol)
 
-    # Broadcast scalar masses / tolerance to per-epoch arrays when needed.
-    m1_arr = m1 if jnp.ndim(m1) else jnp.full((n,), m1)
-    m2_arr = m2 if jnp.ndim(m2) else jnp.full((n,), m2)
-    tol = root_tol if jnp.ndim(root_tol) else jnp.full((n,), root_tol)
-
-    # Residual of the complex binary lens equation at each candidate root.
-    diff = w[:, jnp.newaxis] - (
-        z_arr
-        - m1_arr[:, jnp.newaxis] / jnp.conj(z_arr - z1[:, jnp.newaxis])
-        - m2_arr[:, jnp.newaxis] / jnp.conj(z_arr - z2[:, jnp.newaxis])
-    )
-
-    return jnp.abs(diff) > tol[:, jnp.newaxis]
+    return ~good
 
 
 def _mask_psbl_roots(z_arr, w, z1, z2, m1, m2, root_tol):
@@ -1914,7 +2150,10 @@ def _zero_nonfinite_jvp(primals, tangents):
 
 def psbl_image_positions(w, z1, z2, m1, m2, root_tol, check_sols: bool):
     """
-    Binary-lens image positions from the Witt quintic (companion-matrix roots).
+    Binary-lens image positions from the cancellation-free quintic.
+
+    Roots come from :func:`stable_quintic_roots` (Wang, Wang & Dong 2025,
+    Eq. 6), which stays accurate for small mass ratios.
 
     Parameters
     ----------
@@ -1925,10 +2164,12 @@ def psbl_image_positions(w, z1, z2, m1, m2, root_tol, check_sols: bool):
         Autodiff-safe callers should prefer ``check_sols=False`` here and
         zero invalid amplifications in :func:`psbl_all_arrays`.
     """
-    a5, a4, a3, a2, a1, a0 = quintic_coefficients(w, z1, z2, m1, m2)
-
-    # Solve one quintic per epoch (vmap over companion-matrix eigvals).
-    z_arr = jnp.asarray(_vmap_quintic_roots(a5, a4, a3, a2, a1, a0))
+    # Roots of the cancellation-free quintic (Wang, Wang & Dong 2025),
+    # accurate for small mass ratios, mapped back to the input frame.
+    w = jnp.asarray(w, dtype=jnp.complex128).reshape(-1)
+    z1 = jnp.asarray(z1, dtype=jnp.complex128).reshape(-1)
+    z2 = jnp.asarray(z2, dtype=jnp.complex128).reshape(-1)
+    z_arr = stable_quintic_roots(w, z1, z2, m1, m2)
 
     def _mask(z_arr):
         images = _mask_psbl_roots(z_arr, w, z1, z2, m1, m2, root_tol)

@@ -29,7 +29,7 @@ from bagle.jax_physics import (
 _THETA_FAKE_MAS = 1000.0
 
 
-def _finite_sources(p, t, parallax, n_outline):
+def _finite_sources(p, t, parallax, n_outline, k_contour=None):
     """
     Magnifications and lensed centroids of both finite sources.
 
@@ -43,6 +43,9 @@ def _finite_sources(p, t, parallax, n_outline):
         Parallax table.
     n_outline : int or None
         Initial limb samples. ``None`` keeps the kernel default.
+    k_contour : int or None, optional
+        Contour-tier rows over both sources (static). ``None`` integrates
+        every row.
 
     Returns
     -------
@@ -76,14 +79,15 @@ def _finite_sources(p, t, parallax, n_outline):
     amp1, amp2, x1, x2 = bfsbl_sky_model(
         xS1, xS2, xL1, xL2, theta, m1, m2, rho_pri, rho_sec,
         gamma_pri=gamma_pri, gamma_sec=gamma_sec, n_outline=n_outline,
-        static_lens=static)
+        static_lens=static, k_contour=k_contour)
 
     return amp1, amp2, x1, x2, xL1, xL2, theta, m1, m2
 
 
 def bfsbl_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
                                 parallax_vectors=None, gp_params=None,
-                                fixed_jitter=True, n_outline=None):
+                                fixed_jitter=True, n_outline=None,
+                                k_contour=None):
     """
     BFSBL photometric log-likelihood.
 
@@ -103,6 +107,8 @@ def bfsbl_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
         Unused; these classes have no GP.
     n_outline : int or None, optional
         Initial limb samples.
+    k_contour : int or None, optional
+        Contour-tier rows over both sources (static).
 
     Returns
     -------
@@ -112,7 +118,7 @@ def bfsbl_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
     del gp_params, fixed_jitter
 
     amp1, amp2, _, _, _, _, _, _, _ = _finite_sources(
-        p, t, parallax_vectors, n_outline)
+        p, t, parallax_vectors, n_outline, k_contour=k_contour)
     mag_pri, mag_sec = _source_mags(p, mag_src)
     mag = _two_source_photometry(amp1, amp2, mag_pri, mag_sec, b_sff)
     lnL = gaussian_log_likelihood_sum(mag, mag_obs, mag_err)
@@ -122,7 +128,8 @@ def bfsbl_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
 
 def bfsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
                                 mag_src, dmag_Lp_Ls=20.0,
-                                parallax_vectors=None, n_outline=None):
+                                parallax_vectors=None, n_outline=None,
+                                k_contour=None):
     """
     BFSBL astrometric log-likelihood.
 
@@ -142,6 +149,8 @@ def bfsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
         Parallax table.
     n_outline : int or None, optional
         Initial limb samples.
+    k_contour : int or None, optional
+        Contour-tier rows over both sources (static).
 
     Returns
     -------
@@ -149,7 +158,7 @@ def bfsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
         Summed astrometric log-likelihood.
     """
     amp1, amp2, x1, x2, xL1, xL2, theta, m1, m2 = _finite_sources(
-        p, t, parallax_vectors, n_outline)
+        p, t, parallax_vectors, n_outline, k_contour=k_contour)
 
     # The host contour is about the lens midpoint, then it adds the
     # lens-system origin rather than that midpoint. Keplerian origin is
@@ -189,7 +198,7 @@ class _BFSBLLnL:
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced BFSBL photometric log-likelihood.
 
@@ -207,6 +216,8 @@ class _BFSBLLnL:
             Parallax table and unused GP inputs.
         n_outline : int or None, optional
             Initial limb samples. The default keeps the adaptive contour.
+        k_contour : int or None, optional
+            Contour-tier rows over both sources (static).
 
         Returns
         -------
@@ -217,14 +228,16 @@ class _BFSBLLnL:
         lnL = bfsbl_log_likely_photometry(
             p, t, mag_obs, mag_err, b_sff, mag_src,
             parallax_vectors=parallax_vectors, gp_params=gp_params,
-            fixed_jitter=fixed_jitter, n_outline=n_outline)
+            fixed_jitter=fixed_jitter, n_outline=n_outline,
+            k_contour=k_contour)
 
         return lnL
 
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff, mag_src, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None, n_outline=None):
+                                  parallax_vectors=None, n_outline=None,
+                                  k_contour=None):
         """
         Traced BFSBL astrometric log-likelihood.
 
@@ -244,6 +257,8 @@ class _BFSBLLnL:
             Parallax table.
         n_outline : int or None, optional
             Initial limb samples.
+        k_contour : int or None, optional
+            Contour-tier rows over both sources (static).
 
         Returns
         -------
@@ -256,6 +271,6 @@ class _BFSBLLnL:
         lnL = bfsbl_log_likely_astrometry(
             p, t, x_obs, y_obs, x_err, y_err, b_sff, mag_src,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            n_outline=n_outline)
+            n_outline=n_outline, k_contour=k_contour)
 
         return lnL

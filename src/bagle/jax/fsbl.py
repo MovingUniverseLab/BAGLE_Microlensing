@@ -22,7 +22,7 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 
-from bagle.jax.fsbl_contour import fsbl_magnification_centroid
+from bagle.jax.fsbl_contour import fsbl_mag_centroid
 from bagle.jax.linear_sum_assignment import find_nearest
 from bagle.jax_physics import (
     _DAYS_PER_YEAR,
@@ -955,7 +955,7 @@ def fsbl_log_likely_photometry(t, t0, tE, u0, thetaE_hat, z1, z2, m1, m2,
                                rho, n_outline, mag_src, b_sff, mag_obs,
                                mag_err, parallax_vectors=None, piE_E=0.0,
                                piE_N=0.0, gp_params=None, fixed_jitter=True,
-                               root_tol=1e-10, gamma=None):
+                               root_tol=1e-10, gamma=None, k_contour=None):
     """
     Traced photometric log-likelihood with contour FSBL magnification.
 
@@ -1007,6 +1007,10 @@ def fsbl_log_likely_photometry(t, t0, tE, u0, thetaE_hat, z1, z2, m1, m2,
     gamma : float or None, optional
         Linear limb-darkening coefficient (Gamma convention) for this
         filter; ``None`` is a uniform source.
+    k_contour : int or None, optional
+        Epochs integrated with the contour tier (static); ``None`` uses the
+        contour integral for every epoch. See
+        :func:`bagle.jax.fsbl_contour.fsbl_mag_centroid`.
 
     Returns
     -------
@@ -1020,10 +1024,11 @@ def fsbl_log_likely_photometry(t, t0, tE, u0, thetaE_hat, z1, z2, m1, m2,
         parallax_vectors=parallax_vectors, piE_E=piE_E, piE_N=piE_N,
     )
 
-    # Contour FSBL magnification (limb-darkened when gamma is given).
-    kw = {} if n_outline is None else {'n_init': int(n_outline)}
-    amp, _ = fsbl_magnification_centroid(
-        w0, rho, z1, z2, m1, m2, gamma=gamma, root_tol=root_tol, **kw
+    # FSBL magnification (limb-darkened when gamma is given; tiered when
+    # k_contour is set).
+    amp, _ = fsbl_mag_centroid(
+        w0, rho, z1, z2, m1, m2, gamma=gamma, root_tol=root_tol,
+        n_outline=n_outline, k_contour=k_contour,
     )
 
     # Blended model magnitudes.
@@ -1041,7 +1046,8 @@ def fsbl_log_likely_photometry(t, t0, tE, u0, thetaE_hat, z1, z2, m1, m2,
 
 
 def fsbl_sky_images(xS, xL1, xL2, thetaE_amp, m1, m2, rho, gamma=None,
-                    n_outline=None, root_tol=1e-10, static_lens=False):
+                    n_outline=None, root_tol=1e-10, static_lens=False,
+                    k_contour=None):
     """
     FSBL magnification and sky centroid of the lensed source from sky tracks.
 
@@ -1071,6 +1077,8 @@ def fsbl_sky_images(xS, xL1, xL2, thetaE_amp, m1, m2, rho, gamma=None,
     static_lens : bool, optional
         The lens offsets from their midpoint are the same at every epoch,
         so the limb-darkening caustic is computed once (static Python flag).
+    k_contour : int or None, optional
+        Contour-tier epochs (static); ``None`` integrates every epoch.
 
     Returns
     -------
@@ -1092,10 +1100,11 @@ def fsbl_sky_images(xS, xL1, xL2, thetaE_amp, m1, m2, rho, gamma=None,
     if static_lens:
         z1, z2 = z1[0], z2[0]
 
-    # Traced contour integral (limb-darkened when gamma is given).
-    kw = {} if n_outline is None else {'n_init': int(n_outline)}
-    amp, cent = fsbl_magnification_centroid(
-        zeta, rho, z1, z2, m1, m2, gamma=gamma, root_tol=root_tol, **kw
+    # Traced FSBL integral (limb-darkened when gamma is given; tiered when
+    # k_contour is set).
+    amp, cent = fsbl_mag_centroid(
+        zeta, rho, z1, z2, m1, m2, gamma=gamma, root_tol=root_tol,
+        n_outline=n_outline, k_contour=k_contour,
     )
 
     # Back to sky coordinates (arcsec).
@@ -1239,7 +1248,8 @@ def fsbl_sky_tracks(t, t0, xS0, xL0, muS, muL, thetaE_amp, xL1_over_theta,
 def fsbl_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp, xL1_over_theta,
                     xL2_over_theta, m1, m2, rho, mag_src, b_sff,
                     dmag_Lp_Ls=20.0, parallax_vectors=None, piS=None,
-                    piL=None, gamma=None, n_outline=None, root_tol=1e-10):
+                    piL=None, gamma=None, n_outline=None, root_tol=1e-10,
+                    k_contour=None):
     """
     Traced FSBL unresolved centroid astrometry (arcsec).
 
@@ -1278,6 +1288,8 @@ def fsbl_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp, xL1_over_theta,
         Initial uniform limb samples per disk (static).
     root_tol : float, optional
         Lens-equation tolerance.
+    k_contour : int or None, optional
+        Contour-tier epochs (static); ``None`` integrates every epoch.
 
     Returns
     -------
@@ -1293,7 +1305,8 @@ def fsbl_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp, xL1_over_theta,
     static = jnp.ndim(xL1_over_theta) == 1 and jnp.ndim(xL2_over_theta) == 1
     amp, x_img = fsbl_sky_images(xS, xL1, xL2, thetaE_amp, m1, m2, rho,
                                  gamma=gamma, n_outline=n_outline,
-                                 root_tol=root_tol, static_lens=static)
+                                 root_tol=root_tol, static_lens=static,
+                                 k_contour=k_contour)
 
     return fsbl_blended_centroid(amp, x_img, xL1, xL2, mag_src, b_sff,
                                  dmag_Lp_Ls=dmag_Lp_Ls)
@@ -1304,7 +1317,7 @@ def fsbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
                                mag_src, b_sff, x_obs, y_obs, x_err, y_err,
                                dmag_Lp_Ls=20.0, parallax_vectors=None,
                                piS=None, piL=None, gamma=None, n_outline=None,
-                               root_tol=1e-10):
+                               root_tol=1e-10, k_contour=None):
     """
     Traced FSBL absolute-astrometry Gaussian log-likelihood.
 
@@ -1320,7 +1333,7 @@ def fsbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         Observed East/North positions and uncertainties (arcsec).
     dmag_Lp_Ls, parallax_vectors, piS, piL : optional
         See :func:`fsbl_astrometry`.
-    gamma, n_outline, root_tol : optional
+    gamma, n_outline, root_tol, k_contour : optional
         See :func:`fsbl_astrometry`.
 
     Returns
@@ -1332,7 +1345,7 @@ def fsbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         t, t0, xS0, xL0, muS, muL, thetaE_amp, xL1_over_theta,
         xL2_over_theta, m1, m2, rho, mag_src, b_sff, dmag_Lp_Ls=dmag_Lp_Ls,
         parallax_vectors=parallax_vectors, piS=piS, piL=piL, gamma=gamma,
-        n_outline=n_outline, root_tol=root_tol)
+        n_outline=n_outline, root_tol=root_tol, k_contour=k_contour)
 
     return gaussian_astrometry_log_likelihood_sum(pos, x_obs, y_obs, x_err,
                                                   y_err)
@@ -1342,7 +1355,7 @@ def fsbl_photometry_tracks(t, t0, xS0, xL0, muS, muL, thetaE_amp,
                            xL1_over_theta, xL2_over_theta, m1, m2, rho,
                            mag_src, b_sff, parallax_vectors=None, piS=None,
                            piL=None, gamma=None, n_outline=None,
-                           root_tol=1e-10):
+                           root_tol=1e-10, k_contour=None):
     """
     Traced FSBL photometry from sky tracks (static or orbiting lenses).
 
@@ -1357,7 +1370,7 @@ def fsbl_photometry_tracks(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         Lens mass fractions and source radius (Einstein radii).
     mag_src, b_sff : float, shape = ()
         Unlensed source magnitude and source flux fraction.
-    parallax_vectors, piS, piL, gamma, n_outline, root_tol : optional
+    parallax_vectors, piS, piL, gamma, n_outline, root_tol, k_contour : optional
         See :func:`fsbl_astrometry`.
 
     Returns
@@ -1374,7 +1387,8 @@ def fsbl_photometry_tracks(t, t0, xS0, xL0, muS, muL, thetaE_amp,
     static = jnp.ndim(xL1_over_theta) == 1 and jnp.ndim(xL2_over_theta) == 1
     amp, _ = fsbl_sky_images(xS, xL1, xL2, thetaE_amp, m1, m2, rho,
                              gamma=gamma, n_outline=n_outline,
-                             root_tol=root_tol, static_lens=static)
+                             root_tol=root_tol, static_lens=static,
+                             k_contour=k_contour)
 
     return pspl_photometry_from_amp(amp, mag_src, b_sff)
 
@@ -1385,7 +1399,7 @@ def fsbl_log_likely_photometry_tracks(t, t0, xS0, xL0, muS, muL, thetaE_amp,
                                       parallax_vectors=None, piS=None,
                                       piL=None, gamma=None, n_outline=None,
                                       gp_params=None, fixed_jitter=True,
-                                      root_tol=1e-10):
+                                      root_tol=1e-10, k_contour=None):
     """
     Traced FSBL photometric log-likelihood from sky tracks.
 
@@ -1400,7 +1414,7 @@ def fsbl_log_likely_photometry_tracks(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         Unlensed source magnitude and source flux fraction.
     mag_obs, mag_err : array_like, float, shape = (N_times,)
         Observed magnitudes and uncertainties.
-    parallax_vectors, piS, piL, gamma, n_outline, root_tol : optional
+    parallax_vectors, piS, piL, gamma, n_outline, root_tol, k_contour : optional
         See :func:`fsbl_photometry_tracks`.
     gp_params : dict or None, optional
         GP hyperparameters; ``None`` uses a plain Gaussian likelihood.
@@ -1416,7 +1430,7 @@ def fsbl_log_likely_photometry_tracks(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         t, t0, xS0, xL0, muS, muL, thetaE_amp, xL1_over_theta,
         xL2_over_theta, m1, m2, rho, mag_src, b_sff,
         parallax_vectors=parallax_vectors, piS=piS, piL=piL, gamma=gamma,
-        n_outline=n_outline, root_tol=root_tol)
+        n_outline=n_outline, root_tol=root_tol, k_contour=k_contour)
 
     # Plain Gaussian or GP residual likelihood.
     if gp_params is None:

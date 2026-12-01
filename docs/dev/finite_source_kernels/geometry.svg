@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 240" width="420" height="240" font-family="DejaVu Sans, Helvetica, Arial, sans-serif">
+  <rect width="420" height="240" fill="#fcfcfb"/>
+  <line x1="70" y1="170" x2="160" y2="170" stroke="#8a8984" stroke-width="1" stroke-dasharray="3 4"/>
+  <line x1="270" y1="110" x2="372" y2="110" stroke="#8a8984" stroke-width="1" stroke-dasharray="3 4"/>
+  <circle cx="270" cy="110" r="80" fill="#e6eef5" stroke="#1f5f8b" stroke-width="2"/>
+  <line x1="70" y1="170" x2="270" y2="110" stroke="#52514e" stroke-width="1.4" stroke-dasharray="6 4"/>
+  <line x1="70" y1="170" x2="218.6" y2="48.7" stroke="#1f5f8b" stroke-width="2"/>
+  <line x1="270" y1="110" x2="218.6" y2="48.7" stroke="#16202b" stroke-width="1.6"/>
+  <path d="M104,170 A34,34 0 0,0 96.4,148.6" fill="none" stroke="#16202b" stroke-width="1.6"/>
+  <path d="M294,110 A24,24 0 0,0 254.6,91.6" fill="none" stroke="#16202b" stroke-width="1.6"/>
+  <circle cx="70" cy="170" r="5" fill="#16202b"/>
+  <circle cx="270" cy="110" r="3.5" fill="#16202b"/>
+  <circle cx="218.6" cy="48.7" r="5" fill="#1f5f8b"/>
+  <g fill="#16202b" font-size="14">
+    <text x="34" y="196">lens (origin)</text>
+    <text x="166" y="158">ζc</text>
+    <text x="168" y="44">z(φ)</text>
+    <text x="96" y="96">r = |z|</text>
+    <text x="248" y="72">ρ</text>
+    <text x="110" y="160">θ</text>
+    <text x="300" y="98">φ</text>
+  </g>
+  <text x="310" y="210" fill="#52514e" font-size="12.5">source disk D</text>
+</svg>

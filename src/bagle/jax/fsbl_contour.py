@@ -40,7 +40,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from bagle.jax_physics import quintic_coefficients
+from bagle.jax_physics import (
+    physical_root_mask,
+    poly_newton,
+    stable_frame,
+    stable_quintic_coeffs,
+)
+
 
 # Floor on |J| and lens distances so derivatives stay finite.
 _EPS = 1e-15
@@ -49,6 +55,7 @@ _N_IMG = 5
 
 # Smallest |J| at which a segment end still gets parabolic corrections.
 _J_PARABOLIC = 1e-3
+
 
 # Stand-in position for empty image slots (far from both lenses, J ~ 1).
 _Z_FAR = 1.0e3 + 0.0j
@@ -66,6 +73,11 @@ _SLOT_SIGN = np.array([1.0, 1.0, -1.0, -1.0, -1.0])
 _PERM_POS = np.array([[0, 1], [1, 0]])
 _PERM_NEG = np.array([[2, 3, 4], [2, 4, 3], [3, 2, 4],
                       [3, 4, 2], [4, 2, 3], [4, 3, 2]])
+
+# Tier-1 (hexadecapole) acceptance: relative magnification error and
+# centroid error (Einstein radii). The fitter's K estimate uses the same.
+TIER_TOL_MAG = 1e-4
+TIER_TOL_CEN = 1e-5
 
 # Limb darkening: Gauss-Legendre nodes per radial interval, caustic-tangency
 # split points per epoch, and critical-curve phase samples (as on the host).
@@ -230,8 +242,9 @@ def _binary_images(w, z1, z2, m1, m2, root_tol=_ROOT_TOL, n_polish=2,
         Maximum lens-equation residual for a physical image (relative to
         ``max(1, |w|)``, floored at ``1e-8``).
     n_polish : int, optional
-        Gradient-free Newton steps on the lens equation after the
-        polynomial solve.
+        Gradient-free Newton steps on the polynomial after the root solve
+        (the roots are found in the cancellation-free frame of
+        :func:`bagle.jax_physics.stable_frame`).
     z_init : jnp.ndarray, complex, shape (N, 5), optional
         Quintic roots at nearby source points. When given, the roots are
         refined from them with ``n_aberth`` Ehrlich-Aberth iterations;
@@ -249,8 +262,8 @@ def _binary_images(w, z1, z2, m1, m2, root_tol=_ROOT_TOL, n_polish=2,
     parity : jnp.ndarray, float, shape (N, 5)
         ``sign(J)`` of each image.
     roots : jnp.ndarray, complex, shape (N, 5)
-        All five quintic roots before the lens-equation polish (no
-        gradient), for warm-starting nearby solves.
+        All five polished quintic roots in the input frame (no gradient),
+        for warm-starting nearby solves.
     """
     n = w.shape[0]
 
@@ -259,12 +272,17 @@ def _binary_images(w, z1, z2, m1, m2, root_tol=_ROOT_TOL, n_polish=2,
     z1_sg, z2_sg = jax.lax.stop_gradient(z1), jax.lax.stop_gradient(z2)
     m1_sg, m2_sg = jax.lax.stop_gradient(m1), jax.lax.stop_gradient(m2)
 
-    # Quintic coefficients per source point; shape (N, 6), high degree first.
-    coeffs = jnp.stack(quintic_coefficients(w_sg, z1_sg, z2_sg, m1_sg, m2_sg),
-                       axis=1)
-    a5 = coeffs[:, 0]
-    a5 = jnp.where(jnp.abs(a5) < _EPS, _EPS + 0j, a5)
-    coeffs = coeffs / a5[:, None]
+    # Quintic in the cancellation-free frame (Wang, Wang & Dong 2025): the
+    # lighter lens sits at the polynomial origin, eta = z - s f_a.
+    # (Mass fractions here, so the frame's length unit L is 1.)
+    cm, e_hat, sep, f_a, f_b, _L = stable_frame(z1_sg, z2_sg, m1_sg, m2_sg)
+    zeta_frame = jnp.conj(e_hat) * (w_sg - cm)
+    coeffs = stable_quintic_coeffs(zeta_frame, sep, f_a, f_b)
+
+    # Monic normalisation (shape (N, 6), high degree first).
+    c5 = coeffs[:, 0]
+    c5 = jnp.where(jnp.abs(c5) < _EPS, _EPS + 0j, c5)
+    coeffs = coeffs / c5[:, None]
 
     if z_init is None:
         # Companion matrix of the monic quintic; eigenvalues are the roots.
@@ -272,24 +290,26 @@ def _binary_images(w, z1, z2, m1, m2, root_tol=_ROOT_TOL, n_polish=2,
         comp = comp.at[:, 0, :].set(-coeffs[:, 1:])
         comp = comp.at[:, jnp.arange(1, _N_IMG),
                        jnp.arange(_N_IMG - 1)].set(1.0)
-        roots = jnp.linalg.eigvals(comp)
+        eta = jnp.linalg.eigvals(comp)
     else:
-        roots = _aberth_roots(coeffs, jax.lax.stop_gradient(z_init),
-                              n_aberth)
-    roots = jax.lax.stop_gradient(roots)
+        # Warm start from neighbouring roots, moved into the stable frame.
+        eta_init = (jnp.conj(e_hat) * (jax.lax.stop_gradient(z_init) - cm)
+                    - sep * f_a)
+        eta = _aberth_roots(coeffs, eta_init, n_aberth)
 
-    # Gradient-free polish, then one differentiable step.
-    z = roots
-    for _ in range(int(n_polish)):
-        z = _newton_step(z, w_sg, z1_sg, z2_sg, m1_sg, m2_sg)
-    z = jax.lax.stop_gradient(z)
-    z = _newton_step(z, w, z1, z2, m1, m2)
+    # Polish on the polynomial, then back to the input frame.
+    eta = poly_newton(coeffs, eta, n_polish)
+    roots = jax.lax.stop_gradient(cm + e_hat * (eta + sep * f_a))
 
-    # Keep roots that satisfy the lens equation.
-    alpha, _, _, jac = _kappa_terms(z, z1, z2, m1, m2)
-    resid = jnp.abs(z - jnp.conj(alpha) - w[:, None])
-    tol = jnp.maximum(root_tol * jnp.maximum(1.0, jnp.abs(w)), 1e-8)
-    good = jax.lax.stop_gradient(resid <= tol[:, None])
+    # Physical images, ranked by the Newton step onto the lens equation on
+    # the gradient-free roots (always 3 or 5; see physical_root_mask).
+    good = physical_root_mask(roots, w_sg, z1_sg, z2_sg, m1_sg, m2_sg,
+                              jnp.maximum(root_tol, 1e-8))
+
+    # One differentiable Newton step on the lens equation: from a converged
+    # root it carries the implicit-function derivative of the image.
+    z = _newton_step(roots, w, z1, z2, m1, m2)
+    _, _, _, jac = _kappa_terms(z, z1, z2, m1, m2)
 
     # Drop near-duplicate roots (eigvals can repeat), lower slot wins.
     for i in range(_N_IMG):
@@ -538,28 +558,63 @@ def _segment_sums(step, sample_a, sample_b):
     seg_err = jnp.sum(jnp.where(both, (e_curv + e_chord) * lever, 0.0),
                       axis=1)
 
-    def chord_pair(new, z_src):
-        # One new (or lost) image in each parity group closes a chord.
+    def chord_pair(new, z_src, dz_src, wp_src):
+        # One new (or lost) image in each parity group closes a chord. Also
+        # return each image's limb derivative and curvature wedge for the
+        # parabolic correction of the chord.
         n_pos = jnp.sum(new[:, :2], axis=1)
         n_neg = jnp.sum(new[:, 2:], axis=1)
-        z_pos = jnp.sum(jnp.where(new[:, :2], z_src[:, :2], 0.0), axis=1)
-        z_neg = jnp.sum(jnp.where(new[:, 2:], z_src[:, 2:], 0.0), axis=1)
         ok = (n_pos == 1) & (n_neg == 1)
 
-        return ok, z_pos, z_neg
+        def pick(arr, lo, hi):
+            return jnp.sum(jnp.where(new[:, lo:hi], arr[:, lo:hi], 0.0), axis=1)
+
+        z_pos, z_neg = pick(z_src, 0, 2), pick(z_src, 2, 5)
+        dz_pos, dz_neg = pick(dz_src, 0, 2), pick(dz_src, 2, 5)
+        wp_pos, wp_neg = pick(wp_src, 0, 2), pick(wp_src, 2, 5)
+
+        return ok, (z_pos, dz_pos, wp_pos), (z_neg, dz_neg, wp_neg)
+
+    def chord_terms(start, end, sign):
+        # Trapezoid along the chord from image `start` to image `end`, plus
+        # the critical-point parabolic correction (Bozza 2010 Eqs. 27-29;
+        # Bozza et al. 2021 Eqs. 23-29): the limb distance to the creation
+        # point is estimated from the pair, dth = |dz_sep| / sqrt(|x'_+ . x'_-|),
+        # and the correction is (dth^3 / 24) [f(+) - f(-)] with the same
+        # per-image terms f as the regular parabolic correction.
+        (z0, dz0, wp0), (z1, dz1, wp1) = start, end
+        a, mx, my = _segment_terms(z0, z1, 0j * z0, 0j * z0, 0.0 * step,
+                                   0.0 * step, 0.0 * step, parab_off)
+        dot = jnp.abs((jnp.conj(dz0) * dz1).real)
+        dth = jnp.sqrt(jnp.abs(z1 - z0) ** 2 / jnp.where(dot > 0, dot, 1.0))
+        dth = jnp.where(dot > 0, jnp.minimum(dth, step), 0.0)
+        h3 = sign * dth ** 3 / 24.0
+
+        def f_terms(z, dz, wp):
+            x, y, xd, yd = z.real, z.imag, dz.real, dz.imag
+            return (wp, 0.5 * xd * xd * yd + x * wp,
+                    0.5 * yd * yd * xd - y * wp)
+
+        fa0, fx0, fy0 = f_terms(z0, dz0, wp0)
+        fa1, fx1, fy1 = f_terms(z1, dz1, wp1)
+        a = a + h3 * (fa1 - fa0)
+        mx = mx + h3 * (fx1 - fx0)
+        my = my - h3 * (fy1 - fy0)
+
+        return a, mx, my, dth
 
     zero = jnp.zeros_like(step)
     parab_off = jnp.zeros(step.shape, dtype=bool)
 
     # Creation (3 -> 5): chord from the new negative to the new positive.
-    ok_c, zp_c, zn_c = chord_pair(vb & ~valid, z_b)
-    a_c, mx_c, my_c = _segment_terms(zn_c, zp_c, 0j * zero, 0j * zero,
-                                     zero, zero, zero, parab_off)
+    ok_c, pos_c, neg_c = chord_pair(vb & ~valid, z_b, dz_b, wp_b)
+    a_c, mx_c, my_c, _dth_c = chord_terms(neg_c, pos_c, 1.0)
 
     # Annihilation (5 -> 3): chord from the lost positive to the negative.
-    ok_a, zp_a, zn_a = chord_pair(valid & ~vb, z)
-    a_a, mx_a, my_a = _segment_terms(zp_a, zn_a, 0j * zero, 0j * zero,
-                                     zero, zero, zero, parab_off)
+    ok_a, pos_a, neg_a = chord_pair(valid & ~vb, z, dz, wedge)
+    a_a, mx_a, my_a, _dth_a = chord_terms(pos_a, neg_a, -1.0)
+    zp_c, zn_c = pos_c[0], neg_c[0]
+    zp_a, zn_a = pos_a[0], neg_a[0]
 
     area = area + jnp.where(ok_c, a_c, 0.0) + jnp.where(ok_a, a_a, 0.0)
     mom_x = mom_x + jnp.where(ok_c, mx_c, 0.0) + jnp.where(ok_a, mx_a, 0.0)
@@ -943,6 +998,206 @@ def ld_radius_nodes(zeta_c, rho, z1, z2, m1, m2, n_ld=_N_LD, n_brk=_N_BRK,
     return sg(s), sg(w)
 
 
+def _point_source_mag_moment(w, z1, z2, m1, m2, root_tol=_ROOT_TOL,
+                             z_init=None):
+    """
+    Point-source magnification and light-weighted moment of source points.
+
+    Parameters
+    ----------
+    w : jnp.ndarray, complex, shape (N,)
+        Source positions.
+    z1, z2 : complex
+        Lens positions (scalars).
+    m1, m2 : float
+        Lens mass fractions (scalars).
+    root_tol : float, optional
+        Image tolerance (see :func:`_binary_images`).
+    z_init : jnp.ndarray, complex, shape (N, 5), optional
+        Roots at nearby source points for an Aberth warm start (avoids one
+        companion-matrix eigensolve per point).
+
+    Returns
+    -------
+    A : jnp.ndarray, float, shape (N,)
+        Total point-source magnification ``sum_k 1 / |J_k|``.
+    F : jnp.ndarray, complex, shape (N,)
+        Light-weighted moment ``sum_k z_k / |J_k|`` (centroid times A).
+    n_img : jnp.ndarray, int, shape (N,)
+        Number of physical images (3 or 5).
+    roots : jnp.ndarray, complex, shape (N, 5)
+        All quintic roots (for warm-starting nearby points).
+    """
+    # Physical images (differentiable through the implicit-function step).
+    z, good, _parity, roots = _binary_images(w, z1, z2, m1, m2,
+                                             root_tol=root_tol, z_init=z_init)
+    _, _, _, jac = _kappa_terms(z, z1, z2, m1, m2)
+
+    # Per-image magnification 1 / |J| for physical images only.
+    abs_jac = jnp.where(good, jnp.abs(jac), 1.0)
+    amp = jnp.where(good, 1.0 / abs_jac, 0.0)
+
+    return (jnp.sum(amp, axis=1), jnp.sum(amp * z, axis=1),
+            jnp.sum(good, axis=1), roots)
+
+
+def _hexadecapole_one(zeta_c, rho, z1, z2, m1, m2, gamma):
+    """
+    Hexadecapole magnification and centroid of one epoch (Gould 2008).
+
+    Ring averages of the point-source map at radii rho and rho/2 give the
+    second- and fourth-order coefficients of its disk average; linear limb
+    darkening enters only through the factors (1 - Gamma/5) and
+    (1 - 11 Gamma/35). The same stencil applied to the light-weighted moment
+    F = sum_k A_k z_k gives the centroid.
+
+    Parameters
+    ----------
+    zeta_c : complex
+        Source centre.
+    rho : float
+        Source radius.
+    z1, z2 : complex
+        Lens positions.
+    m1, m2 : float
+        Lens mass fractions.
+    gamma : float
+        Linear limb-darkening coefficient (0 for a uniform source).
+
+    Returns
+    -------
+    mag : float
+        Hexadecapole magnification.
+    cen : complex
+        Hexadecapole centroid.
+    err_mag : float
+        Relative size of the fourth-order magnification term (an
+        estimate of the error of the expansion).
+    err_cen : float
+        Size of the fourth-order centroid term (Einstein radii).
+    """
+    # 13 stencil points: centre, 4 at rho/2 (+), 4 at rho (+), 4 at rho (x).
+    quarter = jnp.exp(0.5j * jnp.pi * jnp.arange(4))
+    diag = jnp.exp(0.25j * jnp.pi) * quarter
+    w = jnp.concatenate([jnp.array([zeta_c]), zeta_c + 0.5 * rho * quarter,
+                         zeta_c + rho * quarter, zeta_c + rho * diag])
+    # Centre from the companion matrix; the other 12 points warm-start from
+    # the centre's roots (they are within rho of it).
+    A0, F0, n0, roots0 = _point_source_mag_moment(w[:1], z1, z2, m1, m2)
+    A1, F1, n1, _roots = _point_source_mag_moment(
+        w[1:], z1, z2, m1, m2, z_init=jnp.broadcast_to(roots0, (12, _N_IMG)))
+    A = jnp.concatenate([A0, A1])
+    F = jnp.concatenate([F0, F1])
+    n_img = jnp.concatenate([n0, n1])
+
+    def coeffs(f):
+        # Ring averages minus the centre value, then the even-order terms.
+        f0 = f[0]
+        half = jnp.mean(f[1:5]) - f0
+        plus = jnp.mean(f[5:9]) - f0
+        cross = jnp.mean(f[9:13]) - f0
+        c2 = (16.0 * half - plus) / 3.0
+        c4 = 0.5 * (plus + cross) - c2
+        return f0, c2, c4
+
+    a0, a2, a4 = coeffs(A)
+    f0, f2, f4 = coeffs(F)
+
+    # Disk averages with linear limb darkening.
+    ld2 = 1.0 - gamma / 5.0
+    ld4 = 1.0 - 11.0 * gamma / 35.0
+    term4_a = a4 * ld4 / 3.0
+    term4_f = f4 * ld4 / 3.0
+    mag = a0 + 0.5 * a2 * ld2 + term4_a
+    mom = f0 + 0.5 * f2 * ld2 + term4_f
+    cen = mom / mag
+
+    # Error proxies: the fourth-order terms (conservative).
+    err_mag = jnp.abs(term4_a) / jnp.abs(mag)
+    err_cen = jnp.abs(term4_f - cen * term4_a) / jnp.abs(mag)
+
+    # A change in the image count across the stencil means the disk overlaps
+    # a caustic, where the expansion does not hold: flag as infinitely bad.
+    crosses = jnp.any(n_img != n_img[0])
+    err_mag = jnp.where(crosses, jnp.inf, err_mag)
+    err_cen = jnp.where(crosses, jnp.inf, err_cen)
+
+    return mag, cen, err_mag, err_cen
+
+
+def fsbl_hexadecapole(zeta_c, rho, z1, z2, m1, m2, gamma=None, r_safe=3.0,
+                      n_phi=_N_PHI):
+    """
+    Hexadecapole FSBL magnification, centroid and error proxies (traced).
+
+    Tier 1 of the tiered FSBL kernel (``docs/dev/finite_source_kernels.md``,
+    section 5.4): 13 point-source solves per epoch, exactly differentiable,
+    accurate wherever the point-source map is smooth across the source.
+
+    Parameters
+    ----------
+    zeta_c : jnp.ndarray, complex, shape (N_times,)
+        Source centres (centre-of-mass frame).
+    rho : float or jnp.ndarray, shape (N_times,)
+        Source radius.
+    z1, z2 : complex or jnp.ndarray, shape (N_times,)
+        Lens positions.
+    m1, m2 : float or jnp.ndarray, shape (N_times,)
+        Lens mass fractions.
+    gamma : float or None, optional
+        Linear limb-darkening coefficient; None for a uniform source.
+    r_safe : float, optional
+        Epochs whose source centre is closer than ``r_safe * rho`` to a
+        caustic get infinite error proxies (the expansion needs the
+        point-source map to be smooth across the source).
+    n_phi : int, optional
+        Critical-curve phase samples for the caustic distance (static).
+
+    Returns
+    -------
+    mag : jnp.ndarray, shape (N_times,)
+        Magnification.
+    centroid : jnp.ndarray, shape (N_times, 2)
+        Unresolved centroid ``[E, N]`` (Einstein radii).
+    err_mag : jnp.ndarray, shape (N_times,)
+        Relative magnification error proxy.
+    err_cen : jnp.ndarray, shape (N_times,)
+        Centroid error proxy (Einstein radii).
+    """
+    n_times = zeta_c.shape[0]
+
+    # A static lens (scalar inputs) needs only one caustic.
+    static = all(jnp.ndim(a) == 0 for a in (z1, z2, m1, m2))
+    lens_caustic = tuple(jnp.atleast_1d(jnp.asarray(a)) for a in (z1, z2, m1, m2))
+
+    # One value per epoch for every input (vmap over epochs).
+    def per_epoch(a, dtype):
+        return jnp.broadcast_to(jnp.asarray(a, dtype=dtype), (n_times,))
+
+    rho = per_epoch(rho, jnp.float64)
+    z1, z2 = per_epoch(z1, jnp.complex128), per_epoch(z2, jnp.complex128)
+    m1, m2 = per_epoch(m1, jnp.float64), per_epoch(m2, jnp.float64)
+    gamma = per_epoch(0.0 if gamma is None else gamma, jnp.float64)
+    if not static:
+        lens_caustic = (z1, z2, m1, m2)
+
+    mag, cen, err_mag, err_cen = jax.vmap(_hexadecapole_one)(
+        zeta_c, rho, z1, z2, m1, m2, gamma)
+
+    # Distance from each source centre to the sampled caustic (no gradient;
+    # it only selects the tier). Shape of zeta_cau: [N_times, n_phi, 4].
+    # (One geometry for a static lens, else one per epoch.)
+    zeta_cau, _zdot, _nxt = _caustic_samples(
+        lens_caustic[0].astype(jnp.complex128), lens_caustic[1].astype(jnp.complex128),
+        lens_caustic[2].astype(jnp.float64), lens_caustic[3].astype(jnp.float64), n_phi)
+    dist = jnp.min(jnp.abs(zeta_cau - zeta_c[:, None, None]), axis=(1, 2))
+    near = jax.lax.stop_gradient(dist < r_safe * rho)
+    err_mag = jnp.where(near, jnp.inf, err_mag)
+    err_cen = jnp.where(near, jnp.inf, err_cen)
+
+    return mag, jnp.stack([cen.real, cen.imag], axis=1), err_mag, err_cen
+
+
 @partial(jax.jit, static_argnames=("n_init", "n_pass", "n_add", "n_ld",
                                    "n_brk", "n_phi", "batch_size"))
 def fsbl_magnification_centroid(zeta_c, rho, z1, z2, m1, m2, gamma=None,
@@ -1032,3 +1287,152 @@ def fsbl_magnification_centroid(zeta_c, rho, z1, z2, m1, m2, gamma=None,
     mag = mom_ld[:, 0] / (jnp.pi * rho ** 2)
 
     return mag, mom_ld[:, 1:] / mom_ld[:, :1]
+
+
+@partial(jax.jit, static_argnames=("k_contour", "n_init", "n_pass", "n_add",
+                                   "n_ld", "n_brk", "n_phi", "batch_size"))
+def fsbl_tiered_magnification_centroid(zeta_c, rho, z1, z2, m1, m2, k_contour,
+                                       gamma=None, tol_mag=TIER_TOL_MAG,
+                                       tol_cen=TIER_TOL_CEN,
+                                       r_safe=3.0, n_ld=_N_LD, n_init=_N_INIT,
+                                       n_pass=_N_PASS, n_add=_N_ADD,
+                                       root_tol=_ROOT_TOL, batch_size=1024,
+                                       n_brk=_N_BRK, n_phi=_N_PHI):
+    """
+    Tiered FSBL magnification and centroid with static shapes (traced).
+
+    Tier 1 (every epoch): the hexadecapole expansion of
+    :func:`fsbl_hexadecapole`, 13 point-source solves per epoch. Tier 2: the
+    contour integral of :func:`fsbl_magnification_centroid` for the
+    ``k_contour`` epochs whose tier-1 error proxies are worst (selected
+    without gradient with ``jax.lax.top_k``), scattered back into the
+    result. ``docs/dev/finite_source_kernels.md``, section 5.4.
+
+    Parameters
+    ----------
+    zeta_c : jnp.ndarray, complex, shape (N_times,)
+        Source centres (centre-of-mass frame).
+    rho : float or jnp.ndarray, shape (N_times,)
+        Source radius.
+    z1, z2 : complex or jnp.ndarray, shape (N_times,)
+        Lens positions.
+    m1, m2 : float or jnp.ndarray, shape (N_times,)
+        Lens mass fractions.
+    k_contour : int
+        Number of epochs integrated with the contour tier (static). Use at
+        least the number of epochs expected near caustics; ``overflow``
+        reports how many more would have been needed.
+    gamma : float or None, optional
+        Linear limb-darkening coefficient; None for a uniform source.
+    tol_mag : float, optional
+        Accept tier 1 when its relative magnification error proxy is below
+        this.
+    tol_cen : float, optional
+        ... and its centroid error proxy is below this (Einstein radii).
+    r_safe : float, optional
+        Epochs within ``r_safe * rho`` of a caustic always need tier 2.
+    n_ld, n_init, n_pass, n_add, root_tol, batch_size, n_brk, n_phi :
+        Passed to :func:`fsbl_magnification_centroid` (tier 2).
+
+    Returns
+    -------
+    mag : jnp.ndarray, shape (N_times,)
+        Magnification.
+    centroid : jnp.ndarray, shape (N_times, 2)
+        Unresolved centroid ``[E, N]`` (Einstein radii).
+    overflow : jnp.ndarray, int
+        Epochs that failed the tier-1 test but did not fit in the
+        ``k_contour`` contour slots (0 when ``k_contour`` was enough).
+    """
+    zeta_c = jnp.atleast_1d(jnp.asarray(zeta_c, dtype=jnp.complex128))
+    n_times = zeta_c.shape[0]
+
+    # One value per epoch for every lens input.
+    def per_epoch(a, dtype):
+        return jnp.broadcast_to(jnp.asarray(a, dtype=dtype), (n_times,))
+
+    # Tier 1 for every epoch (scalar lens inputs keep a single caustic).
+    mag, cen, err_mag, err_cen = fsbl_hexadecapole(
+        zeta_c, rho, z1, z2, m1, m2, gamma=gamma, r_safe=r_safe, n_phi=n_phi)
+
+    rho = per_epoch(rho, jnp.float64)
+    z1, z2 = per_epoch(z1, jnp.complex128), per_epoch(z2, jnp.complex128)
+    m1, m2 = per_epoch(m1, jnp.float64), per_epoch(m2, jnp.float64)
+
+    # Score > 1 means tier 1 is not accurate enough (no gradient).
+    score = jax.lax.stop_gradient(jnp.maximum(err_mag / tol_mag,
+                                              err_cen / tol_cen))
+    k = min(int(k_contour), n_times)
+    if k == 0:
+        return mag, cen, jnp.sum(score > 1.0)
+
+    # Tier 2 for the k worst epochs, scattered back.
+    _top, idx = jax.lax.top_k(score, k)
+    gamma_k = None if gamma is None else per_epoch(gamma, jnp.float64)[idx]
+    mag_k, cen_k = fsbl_magnification_centroid(
+        zeta_c[idx], rho[idx], z1[idx], z2[idx], m1[idx], m2[idx],
+        gamma=gamma_k, n_ld=n_ld, n_init=n_init, n_pass=n_pass, n_add=n_add,
+        root_tol=root_tol, batch_size=batch_size, n_brk=n_brk, n_phi=n_phi)
+    mag = mag.at[idx].set(mag_k)
+    cen = cen.at[idx].set(cen_k)
+
+    # Epochs that needed tier 2 but did not get a slot.
+    overflow = jnp.maximum(jnp.sum(score > 1.0) - k, 0)
+
+    return mag, cen, overflow
+
+
+def fsbl_mag_centroid(zeta_c, rho, z1, z2, m1, m2, gamma=None,
+                      root_tol=_ROOT_TOL, n_outline=None, k_contour=None):
+    """
+    FSBL magnification and centroid for the traced likelihoods.
+
+    Single entry point used by :mod:`bagle.jax.fsbl` and the binary-source
+    and orbiting-lens modules. With ``k_contour=None`` every epoch gets the
+    contour integral (:func:`fsbl_magnification_centroid`); with an integer
+    the tiered kernel (:func:`fsbl_tiered_magnification_centroid`) sends only
+    the ``k_contour`` epochs with the worst hexadecapole error estimates to
+    the contour integral. The model fitter chooses ``k_contour``
+    (``docs/dev/finite_source_kernels.md``, section 5.4).
+
+    Parameters
+    ----------
+    zeta_c : jnp.ndarray, complex, shape (N_times,)
+        Source centres (centre-of-mass frame).
+    rho : float or jnp.ndarray
+        Source radius.
+    z1, z2 : complex or jnp.ndarray, shape (N_times,)
+        Lens positions.
+    m1, m2 : float or jnp.ndarray
+        Lens mass fractions.
+    gamma : float or None, optional
+        Linear limb-darkening coefficient; None for a uniform source.
+    root_tol : float, optional
+        Lens-equation tolerance for physical images.
+    n_outline : int or None, optional
+        Initial uniform limb samples per disk (static); None keeps the
+        kernel default.
+    k_contour : int or None, optional
+        Contour-tier epochs (static); None integrates every epoch.
+
+    Returns
+    -------
+    mag : jnp.ndarray, shape (N_times,)
+        Magnification.
+    centroid : jnp.ndarray, shape (N_times, 2)
+        Unresolved centroid ``[E, N]`` (Einstein radii).
+    """
+    # Limb schedule: the kernel default unless the model sets n_outline.
+    kw = {} if n_outline is None else {'n_init': int(n_outline)}
+
+    # Every epoch through the contour integral.
+    if k_contour is None:
+        return fsbl_magnification_centroid(zeta_c, rho, z1, z2, m1, m2,
+                                           gamma=gamma, root_tol=root_tol, **kw)
+
+    # Tier 1 everywhere, contour integral for the k_contour worst epochs.
+    mag, cen, _overflow = fsbl_tiered_magnification_centroid(
+        zeta_c, rho, z1, z2, m1, m2, int(k_contour), gamma=gamma,
+        root_tol=root_tol, **kw)
+
+    return mag, cen

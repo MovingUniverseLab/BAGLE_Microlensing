@@ -5,6 +5,78 @@ Changelog
 Unreleased
 ==========
 
+FSBL likelihoods: hexadecapole tier plus top-K contour
+------------------------------------------------------
+
+* The traced FSBL / BFSBL likelihoods (``model_jax`` ``jax_log_likely_*``,
+  ``bagle.jax.fsbl``, ``bfs``, ``bfsbl``, ``binary_kepler``,
+  ``psbl_frames``) take a static ``k_contour``. Every epoch gets the
+  hexadecapole approximation (``jax.fsbl_contour.fsbl_hexadecapole``, 13
+  point-source solves, with error estimates and image-count and
+  caustic-distance guards); the ``k_contour`` epochs with the worst error
+  estimates get the contour integral.
+  ``k_contour=None`` keeps the contour at every epoch.
+* **Fitter default.** ``build_explicit_jax_loglik_fn`` picks ``k_contour``
+  per data set from the hexadecapole failures at the prior median and 8
+  prior draws (``model_fitter_jax.estimate_k_contour``; values in
+  ``fitter.k_contour_estimates``). Override with ``data['k_contour']``: an
+  int, ``'full'`` (contour at every epoch, the previous behaviour) or
+  ``'auto'``. After a fit, ``model_fitter_jax.k_contour_overflow`` reports
+  hard epochs that did not fit in the tier. Binary-source models use the
+  full contour unless an int is given.
+
+Binary-lens roots: cancellation-free quintic (PSBL and FSBL)
+-----------------------------------------------------------
+
+* The binary-lens image solver now builds the quintic in the frame of
+  Wang, Wang & Dong (2025, Eq. 6), which avoids catastrophic cancellation
+  at small mass ratio, polishes roots on the polynomial, and classifies
+  images by the Newton step onto the lens equation with root ranking
+  (always 3 or 5 images). Shared by PSBL (``jax_physics.psbl_image_positions``),
+  the traced FSBL kernel and the host FSBL integrator.
+* **Bug fix.** PSBL point-source magnifications were wrong by up to 40-99%
+  near planetary caustics for q <~ 1e-5; they now agree with
+  VBMicrolensing to ~1e-6 for q down to 1e-9. FSBL light curves at
+  q <~ 1e-3 no longer fail at 3-12% of epochs.
+* Creation/annihilation chords of the FSBL contour integrals get the
+  critical-point parabolic correction (Bozza 2010; Bozza et al. 2021).
+
+FSBL resolved outputs (branch split)
+------------------------------------
+
+* ``FSBL.get_resolved_amplification`` and ``get_resolved_astrometry`` now
+  return up to five images per epoch (``[N, 1, 5]`` and ``[N, 1, 5, 2]``)
+  with the branch (parity) split, computed on the host
+  (``bagle.fsbl_resolved``) for plotting; previously one combined image.
+  New ``get_all_arrays_resolved``. ``get_resolved_astrometry_outline`` and
+  ``get_resolved_shift_outline`` take ``ordered=True`` for one closed
+  outline per image contour. Unresolved photometry and astrometry are
+  unchanged.
+
+FSPL kernel: limb integral with exact elliptic subtraction
+----------------------------------------------------------
+
+* New finite-source point-lens kernel in both ``bagle.model`` and
+  ``bagle.model_jax`` (FSPL, FSPL_Limb, BFSPL and their traced likelihoods):
+  a source-plane limb integral whose non-smooth part is removed in closed
+  form with complete elliptic integrals, on ``n_outline`` fixed limb nodes.
+  NumPy: ``fspl_contour.green_limb_images_amps``; JAX:
+  ``jax.fspl.fspl_images_amps``. Magnification is accurate to ~1e-9 and the
+  centroid to ~1e-10 thetaE for rho <= 0.1 (was ~1e-4 and up to several
+  thetaE), with exact autodiff gradients and no adaptive mesh.
+* **Behavior change, resolved outputs.** Per-image FSPL and BFSPL values now
+  use the branch split (light outside / inside the Einstein ring, both
+  non-negative). While the lens is inside the source, ``get_resolved_*``
+  values differ from earlier releases, which reported one value per image
+  contour (``+-1 / rho**2`` from the branch values). Totals are unchanged
+  apart from the accuracy gain.
+* Removed the adaptive-mesh FSPL host paths ``get_all_arrays_amg``,
+  ``get_all_arrays_amg_only`` and ``amg_numpy`` and the ``amg_*`` FSPL /
+  BFSPL attributes; every epoch now uses the same kernel. The image-contour
+  integrators in ``bagle.fspl_contour`` remain as test references.
+* Design, measurements and the implementation plan:
+  ``docs/dev/finite_source_kernels.md``.
+
 VBM time conversion (TDB MJD → UTC)
 ----------------------------------
 

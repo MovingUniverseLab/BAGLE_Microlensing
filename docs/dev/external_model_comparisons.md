@@ -133,3 +133,21 @@ PSBL photometry-plus-astrometry conversion raises.
 - `docs/dev/paper1_figures/fig_parallax_comparison.py` plots PSBL and
   BSPL with parallax against MulensModel and VBM. It is a figure script,
   not a pytest.
+
+## Finite-source kernel comparisons (figures, not pytest)
+
+**Date:** 2026-12-01. These are kernel-level comparisons, not model-class
+tests, so they do not change the coverage table above.
+
+`docs/dev/finite_source_kernels/scripts/compare_external.py` compares the
+FSPL and FSBL kernels (NumPy host and traced JAX, and the tiered FSBL
+kernel) with VBMicrolensing, microlux, microJAX, MulensModel and pyLIMA:
+
+- FSPL magnification and centroid against a quadrature reference;
+- FSBL magnification and centroid on four caustic tracks;
+- FSBL gradients;
+- cost per epoch.
+
+Results, figures and package versions are in
+`docs/dev/finite_source_kernels.md` (implementation log, Phase 7) and
+`docs/dev/finite_source_kernels/compare_external.json`.

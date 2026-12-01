@@ -429,7 +429,8 @@ def _gamma_of(p):
 def _phot_only_fsbl_lnl(t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2,
                          m1, m2, rho, mag_src, b_sff, mag_obs, mag_err,
                          pi_s, pi_l, parallax_vectors=None, gamma=None,
-                         n_outline=None, gp_params=None, fixed_jitter=True):
+                         n_outline=None, gp_params=None, fixed_jitter=True,
+                         k_contour=None):
     """
     Phot-only FSBL Keplerian photometry, matching the host contour frame.
 
@@ -443,13 +444,16 @@ def _phot_only_fsbl_lnl(t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2,
     pi_s, pi_l, parallax_vectors, gamma, n_outline, gp_params, fixed_jitter :
         optional
         Parallax, limb darkening and the GP path.
+    k_contour : int or None, optional
+        Contour-tier epochs (static); ``None`` integrates every epoch.
 
     Returns
     -------
     lnL : float
         Summed photometric log-likelihood.
     """
-    from bagle.jax.fsbl import fsbl_magnification_centroid, fsbl_sky_tracks
+    from bagle.jax.fsbl import fsbl_sky_tracks
+    from bagle.jax.fsbl_contour import fsbl_mag_centroid
     from bagle.jax_physics import (
         gaussian_log_likelihood_sum,
         pspl_photometry_from_amp,
@@ -465,9 +469,9 @@ def _phot_only_fsbl_lnl(t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2,
     zeta = x_s[:, 0] + 1j * x_s[:, 1]
     z1 = (x_l1[:, 0] - origin[:, 0]) + 1j * (x_l1[:, 1] - origin[:, 1])
     z2 = (x_l2[:, 0] - origin[:, 0]) + 1j * (x_l2[:, 1] - origin[:, 1])
-    kw = {} if n_outline is None else {'n_init': int(n_outline)}
-    amp, _cent = fsbl_magnification_centroid(
-        zeta, rho, z1, z2, m1, m2, gamma=gamma, **kw)
+    amp, _cent = fsbl_mag_centroid(
+        zeta, rho, z1, z2, m1, m2, gamma=gamma, n_outline=n_outline,
+        k_contour=k_contour)
     mag_model = pspl_photometry_from_amp(amp, mag_src, b_sff)
 
     if gp_params is None:
@@ -481,7 +485,8 @@ def _phot_only_fsbl_lnl(t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2,
 
 def kepler_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
                                  parallax_vectors=None, gp_params=None,
-                                 fixed_jitter=True, n_outline=None):
+                                 fixed_jitter=True, n_outline=None,
+                                 k_contour=None):
     """
     Photometric log-likelihood for one Keplerian binary-lens parameterization.
 
@@ -502,6 +507,8 @@ def kepler_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
     n_outline : int or None, optional
         Finite-source limb samples. ``None`` keeps the kernel default
         (adaptive for FSBL).
+    k_contour : int or None, optional
+        FSBL contour-tier epochs (static). ``None`` integrates every epoch.
 
     Returns
     -------
@@ -533,7 +540,7 @@ def kepler_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
             rho, mag_src, b_sff, mag_obs, mag_err, pi_s, pi_l,
             parallax_vectors=parallax_vectors, gamma=_gamma_of(p),
             n_outline=n_outline, gp_params=gp_params,
-            fixed_jitter=fixed_jitter)
+            fixed_jitter=fixed_jitter, k_contour=k_contour)
 
     from bagle.jax.fsbl import fsbl_log_likely_photometry_tracks
 
@@ -542,12 +549,13 @@ def kepler_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
         mag_src, b_sff, mag_obs, mag_err,
         parallax_vectors=parallax_vectors, piS=pi_s, piL=pi_l,
         gamma=_gamma_of(p), n_outline=n_outline, gp_params=gp_params,
-        fixed_jitter=fixed_jitter)
+        fixed_jitter=fixed_jitter, k_contour=k_contour)
 
 
 def kepler_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err,
                                  b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                 parallax_vectors=None, n_outline=None):
+                                 parallax_vectors=None, n_outline=None,
+                                 k_contour=None):
     """
     Astrometric log-likelihood for one Keplerian binary-lens parameterization.
 
@@ -563,6 +571,8 @@ def kepler_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err,
         Parallax table.
     n_outline : int or None, optional
         Finite-source limb samples.
+    k_contour : int or None, optional
+        FSBL contour-tier epochs (static). ``None`` integrates every epoch.
 
     Returns
     -------
@@ -585,7 +595,8 @@ def kepler_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err,
         t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2, m1, m2, rho,
         mag_src, b_sff, x_obs, y_obs, x_err, y_err,
         dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-        piS=pi_s, piL=pi_l, gamma=_gamma_of(p), n_outline=n_outline)
+        piS=pi_s, piL=pi_l, gamma=_gamma_of(p), n_outline=n_outline,
+        k_contour=k_contour)
 
 
 class _KeplerBinaryLnL:
@@ -595,7 +606,7 @@ class _KeplerBinaryLnL:
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced Keplerian photometry for this class's parameter vector.
 
@@ -607,7 +618,8 @@ class _KeplerBinaryLnL:
             Times and photometry.
         b_sff, mag_src : float
             Filter-local blend and source magnitude.
-        parallax_vectors, gp_params, fixed_jitter, n_outline : optional
+        parallax_vectors, gp_params, fixed_jitter, n_outline, k_contour :
+            optional
             See :func:`kepler_log_likely_photometry`.
 
         Returns
@@ -626,12 +638,14 @@ class _KeplerBinaryLnL:
         return kepler_log_likely_photometry(
             p, t, mag_obs, mag_err, b_sff, mag_src,
             parallax_vectors=parallax_vectors, gp_params=gp_params,
-            fixed_jitter=fixed_jitter, n_outline=n_outline)
+            fixed_jitter=fixed_jitter, n_outline=n_outline,
+            k_contour=k_contour)
 
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None, n_outline=None):
+                                  parallax_vectors=None, n_outline=None,
+                                  k_contour=None):
         """
         Traced Keplerian astrometry for this class's parameter vector.
 
@@ -643,8 +657,9 @@ class _KeplerBinaryLnL:
             Times and East / North astrometry (arcsec).
         b_sff, mag_src, dmag_Lp_Ls : float, optional
             Blend, source magnitude and lens magnitude difference.
-        parallax_vectors, n_outline : optional
-            Parallax table and finite-source limb samples.
+        parallax_vectors, n_outline, k_contour : optional
+            Parallax table, finite-source limb samples and FSBL
+            contour-tier epochs.
 
         Returns
         -------
@@ -656,4 +671,4 @@ class _KeplerBinaryLnL:
         return kepler_log_likely_astrometry(
             p, t, x_obs, y_obs, x_err, y_err, b_sff=b_sff, mag_src=mag_src,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            n_outline=n_outline)
+            n_outline=n_outline, k_contour=k_contour)
