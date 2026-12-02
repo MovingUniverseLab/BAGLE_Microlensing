@@ -3,7 +3,8 @@ Traced PSPL PhotAstrom likelihoods for the reduced parameterizations.
 
 Param2 already has its own methods. These cover Param4 (baseline magnitude),
 Param5 (``piEN_piEE`` and ``log10_thetaE``), Param6 (``log_piE``), Param7
-(``log10_piE``), Astrom Param4, and Param4 geoproj.
+(``log10_piE``), Param8 (Param7 with a trajectory-relative ``u0_amp`` sign),
+Astrom Param4, and Param4 geoproj.
 """
 import jax.numpy as jnp
 
@@ -35,7 +36,7 @@ def _theta(p):
     return 10.0 ** p['log10_thetaE']
 
 
-def _geometry(p):
+def _geometry(p, u0_perp=False):
     """
     Reduced PSPL geometry from a heliocentric parameter dict.
 
@@ -43,6 +44,9 @@ def _geometry(p):
     ----------
     p : dict
         Named parameters, with ``t0``, ``u0_amp``, ``piE_E`` and ``piE_N``.
+    u0_perp : bool, optional
+        Static flag. ``True`` uses the trajectory-relative ``u0_amp``
+        sign (Param8); ``False`` (default) uses Gould 2004.
 
     Returns
     -------
@@ -51,9 +55,11 @@ def _geometry(p):
     """
     piE_E, piE_N = _piE_EN(p)
 
-    return derive_pspl_photastrom_reduced(
+    geom = derive_pspl_photastrom_reduced(
         p['t0'], p['u0_amp'], p['tE'], _theta(p), p['piS'], piE_E, piE_N,
-        p['xS0_E'], p['xS0_N'], p['muS_E'], p['muS_N'])
+        p['xS0_E'], p['xS0_N'], p['muS_E'], p['muS_N'], u0_perp=u0_perp)
+
+    return geom
 
 
 def _helio(p, raL, decL, t0par):
@@ -116,7 +122,7 @@ def _source_mag(p, mag_src, b_sff):
 
 
 def _phot(p, t, mag_obs, mag_err, b_sff, mag_src, parallax_vectors,
-          gp_params, fixed_jitter):
+          gp_params, fixed_jitter, u0_perp=False):
     """
     Photometric log-likelihood for one heliocentric parameter dict.
 
@@ -130,13 +136,15 @@ def _phot(p, t, mag_obs, mag_err, b_sff, mag_src, parallax_vectors,
         Blend and source magnitude (or baseline).
     parallax_vectors, gp_params, fixed_jitter : optional
         Parallax table and GP inputs.
+    u0_perp : bool, optional
+        Static ``u0_amp`` sign-convention flag; see :func:`_geometry`.
 
     Returns
     -------
     lnL : jnp.ndarray
         Summed photometric log-likelihood.
     """
-    u0, thetaE_hat, tE, piE_E, piE_N, *_ = _geometry(p)
+    u0, thetaE_hat, tE, piE_E, piE_N, *_ = _geometry(p, u0_perp=u0_perp)
     mag = _source_mag(p, mag_src, b_sff)
     lnL = pspl_log_likely_photometry(
         t, p['t0'], tE, u0, thetaE_hat, mag, b_sff, mag_obs, mag_err,
@@ -146,7 +154,8 @@ def _phot(p, t, mag_obs, mag_err, b_sff, mag_src, parallax_vectors,
     return lnL
 
 
-def _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff, parallax_vectors, scan_angle=None):
+def _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff, parallax_vectors,
+         scan_angle=None, u0_perp=False):
     """
     Astrometric log-likelihood for one heliocentric parameter dict.
 
@@ -164,13 +173,16 @@ def _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff, parallax_vectors, scan_angle=N
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
         :func:`bagle.jax_physics.astrometry_in_data_frame`.
+    u0_perp : bool, optional
+        Static ``u0_amp`` sign-convention flag; see :func:`_geometry`.
 
     Returns
     -------
     lnL : jnp.ndarray
         Summed astrometric log-likelihood.
     """
-    _, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS, piL = _geometry(p)
+    _, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS, piL = _geometry(
+        p, u0_perp=u0_perp)
     lnL = pspl_log_likely_astrometry(
         t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
         x_obs, y_obs, x_err, y_err,
@@ -208,8 +220,12 @@ class _PSPLReducedLnL:
             Summed photometric log-likelihood.
         """
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
+
+        # Param8 sets u0_perp = True (trajectory-relative u0_amp sign).
+        u0_perp = getattr(cls, 'u0_perp', False)
         lnL = _phot(p, t, mag_obs, mag_err, b_sff, mag_src,
-                    parallax_vectors, gp_params, fixed_jitter)
+                    parallax_vectors, gp_params, fixed_jitter,
+                    u0_perp=u0_perp)
 
         return lnL
 
@@ -240,8 +256,11 @@ class _PSPLReducedLnL:
             Summed astrometric log-likelihood.
         """
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
+
+        # Param8 sets u0_perp = True (trajectory-relative u0_amp sign).
+        u0_perp = getattr(cls, 'u0_perp', False)
         lnL = _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff,
-                   parallax_vectors, scan_angle=scan_angle)
+                   parallax_vectors, scan_angle=scan_angle, u0_perp=u0_perp)
 
         return lnL
 

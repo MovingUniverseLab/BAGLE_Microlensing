@@ -257,13 +257,17 @@ def _param_dict(names, vec):
     return params
 
 
-def _primary_geometry(p):
+def _primary_geometry(p, u0_perp=False):
     """Primary-source PSPL geometry shared by every BSPL PhotAstrom param.
 
     Parameters
     ----------
     p : dict
         Filter-local fitter parameters.
+    u0_perp : bool, optional
+        Static flag. ``True`` uses the trajectory-relative ``u0_amp``
+        sign (Param8); ``False`` (default) uses Gould 2004. Ignored by
+        the physical (``mL``) parameterizations, which use ``beta``.
 
     Returns
     -------
@@ -272,7 +276,7 @@ def _primary_geometry(p):
         mas/yr. ``thetaE_amp``, ``piS``, and ``piL`` are mas.
     """
     from bagle.jax.geometry import (
-        derive_pspl_photastrom_log10_thetaE,
+        _piE_EN,
         derive_pspl_photastrom_reduced,
     )
 
@@ -288,15 +292,20 @@ def _primary_geometry(p):
             p["mL"], t0, p["beta"], p["dL"], p["dL_dS"],
             xS0_E, xS0_N, p["muL_E"], p["muL_N"], muS_E, muS_N,
         )
-    elif "log10_thetaE" in p:
-        geom = derive_pspl_photastrom_log10_thetaE(
-            t0, p["u0_amp"], p["tE"], p["log10_thetaE"], p["piS"],
-            p["piE_E"], p["piE_N"], xS0_E, xS0_N, muS_E, muS_N,
-        )
     else:
+        # Reduced parameters. thetaE is either linear or log10 (mas).
+        if "log10_thetaE" in p:
+            thetaE_amp = 10.0 ** p["log10_thetaE"]
+        else:
+            thetaE_amp = p["thetaE"]
+
+        # piE is Cartesian (Param2/3) or log10_piE + phi_muRel (Param8).
+        piE_E, piE_N = _piE_EN(p)
+
         geom = derive_pspl_photastrom_reduced(
-            t0, p["u0_amp"], p["tE"], p["thetaE"], p["piS"],
-            p["piE_E"], p["piE_N"], xS0_E, xS0_N, muS_E, muS_N,
+            t0, p["u0_amp"], p["tE"], thetaE_amp, p["piS"],
+            piE_E, piE_N, xS0_E, xS0_N, muS_E, muS_N,
+            u0_perp=u0_perp,
         )
 
     (_u0, _hat, _tE, _piE_E, _piE_N, xS0, xL0, muS, muL,
@@ -376,7 +385,7 @@ def _kepler_elements(p, dS):
     return aleph * 1e-3, aleph_sec * 1e-3, period, ecc
 
 
-def _sky_tracks(p, t, parallax_vectors):
+def _sky_tracks(p, t, parallax_vectors, u0_perp=False):
     """Unlensed primary, secondary, and lens positions (arcsec).
 
     Static sources share ``muS``. A linear orbit adds
@@ -393,6 +402,9 @@ def _sky_tracks(p, t, parallax_vectors):
         Observation times (MJD).
     parallax_vectors : array_like or None
         Parallax table, shape ``(N_times, 2)``. ``None`` for noPar.
+    u0_perp : bool, optional
+        Static ``u0_amp`` sign-convention flag; see
+        :func:`_primary_geometry`.
 
     Returns
     -------
@@ -404,7 +416,8 @@ def _sky_tracks(p, t, parallax_vectors):
     from bagle.jax.orbits import oal2xy
 
     t = jnp.asarray(t, dtype=jnp.float64).reshape(-1)
-    t0, xS0, xL0, muS, muL, thetaE_amp, piS, piL = _primary_geometry(p)
+    t0, xS0, xL0, muS, muL, thetaE_amp, piS, piL = _primary_geometry(
+        p, u0_perp=u0_perp)
     dt = ((t - t0) / _DAYS_PER_YEAR).reshape(-1, 1)
 
     # Lens track. mu is mas/yr; positions are arcsec.
@@ -579,7 +592,7 @@ def bspl_photastrom_magnitudes(xS1, xS2, xL, thetaE_amp, mag_pri, mag_sec,
 def bspl_photastrom_log_likely_photometry(names, vec, t, mag_obs, mag_err,
                                           b_sff, parallax_vectors=None,
                                           gp_params=None,
-                                          fixed_jitter=True):
+                                          fixed_jitter=True, u0_perp=False):
     """Photometric log-likelihood for one BSPL PhotAstrom filter.
 
     Parameters
@@ -598,6 +611,9 @@ def bspl_photastrom_log_likely_photometry(names, vec, t, mag_obs, mag_err,
         Gaussian-process hyperparameters.
     fixed_jitter : bool
         Use a fixed jitter term when a GP is present.
+    u0_perp : bool, optional
+        Static flag. ``True`` for the trajectory-relative ``u0_amp``
+        sign (Param8); ``False`` (default) for Gould 2004.
 
     Returns
     -------
@@ -605,7 +621,7 @@ def bspl_photastrom_log_likely_photometry(names, vec, t, mag_obs, mag_err,
     """
     p = _param_dict(names, vec)
     xS1, xS2, xL, thetaE_amp, mag_pri, mag_sec = _sky_tracks(
-        p, t, parallax_vectors)
+        p, t, parallax_vectors, u0_perp=u0_perp)
     mag_model = bspl_photastrom_magnitudes(
         xS1, xS2, xL, thetaE_amp, mag_pri, mag_sec, b_sff)
 
@@ -623,7 +639,8 @@ def bspl_photastrom_log_likely_photometry(names, vec, t, mag_obs, mag_err,
 
 def bspl_photastrom_log_likely_astrometry(names, vec, t, x_obs, y_obs,
                                           x_err, y_err, b_sff=1.0,
-                                          parallax_vectors=None, scan_angle=None):
+                                          parallax_vectors=None, scan_angle=None,
+                                          u0_perp=False):
     """Astrometric log-likelihood for one BSPL PhotAstrom filter.
 
     Parameters
@@ -642,6 +659,9 @@ def bspl_photastrom_log_likely_astrometry(names, vec, t, x_obs, y_obs,
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
         :func:`bagle.jax_physics.astrometry_in_data_frame`.
+    u0_perp : bool, optional
+        Static flag. ``True`` for the trajectory-relative ``u0_amp``
+        sign (Param8); ``False`` (default) for Gould 2004.
 
     Returns
     -------
@@ -649,7 +669,7 @@ def bspl_photastrom_log_likely_astrometry(names, vec, t, x_obs, y_obs,
     """
     p = _param_dict(names, vec)
     xS1, xS2, xL, thetaE_amp, mag_pri, mag_sec = _sky_tracks(
-        p, t, parallax_vectors)
+        p, t, parallax_vectors, u0_perp=u0_perp)
     pos = bspl_photastrom_centroid(
         xS1, xS2, xL, thetaE_amp, mag_pri, mag_sec, b_sff)
     lnL = gaussian_astrometry_log_likelihood_sum(

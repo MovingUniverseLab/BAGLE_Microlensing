@@ -511,7 +511,45 @@ def u0_hat_from_thetaE_hat_jax(thetaE_hat, beta):
     return u0_hat
 
 
-def derive_pspl_static_geometry(u0_amp, piE_E, piE_N):
+def u0_hat_perp_from_thetaE_hat_jax(thetaE_hat, beta):
+    """
+    JAX version of :func:`bagle.model.u0_hat_perp_from_thetaE_hat`.
+
+    The sign of ``beta`` is defined relative to the trajectory rather
+    than relative to East (Gould 2004). The returned direction is
+    ``thetaE_hat`` rotated by -90 degrees in the (E, N) plane, times
+    ``sign(beta)``:
+
+        u0_hat = sign(beta) * (thetaE_hat_N, -thetaE_hat_E)
+
+    Parameters
+    ----------
+    thetaE_hat : array_like
+        Unit vector along the relative proper motion in (E, N),
+        shape ``(2,)``.
+    beta : float
+        Signed impact parameter (mas or Einstein radii). Only the sign
+        is used; ``beta == 0`` maps to the negative side, as in
+        ``model.py``.
+
+    Returns
+    -------
+    u0_hat : jnp.ndarray, shape ``(2,)``
+        Unit vector perpendicular to ``thetaE_hat``.
+    """
+    thetaE_hat = jnp.asarray(thetaE_hat, dtype=jnp.float64).reshape(2)
+    beta = jnp.asarray(beta, dtype=jnp.float64)
+
+    # Same tie-break as model.py: beta > 0 is +1, otherwise -1.
+    sign = jnp.where(beta > 0, 1.0, -1.0)
+
+    # thetaE_hat rotated by -90 deg: (E, N) -> (N, -E).
+    u0_hat = sign * jnp.stack([thetaE_hat[1], -thetaE_hat[0]])
+
+    return u0_hat
+
+
+def derive_pspl_static_geometry(u0_amp, piE_E, piE_N, u0_perp=False):
     """
     Derive static PSPL geometry from fitter parameters.
 
@@ -523,11 +561,20 @@ def derive_pspl_static_geometry(u0_amp, piE_E, piE_N):
         Microlensing parallax East component (Einstein radii).
     piE_N : float or None
         Microlensing parallax North component (Einstein radii).
+    u0_perp : bool, optional
+        Static flag for the ``u0_amp`` sign convention. ``False``
+        (default) is Gould 2004 (``u0_amp > 0`` means ``u0_E > 0``).
+        ``True`` defines the sign relative to the trajectory (see
+        :func:`u0_hat_perp_from_thetaE_hat_jax`).
 
     Returns
     -------
-    geometry
-        See summary above.
+    u0 : jnp.ndarray, shape ``(2,)``
+        Closest-approach vector in Einstein radii.
+    thetaE_hat : jnp.ndarray, shape ``(2,)``
+        Unit vector along muRel (and piE).
+    piE_amp : float
+        Microlensing parallax amplitude.
     """
     # Microlensing parallax vector and its amplitude.
     piE = jnp.stack([piE_E, piE_N])
@@ -536,8 +583,13 @@ def derive_pspl_static_geometry(u0_amp, piE_E, piE_N):
     # Relative proper-motion direction (same as piE direction for PSPL).
     thetaE_hat = piE / piE_amp
 
+    # Closest-approach direction under the requested sign convention.
+    if u0_perp:
+        u0_hat = u0_hat_perp_from_thetaE_hat_jax(thetaE_hat, u0_amp)
+    else:
+        u0_hat = u0_hat_from_thetaE_hat_jax(thetaE_hat, u0_amp)
+
     # Closest-approach vector in the Einstein ring.
-    u0_hat = u0_hat_from_thetaE_hat_jax(thetaE_hat, u0_amp)
     u0 = jnp.abs(u0_amp) * u0_hat
 
     return u0, thetaE_hat, piE_amp

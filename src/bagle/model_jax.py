@@ -74,15 +74,20 @@ Point source, point lens, photometry only:
     - :class:`PSPL_Phot_Par_Param1` -- photometry only t0, tE, u0, piEE, piEN, b_sff, mag_src, with parallax
     - :class:`PSPL_Phot_Par_Param2` -- photometry only t0, tE, u0, piEE, piEN, b_sff, mag_base, with parallax
     - :class:`PSPL_Phot_Par_Param3`
+    - :class:`PSPL_Phot_Par_Param4` -- log10_piE, phi_muRel, mag_base, with parallax
+    - :class:`PSPL_Phot_Par_Param5` -- Param4 with a trajectory-relative u0_amp sign
     - :class:`PSPL_Phot_noPar_Param1` -- photometry only t0, tE, u0, piEE, piEN, b_sff, mag_src, no parallax
     - :class:`PSPL_Phot_noPar_Param2` -- photometry only t0, tE, u0, piEE, piEN, b_sff, mag_base, no parallax
     - :class:`PSPL_Phot_noPar_Param3`
+    - :class:`PSPL_Phot_noPar_Param4`
+    - :class:`PSPL_Phot_noPar_Param5`
     - :class:`PSPL_Phot_Par_Param1_geoproj` -- parameters in geo-projected rather than helio frame
     - :class:`PSPL_Phot_Par_GP_Param1` -- additional Gaussian Process noise kernel
     - :class:`PSPL_Phot_Par_GP_Param2`
     - :class:`PSPL_Phot_Par_GP_Param3`
     - :class:`PSPL_Phot_Par_GP_Param1_2`
     - :class:`PSPL_Phot_Par_GP_Param2_2`
+    - :class:`PSPL_Phot_Par_GP_Param5_2`
     - :class:`PSPL_Phot_Par_GP_Param2_3`
     - :class:`PSPL_Phot_Par_GP_Param2_4`
     - :class:`PSPL_Phot_Par_GP_Param2_5`
@@ -99,10 +104,14 @@ Point source, point lens, photometry and astrometry:
     - :class:`PSPL_PhotAstrom_Par_Param4`
     - :class:`PSPL_PhotAstrom_Par_Param5`
     - :class:`PSPL_PhotAstrom_Par_Param6`
+    - :class:`PSPL_PhotAstrom_Par_Param7`
+    - :class:`PSPL_PhotAstrom_Par_Param8` -- Param7 with a trajectory-relative u0_amp sign
     - :class:`PSPL_PhotAstrom_noPar_Param1`
     - :class:`PSPL_PhotAstrom_noPar_Param2`
     - :class:`PSPL_PhotAstrom_noPar_Param3`
     - :class:`PSPL_PhotAstrom_noPar_Param4`
+    - :class:`PSPL_PhotAstrom_noPar_Param7`
+    - :class:`PSPL_PhotAstrom_noPar_Param8`
     - :class:`PSPL_PhotAstrom_Par_Param1_geoproj` -- parameters in geo-projected rather than helio frame
     - :class:`PSPL_PhotAstrom_Par_Param4_geoproj` -- parameters in geo-projected rather than helio frame
     - :class:`PSPL_PhotAstrom_noPar_GP_Param1`
@@ -182,9 +191,11 @@ Binary source, point lens, photometry and astrometry
     - :class:`BSPL_PhotAstrom_Par_Param1`
     - :class:`BSPL_PhotAstrom_Par_Param2`
     - :class:`BSPL_PhotAstrom_Par_Param3`
+    - :class:`BSPL_PhotAstrom_Par_Param8`
     - :class:`BSPL_PhotAstrom_noPar_Param1`
     - :class:`BSPL_PhotAstrom_noPar_Param2`
     - :class:`BSPL_PhotAstrom_noPar_Param3`
+    - :class:`BSPL_PhotAstrom_noPar_Param8`
     - :class:`BSPL_PhotAstrom_Par_GP_Param1`
     - :class:`BSPL_PhotAstrom_Par_GP_Param2`
     - :class:`BSPL_PhotAstrom_Par_GP_Param3`
@@ -611,6 +622,7 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'BSPL_PhotAstrom_Par_Param1',
     'BSPL_PhotAstrom_Par_Param2',
     'BSPL_PhotAstrom_Par_Param3',
+    'BSPL_PhotAstrom_Par_Param8',
     'BSPL_PhotAstrom_noPar_AccOrbs_Param1',
     'BSPL_PhotAstrom_noPar_AccOrbs_Param2',
     'BSPL_PhotAstrom_noPar_AccOrbs_Param3',
@@ -636,6 +648,7 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'BSPL_PhotAstrom_noPar_Param1',
     'BSPL_PhotAstrom_noPar_Param2',
     'BSPL_PhotAstrom_noPar_Param3',
+    'BSPL_PhotAstrom_noPar_Param8',
     'BSPL_Phot_Par_GP_Param1',
     'BSPL_Phot_Par_Param1',
     'BSPL_Phot_noPar_GP_Param1',
@@ -845,6 +858,7 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'PSPL_PhotAstrom_Par_Param5',
     'PSPL_PhotAstrom_Par_Param6',
     'PSPL_PhotAstrom_Par_Param7',
+    'PSPL_PhotAstrom_Par_Param8',
     'PSPL_PhotAstrom_RefPar_GP_Param3',
     'PSPL_PhotAstrom_RefPar_GP_Param3_1',
     'PSPL_PhotAstrom_RefPar_GP_Param4',
@@ -858,10 +872,12 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'PSPL_PhotAstrom_noPar_Param3',
     'PSPL_PhotAstrom_noPar_Param4',
     'PSPL_PhotAstrom_noPar_Param7',
+    'PSPL_PhotAstrom_noPar_Param8',
     'PSPL_Phot_Par_GP_Param1',
     'PSPL_Phot_Par_GP_Param1_2',
     'PSPL_Phot_Par_GP_Param2',
     'PSPL_Phot_Par_GP_Param2_2',
+    'PSPL_Phot_Par_GP_Param5_2',
     'PSPL_Phot_Par_GP_Param2_3',
     'PSPL_Phot_Par_GP_Param2_4',
     'PSPL_Phot_Par_GP_Param2_5',
@@ -872,12 +888,16 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'PSPL_Phot_Par_Param1_geoproj',
     'PSPL_Phot_Par_Param2',
     'PSPL_Phot_Par_Param3',
+    'PSPL_Phot_Par_Param4',
+    'PSPL_Phot_Par_Param5',
     'PSPL_Phot_noPar_GP_Param1',
     'PSPL_Phot_noPar_GP_Param2',
     'PSPL_Phot_noPar_GP_Param3',
     'PSPL_Phot_noPar_Param1',
     'PSPL_Phot_noPar_Param2',
     'PSPL_Phot_noPar_Param3',
+    'PSPL_Phot_noPar_Param4',
+    'PSPL_Phot_noPar_Param5',
     'PSTL_PhotAstrom_Par_EllOrbs_Param1',
     'PSTL_PhotAstrom_Par_EllOrbs_Param2',
     'PSTL_PhotAstrom_Par_Param1',
@@ -3889,6 +3909,301 @@ class PSPL_PhotParam3(PSPL_Param):
 
         return
 
+
+class PSPL_PhotParam4(PSPL_Param):
+    """
+    Point source point lens model for microlensing photometry only.
+
+    Photometry-only counterpart of :class:`PSPL_PhotAstromParam7`.
+    Same as :class:`PSPL_PhotParam2` except the microlensing parallax is
+    sampled as an amplitude and direction,
+    :math:`\\log_{10}\\pi_E` and :math:`\\phi_{\\mu_\\mathrm{rel}}`,
+    instead of Cartesian :math:`(\\pi_{E,E},\\pi_{E,N})`.
+
+    :math:`\\phi_{\\mu_\\mathrm{rel}}` is the angle of
+    :math:`\\vec{\\mu}_\\mathrm{rel}` (and of :math:`\\vec{\\pi}_E`)
+    in degrees East of North, so
+
+    .. math::
+
+        (\\pi_{E,E},\\,\\pi_{E,N})
+        = 10^{\\log_{10}\\pi_E}\\,(\\sin\\phi,\\,\\cos\\phi).
+
+    Attributes
+    ----------
+    t0 : float
+        Time (MJD.DDD) of closest projected approach between source and lens
+        as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and source on the plane of the
+        sky at closest approach in units of thetaE. Positive when
+        u0_hat[0] > 0; negative when u0_hat[0] < 0.
+    tE : float
+        Einstein crossing time (days).
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    b_sff : numpy array or list
+        Source flux fraction for each filter,
+        :math:`b_\\mathrm{sff} = f_S / (f_S + f_L + f_N)`.
+    mag_base : numpy array or list
+        Baseline magnitude for each photometric filter.
+
+    Notes
+    -----
+
+    .. note:: Required parameters if calculating with parallax
+
+        * raL: Right ascension of the lens in decimal degrees.
+        * decL: Declination of the lens in decimal degrees.
+        * obsLocation: The observers location for each photometric
+                       dataset (def=['earth']) such as 'jwst' or 'spitzer'.
+                       Can be a single string if all observer locations are
+                       identical. Otherwise, array of same length as mag_base
+                       or b_sff (e.g. other photometric parameters).
+    """
+    fitter_param_names = ['t0', 'u0_amp', 'tE', 'log10_piE', 'phi_muRel',
+                          'b_sff', 'mag_base']
+    filt_param_names = ['b_sff', 'mag_base']
+    filt_param_usage = ['both', 'phot']
+    additional_param_names = ['piE_E', 'piE_N', 'mag_src']
+    jax_loglik_mode = 'phot'
+    mag_fitter = 'mag_base'
+
+    paramAstromFlag = False
+    paramPhotFlag = True
+
+    # Gould 2004 u0_amp sign (u0_amp > 0 means u0_E > 0).
+    # PSPL_PhotParam5 sets this True for the trajectory-relative sign.
+    u0_perp = False
+
+    @classmethod
+    def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
+                                  mag_base, parallax_vectors=None,
+                                  gp_params=None, fixed_jitter=True):
+        """
+        Traced photometric log-likelihood for this parameterization.
+
+        Parameters
+        ----------
+        vec : array_like, float, shape = (N_params,)
+            Filter-local vector in ``fitter_param_names`` order.
+        t, mag_obs, mag_err : array_like, float, shape = (N_times,)
+            Times (MJD), magnitudes, and uncertainties.
+        b_sff : float
+            Source flux fraction for this filter.
+        mag_base : float
+            Baseline magnitude for this filter.
+        parallax_vectors : array_like or None, optional
+            Parallax table, shape ``(N_times, 2)``.
+        gp_params : dict or None, optional
+            Gaussian-process hyperparameters.
+        fixed_jitter : bool, optional
+            Use a fixed jitter term when a GP is present.
+
+        Returns
+        -------
+        lnL : float
+            Summed photometric log-likelihood.
+        """
+        from bagle.jax.geometry import _piE_EN
+
+        p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
+
+        # Cartesian piE from log10_piE and phi_muRel (degrees E of N).
+        piE_E, piE_N = _piE_EN(p)
+
+        # u0 and thetaE_hat under this class's u0_amp sign convention.
+        u0, thetaE_hat, _ = jax_physics.derive_pspl_static_geometry(
+            p['u0_amp'], piE_E, piE_N, u0_perp=cls.u0_perp
+        )
+
+        # Unlensed source magnitude from the baseline.
+        mag_src = mag_base - 2.5 * jnp.log10(b_sff)
+
+        lnL = jax_physics.pspl_log_likely_photometry(
+            t, p['t0'], p['tE'], u0, thetaE_hat, mag_src, b_sff,
+            mag_obs, mag_err, parallax_vectors=parallax_vectors,
+            piE_E=piE_E, piE_N=piE_N,
+            gp_params=gp_params, fixed_jitter=fixed_jitter
+        )
+
+        return lnL
+
+    def __init__(self, t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the fit parameters and the quantities derived from them.
+
+        Parameters
+        ----------
+        t0 : float
+            Time of closest approach (MJD).
+        u0_amp : float
+            Signed closest approach in units of thetaE (Gould 2004 sign).
+        tE : float
+            Einstein crossing time (days).
+        log10_piE : float
+            log10 of the microlensing parallax amplitude.
+        phi_muRel : float
+            Direction of muRel and piE (degrees East of North).
+        b_sff : array_like
+            Source flux fraction in each filter.
+        mag_base : array_like
+            Baseline magnitude in each filter.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        self.t0 = t0
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.log10_piE = log10_piE
+        self.phi_muRel = phi_muRel  # degrees
+        self.b_sff = b_sff
+        self.mag_base = mag_base
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+
+        # Must call after setting parameters.
+        # This checks for proper parameter formatting.
+        super().__init__()
+
+        # piE points along muRel: East = sin(phi), North = cos(phi).
+        self.phi_muRel_rad = np.deg2rad(phi_muRel)
+        self.piE_amp = 10 ** log10_piE
+        self.piE = self.piE_amp * np.array([np.sin(self.phi_muRel_rad),
+                                            np.cos(self.phi_muRel_rad)])
+        self.piE_E, self.piE_N = self.piE
+
+        self.mag_src = self.mag_base - 2.5 * np.log10(self.b_sff)
+
+        # thetaE_hat and muRel_hat lie along piE.
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+
+        # Sign convention same as Gould 2004 / PSPL_PhotParam2:
+        # u0_amp > 0 means u0_E > 0; u0_amp < 0 means u0_E < 0.
+        self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        return None
+
+
+class PSPL_PhotParam5(PSPL_PhotParam4):
+    """
+    Point source point lens model for microlensing photometry only.
+
+    Same as :class:`PSPL_PhotParam4` except for the sign convention on
+    ``u0_amp``. Here the sign is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}` rather than relative to East, so
+
+    .. math::
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The closest-approach vector is
+    :math:`\\hat{\\theta}_E` rotated by -90 degrees in the (E, N) plane,
+    which is continuous in :math:`\\phi_{\\mu_\\mathrm{rel}}` for a fixed
+    ``u0_amp``. The Gould 2004 convention used by :class:`PSPL_PhotParam4`
+    (``u0_amp > 0`` means ``u0_E > 0``) flips the side of the trajectory
+    at :math:`\\phi = 90` and :math:`270` degrees, which splits continuous
+    posteriors into separate islands in (``u0_amp``, ``phi_muRel``).
+
+    The two conventions are related by
+
+    .. math::
+
+        u_{0,\\mathrm{amp}}^{\\mathrm{Param5}}
+        = u_{0,\\mathrm{amp}}^{\\mathrm{Param4}}\\,\\mathrm{sign}(\\cos\\phi).
+
+    Attributes
+    ----------
+    t0 : float
+        Time (MJD.DDD) of closest projected approach between source and lens
+        as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and source on the plane of the
+        sky at closest approach in units of thetaE. Positive when the
+        source lies along :math:`(\\cos\\phi, -\\sin\\phi)` from the lens;
+        negative when it lies along :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    b_sff : numpy array or list
+        Source flux fraction for each filter,
+        :math:`b_\\mathrm{sff} = f_S / (f_S + f_L + f_N)`.
+    mag_base : numpy array or list
+        Baseline magnitude for each photometric filter.
+
+    Notes
+    -----
+
+    .. note:: Required parameters if calculating with parallax
+
+        * raL: Right ascension of the lens in decimal degrees.
+        * decL: Declination of the lens in decimal degrees.
+        * obsLocation: The observers location for each photometric
+                       dataset (def=['earth']) such as 'jwst' or 'spitzer'.
+                       Can be a single string if all observer locations are
+                       identical. Otherwise, array of same length as mag_base
+                       or b_sff (e.g. other photometric parameters).
+    """
+
+    # Trajectory-relative u0_amp sign; read by the traced likelihood.
+    u0_perp = True
+
+    def __init__(self, t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the fit parameters, then apply the trajectory-relative u0 sign.
+
+        Parameters
+        ----------
+        t0 : float
+            Time of closest approach (MJD).
+        u0_amp : float
+            Signed closest approach in units of thetaE. Positive when the
+            source lies along ``(cos(phi), -sin(phi))`` from the lens.
+        tE : float
+            Einstein crossing time (days).
+        log10_piE : float
+            log10 of the microlensing parallax amplitude.
+        phi_muRel : float
+            Direction of muRel and piE (degrees East of North).
+        b_sff : array_like
+            Source flux fraction in each filter.
+        mag_base : array_like
+            Baseline magnitude in each filter.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                         raL=raL, decL=decL, obsLocation=obsLocation)
+
+        # Replace the Gould 2004 u0 direction with the trajectory-relative one.
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        return None
+
+
 class PSPL_PhotParam1_geoproj(PSPL_PhotParam1):
     fitter_param_names = [
         't0_geotr',
@@ -6036,6 +6351,147 @@ class PSPL_PhotAstromParam7(PSPL_Param):
         return None
 
 
+class PSPL_PhotAstromParam8(PSPL_PhotAstromParam7):
+    """
+    Point Source Point Lens model for photometry and astrometry.
+
+    Same as :class:`PSPL_PhotAstromParam7` except for the sign convention on
+    ``u0_amp``. Here the sign is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}` rather than relative to East, so
+
+    .. math::
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The closest-approach vector is
+    :math:`\\hat{\\theta}_E` rotated by -90 degrees in the (E, N) plane,
+    which is continuous in :math:`\\phi_{\\mu_\\mathrm{rel}}` for a fixed
+    ``u0_amp``. The Gould 2004 convention used by
+    :class:`PSPL_PhotAstromParam7` (``u0_amp > 0`` means ``u0_E > 0``)
+    flips the side of the trajectory at :math:`\\phi = 90` and :math:`270`
+    degrees, which splits continuous posteriors into separate islands in
+    (``u0_amp``, ``phi_muRel``).
+
+    The two conventions are related by
+
+    .. math::
+
+        u_{0,\\mathrm{amp}}^{\\mathrm{Param8}}
+        = u_{0,\\mathrm{amp}}^{\\mathrm{Param7}}\\,\\mathrm{sign}(\\cos\\phi).
+
+    Attributes
+    ----------
+    t0 : float
+        Time of photometric peak, as seen from Earth (MJD.DDD)
+    u0_amp : float
+        Angular distance between the source and the geometric center of
+        the lens on the plane of the sky at closest approach in units of
+        thetaE. Positive when the source lies along
+        :math:`(\\cos\\phi, -\\sin\\phi)` from the lens; negative when it
+        lies along :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_thetaE : float
+        log10 of the Einstein radius in mas.
+    piS : float
+        Source parallax (mas).
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    xS0_E : array_like
+        R.A. of source position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    xS0_N : array_like
+        Dec. of source position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    muS_E : float
+        RA source proper motion (mas/yr).
+    muS_N : float
+        Dec source proper motion (mas/yr).
+    b_sff : numpy array or list
+        Source flux fraction for each filter,
+        :math:`b_\\mathrm{sff} = f_S / (f_S + f_L + f_N)`.
+    mag_base : numpy array or list
+        Baseline magnitude for each photometric filter.
+
+    Notes
+    -----
+
+    .. note:: Required parameters if calculating with parallax
+
+        * raL: Right ascension of the lens in decimal degrees.
+        * decL: Declination of the lens in decimal degrees.
+        * obsLocation: The observers location for each photometric
+                       dataset (def=['earth']) such as 'jwst' or 'spitzer'.
+    """
+
+    # Trajectory-relative u0_amp sign; read by the traced likelihood
+    # (bagle.jax.pspl_reduced._PSPLReducedLnL).
+    u0_perp = True
+
+    def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
+                 log10_piE, phi_muRel,
+                 xS0_E, xS0_N,
+                 muS_E, muS_N,
+                 b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the fit parameters, then apply the trajectory-relative u0 sign.
+
+        Parameters
+        ----------
+        t0 : float
+            Time of photometric peak (MJD).
+        u0_amp : float
+            Signed closest approach in units of thetaE. Positive when the
+            source lies along ``(cos(phi), -sin(phi))`` from the lens.
+        tE : float
+            Einstein crossing time (days).
+        log10_thetaE : float
+            log10 of the Einstein radius (mas).
+        piS : float
+            Source parallax (mas).
+        log10_piE : float
+            log10 of the microlensing parallax amplitude.
+        phi_muRel : float
+            Direction of muRel and piE (degrees East of North).
+        xS0_E, xS0_N : array_like
+            Source position at t0 (arcsec), one entry per filter.
+        muS_E, muS_N : float
+            Source proper motion (mas/yr).
+        b_sff : array_like
+            Source flux fraction in each filter.
+        mag_base : array_like
+            Baseline magnitude in each filter.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(t0, u0_amp, tE, log10_thetaE, piS,
+                         log10_piE, phi_muRel,
+                         xS0_E, xS0_N,
+                         muS_E, muS_N,
+                         b_sff, mag_base,
+                         raL=raL, decL=decL, obsLocation=obsLocation)
+
+        # Replace the Gould 2004 u0 direction with the trajectory-relative one,
+        # then redo the lens position that depends on it.
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        # thetaS0 is in mas. xS0 and xL0 are in arcsec.
+        self.thetaS0 = self.u0 * self.thetaE_amp
+        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+
+        return None
+
+
 class PSPL_GP_PhotParam1(PSPL_PhotParam1):
     # Optional data-set specific parameters -- handled as dictionaries
     # (with keys on the filter index). Not ever data-set needs these.
@@ -6304,6 +6760,74 @@ class PSPL_GP_PhotParam3(PSPL_PhotParam3):
             self.use_gp_phot[key] = True
 
         return
+
+
+class PSPL_GP_PhotParam5_2(PSPL_PhotParam5):
+    """
+    Same as :class:`PSPL_PhotParam5` (log10_piE, phi_muRel, mag_base, and a
+    trajectory-relative u0_amp sign) with the Gaussian process
+    parametrization of :class:`PSPL_GP_PhotParam2_2`.
+
+    The GP parameters are optional and data-set specific, passed as
+    dictionaries keyed on the photometric filter index. Only data-sets
+    included in the dictionaries use a GP.
+    """
+    phot_optional_param_names = ['gp_log_sigma', 'gp_rho', 'gp_log_omega04_S0',
+                                 'gp_log_omega0']
+    additional_param_names = PSPL_PhotParam5.additional_param_names + [
+        'gp_log_rho', 'gp_log_S0']
+
+    def __init__(self, t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                 gp_log_sigma, gp_rho, gp_log_omega04_S0, gp_log_omega0,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the PSPL_PhotParam5 parameters and the GP hyperparameters.
+
+        Parameters
+        ----------
+        t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base
+            See :class:`PSPL_PhotParam5`.
+        gp_log_sigma : dict
+            GP log(sigma), keyed on photometric filter index.
+        gp_rho : dict
+            GP rho (days), keyed on photometric filter index.
+        gp_log_omega04_S0 : dict
+            GP log(omega0^4 * S0), keyed on photometric filter index.
+        gp_log_omega0 : dict
+            GP log(omega0), keyed on photometric filter index.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        self.gp_log_sigma = gp_log_sigma
+        self.gp_rho = gp_rho
+        self.gp_log_omega04_S0 = gp_log_omega04_S0
+        self.gp_log_omega0 = gp_log_omega0
+
+        super().__init__(t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                         raL=raL, decL=decL, obsLocation=obsLocation)
+
+        # Derived GP hyperparameters, per filter.
+        self.gp_log_rho = {}
+        for key, val in self.gp_rho.items():
+            self.gp_log_rho[key] = np.log(val)
+
+        self.gp_log_S0 = {}
+        for key, val in self.gp_log_omega04_S0.items():
+            self.gp_log_S0[key] = (self.gp_log_omega04_S0[key]
+                                   - 4 * self.gp_log_omega0[key])
+
+        # Flag the filters that use a GP.
+        self.use_gp_phot = np.zeros(len(self.b_sff), dtype='bool')
+        for key in self.gp_log_sigma.keys():
+            self.use_gp_phot[key] = True
+
+        return None
 
 
 class PSPL_GP_PhotAstromParam1(PSPL_PhotAstromParam1):
@@ -20305,10 +20829,12 @@ class BSPL_PhotAstromParam1(PSPL_Param):
         """
         from bagle.jax.bspl import bspl_photastrom_log_likely_photometry
 
+        # Param8 sets u0_perp = True (trajectory-relative u0_amp sign).
+        u0_perp = getattr(cls, 'u0_perp', False)
         lnL = bspl_photastrom_log_likely_photometry(
             cls.fitter_param_names, vec, t, mag_obs, mag_err, b_sff,
             parallax_vectors=parallax_vectors, gp_params=gp_params,
-            fixed_jitter=fixed_jitter,
+            fixed_jitter=fixed_jitter, u0_perp=u0_perp,
         )
         return lnL
 
@@ -20340,9 +20866,12 @@ class BSPL_PhotAstromParam1(PSPL_Param):
         """
         from bagle.jax.bspl import bspl_photastrom_log_likely_astrometry
 
+        # Param8 sets u0_perp = True (trajectory-relative u0_amp sign).
+        u0_perp = getattr(cls, 'u0_perp', False)
         lnL = bspl_photastrom_log_likely_astrometry(
             cls.fitter_param_names, vec, t, x_obs, y_obs, x_err, y_err,
             b_sff=b_sff, parallax_vectors=parallax_vectors, scan_angle=scan_angle,
+            u0_perp=u0_perp,
         )
         return lnL
 
@@ -20908,6 +21437,276 @@ class BSPL_PhotAstromParam3(PSPL_Param):
         self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
 
         return
+
+
+class BSPL_PhotAstromParam8(PSPL_Param):
+    """BSPL model for astrometry and photometry, with no orbital motion.
+
+    The binary source analog of :class:`PSPL_PhotAstromParam8`. Same as
+    :class:`BSPL_PhotAstromParam3` except the microlensing parallax is
+    sampled as an amplitude and direction,
+    :math:`\\log_{10}\\pi_E` and :math:`\\phi_{\\mu_\\mathrm{rel}}`,
+    and the sign of ``u0_amp`` is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}`, so
+
+    .. math::
+
+        (\\pi_{E,E},\\,\\pi_{E,N})
+        = 10^{\\log_{10}\\pi_E}\\,(\\sin\\phi,\\,\\cos\\phi)
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The two sources share the same proper motion and keep a
+    fixed separation vector (static binary).
+
+    Note the attributes, RA (raL) and Dec (decL) are required
+    if you are calculating a model with parallax.
+
+    Attributes
+    ----------
+    t0: float
+        Time (MJD.DDD) of closest projected approach between the lens and
+        the source primary, as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and the source primary on the
+        plane of the sky at closest approach in units of thetaE. Positive
+        when the source primary lies along :math:`(\\cos\\phi, -\\sin\\phi)`
+        from the lens; negative when it lies along
+        :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_thetaE : float
+        log10 of the Einstein radius in mas.
+    piS : float
+        Amplitude of the parallax (1AU/dS) of the source. (mas)
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    xS0_E : array
+        R.A. of source primary position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    xS0_N : array
+        Dec. of source primary position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    muS_E : float
+        RA Source proper motion (mas/yr)
+        Identical proper motions are assumed for the source primary and secondary.
+    muS_N : float
+        Dec Source proper motion (mas/yr)
+        Identical proper motions are assumed for the source primary and secondary.
+    sep: float
+        Angular separation of the source secondary from the
+        source primary (mas).
+    alpha: float
+        Angle made between the binary source axis and North;
+        measured in degrees East of North.
+    fratio_bin: float
+        Flux ratio of secondary flux / primary flux. One entry per filter.
+    mag_base : array or list
+        Photometric magnitude of the base. This must be passed in as a
+        list or array, with one entry for each photometric filter.
+        Note that
+            :math:`flux_{base} = f_{src1} + f_{src2} + f_{blend}`
+    b_sff: array or list
+        The ratio of the source flux to the total (source + neighbors + lens)
+        :math:`b_sff = (f_{S1} + f_{S2}) / (f_{S1} + f_{s2} + f_L + f_N)`.
+        This must be passed in as a list or
+        array, with one entry for each photometric filter.
+    raL: float, optional
+        Right ascension of the lens in decimal degrees.
+    decL: float, optional
+        Declination of the lens in decimal degrees.
+    obsLocation: str or list[str], optional
+        The observers location for each photometric dataset (def=['earth'])
+        such as 'jwst' or 'spitzer'. Can be a single string if all observer
+        locations are identical. Otherwise, array of same length as mag_base
+        or b_sff (e.g. other photometric parameters).
+    """
+
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'log10_thetaE',
+        'piS',
+        'log10_piE',
+        'phi_muRel',
+        'xS0_E',
+        'xS0_N',
+        'muS_E',
+        'muS_N',
+        'sep',
+        'alpha',
+        'fratio_bin',
+        'mag_base',
+        'b_sff',
+    ]
+    filt_param_names = ['xS0_E', 'xS0_N', 'fratio_bin', 'mag_base', 'b_sff']
+    filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
+    additional_param_names = ['thetaE_amp', 'piE_E', 'piE_N',
+                              'mL', 'piL', 'piRel',
+                              'muL_E', 'muL_N',
+                              'muRel_E', 'muRel_N']
+
+    paramAstromFlag = True
+    paramPhotFlag = True
+    orbitFlag = False
+
+    # Trajectory-relative u0_amp sign; read by the shared BSPL traced
+    # likelihood (bagle.jax.bspl._primary_geometry).
+    u0_perp = True
+
+    def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
+                 log10_piE, phi_muRel,
+                 xS0_E, xS0_N,
+                 muS_E, muS_N,
+                 sep, alpha, fratio_bin,
+                 mag_base, b_sff,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the fit parameters and the quantities derived from them.
+
+        Parameters
+        ----------
+        t0 : float
+            Time of closest approach for the source primary (MJD).
+        u0_amp : float
+            Signed closest approach of the primary in units of thetaE.
+            Positive when the primary lies along ``(cos(phi), -sin(phi))``
+            from the lens.
+        tE : float
+            Einstein crossing time (days).
+        log10_thetaE : float
+            log10 of the Einstein radius (mas).
+        piS : float
+            Source parallax (mas).
+        log10_piE : float
+            log10 of the microlensing parallax amplitude.
+        phi_muRel : float
+            Direction of muRel and piE (degrees East of North).
+        xS0_E, xS0_N : array_like
+            Primary position at t0 (arcsec), one entry per filter.
+        muS_E, muS_N : float
+            Source proper motion (mas/yr), shared by both sources.
+        sep : float
+            Secondary-primary separation (mas).
+        alpha : float
+            Binary source axis angle (degrees East of North).
+        fratio_bin : array_like
+            Secondary / primary flux ratio in each filter.
+        mag_base : array_like
+            Baseline magnitude in each filter.
+        b_sff : array_like
+            Source flux fraction (both sources) in each filter.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        self.t0 = t0  # time of closest approach for system=primary pos
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.log10_thetaE = log10_thetaE
+        self.thetaE_amp = 10 ** log10_thetaE
+        self.piS = piS
+        self.log10_piE = log10_piE
+        self.phi_muRel = phi_muRel  # degrees
+        self.xS0_E = xS0_E
+        self.xS0_N = xS0_N
+        self.muS = np.array([muS_E, muS_N])
+        self.mag_base = np.array(mag_base)
+        self.b_sff = np.array(b_sff)
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+
+        # Binary source parameters.
+        self.sep = sep  # mas
+        self.alpha = alpha
+        self.fratio_bin = np.array(fratio_bin)
+        self.alpha_rad = self.alpha * np.pi / 180.0
+
+        self.mag_src_pri = self.mag_base \
+                           - 2.5 * np.log10(self.b_sff) \
+                           + 2.5 * np.log10(1.0 + self.fratio_bin)
+        self.mag_src_sec = self.mag_base \
+                           - 2.5 * np.log10(self.b_sff) \
+                           + 2.5 * np.log10(1.0 + (1.0 / self.fratio_bin))
+
+        # Must call after setting parameters.
+        # This checks for proper parameter formatting.
+        super().__init__()
+
+        # Microlensing parallax vector from amplitude and direction.
+        self.phi_muRel_rad = np.deg2rad(phi_muRel)
+        self.piE_amp = 10 ** log10_piE
+        self.piE = self.piE_amp * np.array([np.sin(self.phi_muRel_rad),
+                                            np.cos(self.phi_muRel_rad)])
+        self.piE_E, self.piE_N = self.piE
+
+        # Derived quantities
+        self.beta = self.u0_amp * self.thetaE_amp
+        self.piRel = self.piE_amp * self.thetaE_amp
+        self.muRel_amp = self.thetaE_amp / (self.tE / days_per_year)
+        self.piL = self.piRel + self.piS
+
+        kappa_tmp = 4.0 * const.G / (const.c ** 2 * units.AU)
+        kappa = kappa_tmp.to(units.mas / units.Msun,
+                             equivalencies=units.dimensionless_angles()).value
+        self.mL = self.thetaE_amp ** 2 / (self.piRel * kappa)
+
+        # Calculate the distance to source and lens.
+        dL = (self.piL * units.mas).to(units.parsec,
+                                       equivalencies=units.parallax())
+        dS = (self.piS * units.mas).to(units.parsec,
+                                       equivalencies=units.parallax())
+        self.dL = dL.to('pc').value
+        self.dS = dS.to('pc').value
+
+        # Get the directional vectors.
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+        self.thetaE = self.thetaE_amp * self.thetaE_hat
+
+        # Calculate the relative proper motion vector.
+        self.muRel = self.muRel_amp * self.thetaE_hat
+        self.muRel_E, self.muRel_N = self.muRel
+        self.muL = self.muS - self.muRel
+        self.muL_E, self.muL_N = self.muL
+
+        # Trajectory-relative u0 sign (same as PSPL_PhotAstromParam8):
+        # u0_hat is thetaE_hat rotated by -90 deg, times sign(u0_amp).
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        # Angular separation vector between source and lens
+        # (vector from lens to source)
+        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
+
+        # Calculate the position of the lens on the sky at time, t0
+        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+
+        #####
+        # Derived binary source parameters.
+        #####
+        # Primary -- at origin
+        self.t0_pri = self.t0
+        self.xS0_pri = self.xS0
+        self.u0_amp_pri = self.u0_amp
+        self.u0_pri = self.u0
+
+        # Secondary
+        sep_vec = self.sep * np.array((np.sin(self.alpha_rad),
+                                       np.cos(self.alpha_rad)))  # mas
+
+        self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
+
+        return None
 
 
 class BSPL_GP_PhotParam1(BSPL_PhotParam1):
@@ -23370,6 +24169,7 @@ _bspl_ast_lnl = BSPL_PhotAstromParam1.__dict__["jax_log_likely_astrometry"]
 for _bspl_cls in (
     BSPL_PhotAstromParam2,
     BSPL_PhotAstromParam3,
+    BSPL_PhotAstromParam8,
     BSPL_PhotAstrom_EllOrbs_Param1,
     BSPL_PhotAstrom_EllOrbs_Param2,
     BSPL_PhotAstrom_EllOrbs_Param3,
@@ -41408,6 +42208,70 @@ class PSPL_PhotAstrom_Par_Param7(ModelClassABC,
 
 
 @inheritdocstring
+class PSPL_PhotAstrom_noPar_Param8(ModelClassABC,
+                                   PSPL_PhotAstrom,
+                                   PSPL_noParallax,
+                                   PSPL_PhotAstromParam8):
+    """
+    Microlensing params with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotAstromParam8``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotAstromParam8``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
+class PSPL_PhotAstrom_Par_Param8(ModelClassABC,
+                                 PSPL_PhotAstrom,
+                                 PSPL_Parallax,
+                                 PSPL_PhotAstromParam8):
+    """
+    Microlensing params with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotAstromParam8``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotAstromParam8``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
 class PSPL_Astrom_Par_Param4(ModelClassABC,
                              PSPL_Astrom,
                              PSPL_Parallax,
@@ -41478,6 +42342,69 @@ class PSPL_Phot_noPar_Param3(ModelClassABC,
         checkconflicts(self)
 
 
+@inheritdocstring
+class PSPL_Phot_noPar_Param4(ModelClassABC,
+                             PSPL_Phot,
+                             PSPL_noParallax,
+                             PSPL_PhotParam4):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotParam4``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotParam4``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
+class PSPL_Phot_noPar_Param5(ModelClassABC,
+                             PSPL_Phot,
+                             PSPL_noParallax,
+                             PSPL_PhotParam5):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base, and a
+    trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotParam5``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotParam5``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
 # PSPL_phot_parallax / PSPL_phot_multiphot_parallax
 @inheritdocstring
 class PSPL_Phot_Par_Param1(ModelClassABC,
@@ -41528,6 +42455,69 @@ class PSPL_Phot_Par_Param3(ModelClassABC,
         checkconflicts(self)
 
 
+@inheritdocstring
+class PSPL_Phot_Par_Param4(ModelClassABC,
+                           PSPL_Phot,
+                           PSPL_Parallax,
+                           PSPL_PhotParam4):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotParam4``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotParam4``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
+class PSPL_Phot_Par_Param5(ModelClassABC,
+                           PSPL_Phot,
+                           PSPL_Parallax,
+                           PSPL_PhotParam5):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base, and a
+    trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotParam5``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotParam5``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
 # PSPL Phot parallax with GP
 @inheritdocstring
 class PSPL_Phot_Par_GP_Param1(ModelClassABC,
@@ -41575,6 +42565,39 @@ class PSPL_Phot_Par_GP_Param2_2(ModelClassABC,
         super().__init__(*args, **kwargs)
         startbases(self)
         checkconflicts(self)
+
+
+@inheritdocstring
+class PSPL_Phot_Par_GP_Param5_2(ModelClassABC,
+                                PSPL_GP,
+                                PSPL_Phot,
+                                PSPL_Parallax,
+                                PSPL_GP_PhotParam5_2):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base, a
+    trajectory-relative u0_amp sign, and a GP (PSPL_GP_PhotParam2_2 style)
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_GP_PhotParam5_2``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_GP_PhotParam5_2``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
 
 
 @inheritdocstring
@@ -43431,6 +44454,70 @@ class BSPL_PhotAstrom_Par_Param3(ModelClassABC,
         super().__init__(*args, **kwargs)
         startbases(self)
         checkconflicts(self)
+
+
+@inheritdocstring
+class BSPL_PhotAstrom_noPar_Param8(ModelClassABC,
+                                   BSPL_PhotAstrom,
+                                   BSPL_noParallax,
+                                   BSPL_PhotAstromParam8):
+    """
+    Static binary source with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``BSPL_PhotAstromParam8``.
+        **kwargs : dict
+            Keyword arguments for ``BSPL_PhotAstromParam8``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
+class BSPL_PhotAstrom_Par_Param8(ModelClassABC,
+                                 BSPL_PhotAstrom,
+                                 BSPL_Parallax,
+                                 BSPL_PhotAstromParam8):
+    """
+    Static binary source with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``BSPL_PhotAstromParam8``.
+        **kwargs : dict
+            Keyword arguments for ``BSPL_PhotAstromParam8``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
 
 
 # =====
@@ -45890,6 +46977,50 @@ def u0_hat_from_thetaE_hat(thetaE_hat, beta):
     return u0_hat
 
 
+def u0_hat_perp_from_thetaE_hat(thetaE_hat, beta):
+    """
+    Calculate the closest approach vector direction with the sign of
+    ``beta`` (or ``u0_amp``) defined relative to the trajectory.
+
+    Unlike :func:`u0_hat_from_thetaE_hat` (Gould 2004 convention,
+    ``u0_amp > 0`` means ``u0_E > 0``), the returned direction is
+    ``thetaE_hat`` rotated by -90 degrees in the (E, N) plane:
+
+    .. math::
+
+        \\hat{u}_0 = \\mathrm{sign}(\\beta)\\,(\\hat{\\theta}_{E,N},\\,-\\hat{\\theta}_{E,E})
+
+    This is continuous in the direction of ``thetaE_hat`` for a fixed
+    sign of ``beta``. The two conventions are related by
+    ``u0_amp_perp = u0_amp_gould * sign(thetaE_hat[1])``.
+
+    Parameters
+    ----------
+    thetaE_hat : array_like
+        Unit vector along the relative proper motion in (E, N), shape ``(2,)``.
+    beta : float
+        Signed impact parameter (mas or Einstein radii). Only the sign is used.
+
+    Returns
+    -------
+    u0_hat : numpy.ndarray
+        Unit vector, shape ``(2,)``, perpendicular to ``thetaE_hat``.
+
+    Notes
+    -----
+    Traced counterpart: :func:`bagle.jax_physics.u0_hat_perp_from_thetaE_hat_jax`.
+    """
+    thetaE_hat = np.asarray(thetaE_hat, dtype=float)
+
+    # beta > 0 is +1, otherwise -1 (same tie-break as model.py).
+    sign = 1.0 if beta > 0 else -1.0
+
+    # thetaE_hat rotated by -90 deg: (E, N) -> (N, -E).
+    u0_hat = sign * np.array([thetaE_hat[1], -thetaE_hat[0]])
+
+    return u0_hat
+
+
 def get_angular_einstein_radius(m, d1, d2):
     # given the mass of the lens and the distance to source/lens we can calculate the einstein radius
     a = (1.0 / (d1 * units.pc)) - (1.0 / (d2 * units.pc))
@@ -45996,7 +47127,7 @@ for _bfsbl_name, _bfsbl_cls in list(globals().items()):
         _bfsbl_cls.jax_log_likely_astrometry = _bfsbl_ast
 
 
-# Reduced PSPL PhotAstrom (Param4, Param5, Param6, Param7) and Astrom Param4.
+# Reduced PSPL PhotAstrom (Param4 to Param8) and Astrom Param4.
 from bagle.jax.pspl_reduced import _PSPLGeoLnL, _PSPLReducedLnL
 
 _pspl_phot = _PSPLReducedLnL.__dict__['jax_log_likely_photometry']
@@ -46015,7 +47146,7 @@ for _pspl_name, _pspl_cls in list(globals().items()):
     if not _pspl_name.startswith('PSPL_PhotAstrom'):
         continue
     if not any(tag in _pspl_name for tag in (
-            'Param4', 'Param5', 'Param6', 'Param7')):
+            'Param4', 'Param5', 'Param6', 'Param7', 'Param8')):
         continue
     if 'geoproj' in _pspl_name:
         _pspl_cls.jax_log_likely_photometry = _pspl_geo_phot
