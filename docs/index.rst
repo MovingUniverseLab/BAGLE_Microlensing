@@ -42,6 +42,7 @@ only, astrometry only, or joint fitting of photometry and astrometry
    getting_started
    models
    fitting
+   fitting_jax
    multi_location
    resolved_layouts
    new_models

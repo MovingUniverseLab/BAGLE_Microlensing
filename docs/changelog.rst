@@ -5,6 +5,24 @@ Changelog
 Unreleased
 ==========
 
+Plotting and documentation
+--------------------------
+
+* ``plot_models.plot_model_and_data(model, data)``: the fitter's
+  model-and-data figures from a model and a data dictionary, no fitter
+  needed.
+* Event summary plots in ``plot_models`` with one consistent style:
+  ``plot_event_photometry`` (all filters on one panel, aligned to a common
+  baseline, data-span time range, residuals with chi^2/N),
+  ``plot_event_astrometry_sky`` (points coloured by time, t0 marked),
+  ``plot_event_astrometry_time`` (proper motion removed, residuals; Gaia
+  along-scan aware), ``plot_event_parameters`` (compact tables with units),
+  and ``make_event_summary``, a single self-contained HTML page per event.
+  The ``model_fitter`` plotters are unchanged.
+* New documentation page :doc:`fitting_jax` on running the JAX solvers.
+* Fix: the JAX fitter's ``calc_chi2`` (used by ``summarize_results``)
+  raised ``NameError`` for any fit with astrometry since the Gaia port.
+
 Gaia along-scan astrometry
 --------------------------
 

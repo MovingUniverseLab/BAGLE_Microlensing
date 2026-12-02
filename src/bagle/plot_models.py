@@ -2940,3 +2940,1190 @@ def compare_model_pkg_phot_astrom_cent(time_mjd, ast_lensed_bagle,
     fig.savefig(savefile)
 
     return
+
+
+# ==================================================
+#
+# Model and data plots
+#
+# ==================================================
+
+
+def _count_data_sets(data, prefix):
+    """
+    Number of consecutive data sets ``prefix1, prefix2, ...`` in ``data``.
+
+    Parameters
+    ----------
+    data : dict
+        BAGLE data dictionary.
+    prefix : str
+        Key prefix, ``'t_phot'`` or ``'t_ast'``.
+
+    Returns
+    -------
+    n_sets : int
+        Number of data sets.
+    """
+    n_sets = 0
+    while (prefix + str(n_sets + 1)) in data:
+        n_sets += 1
+
+    return n_sets
+
+
+def _ast_filter_indices(data, n_phot_sets, n_ast_sets):
+    """
+    Model filter index of each astrometric data set.
+
+    Follows ``MicrolensSolver.build_filt_index``: the unified filter list is
+    the ``phot_data`` names followed by astrometry-only ``ast_data`` names.
+    Without names, photometry and astrometry are paired in order.
+
+    Parameters
+    ----------
+    data : dict
+        BAGLE data dictionary (optional ``phot_data`` / ``ast_data``).
+    n_phot_sets, n_ast_sets : int
+        Numbers of photometric and astrometric data sets.
+
+    Returns
+    -------
+    filt_index : list of int, length n_ast_sets
+        ``filt_idx`` passed to the model for astrometric data set ``j``.
+    """
+    phot_names = data.get('phot_data')
+    ast_names = data.get('ast_data')
+
+    # Unlabeled data: astrometric set j belongs to filter j.
+    labeled = (isinstance(ast_names, (list, tuple, np.ndarray))
+               and len(ast_names) == n_ast_sets)
+    if not labeled:
+        return list(range(n_ast_sets))
+
+    # Unified order: photometric names, then astrometry-only names.
+    if isinstance(phot_names, (list, tuple, np.ndarray)):
+        filt_names = [str(name) for name in phot_names][:n_phot_sets]
+    else:
+        filt_names = []
+    for name in ast_names:
+        if str(name) not in filt_names:
+            filt_names.append(str(name))
+
+    return [filt_names.index(str(name)) for name in ast_names]
+
+
+def plot_model_and_data(mod, data, input_model=None, outfile_root=None,
+                        suffix='', zoomx=None, zoomy=None, zoomy_res=None,
+                        ast_filt_index=None, plot_parameters=True,
+                        mnest_results=None, fitter=None, N_traces=50):
+    """
+    Plot a model over photometric and astrometric data.
+
+    Makes the same figures as ``MicrolensSolver.plot_model_and_data`` (it
+    calls the same plotting functions in :mod:`bagle.model_fitter`), but
+    needs only a model object and a data dictionary, not a fitter. Works for
+    ``bagle.model`` and ``bagle.model_jax`` models, including Gaia
+    along-scan astrometry (``scan_angle<n>``).
+
+    Parameters
+    ----------
+    mod : model object
+        Model to plot (``photometryFlag`` / ``astrometryFlag`` select the
+        figures).
+    data : dict
+        BAGLE data dictionary: ``t_phot<n>``, ``mag<n>``, ``mag_err<n>``
+        and/or ``t_ast<n>``, ``xpos<n>``, ``ypos<n>``, ``xpos_err<n>``,
+        ``ypos_err<n>`` (optional ``scan_angle<n>``, ``phot_data``,
+        ``ast_data``).
+    input_model : model object, optional
+        Second model drawn for comparison (e.g. the input of a simulation).
+    outfile_root : str, optional
+        Path prefix. When given, figures are saved as
+        ``<outfile_root><name><suffix>.png`` with the fitter's names
+        (``phot_and_residuals_1``, ``astr_on_sky_1``, ...).
+    suffix : str, optional
+        Appended to every saved file name.
+    zoomx, zoomy, zoomy_res : list of [float, float], optional
+        Per-photometric-data-set axis limits; any of them adds a zoomed
+        photometry figure.
+    ast_filt_index : list of int, optional
+        Model filter index of each astrometric data set. By default it is
+        derived from ``phot_data`` / ``ast_data`` as in the fitter.
+    plot_parameters : bool, optional
+        Also make the parameter-listing figure (and, when saving, the
+        ``parameters_png.txt`` file).
+    mnest_results : astropy.table.Table, optional
+        Posterior samples; with ``fitter``, ``N_traces`` random draws are
+        overplotted.
+    fitter : MicrolensSolver, optional
+        Used only to build the trace models from ``mnest_results``.
+    N_traces : int, optional
+        Number of posterior traces.
+
+    Returns
+    -------
+    figs : dict
+        Figure name (as in the saved file name, without suffix) to
+        ``matplotlib.figure.Figure``.
+
+    Notes
+    -----
+    The plotting functions draw into fixed pyplot figure numbers, so each
+    figure is closed in pyplot as soon as it is made (otherwise the next
+    plot would draw over it). The returned figures stay usable: save them
+    with ``fig.savefig`` or show one in a notebook by evaluating it
+    (``figs['phot_and_residuals_1']``) or with ``display(fig)``.
+    """
+    # Imported here: model_fitter pulls in the sampler packages.
+    from bagle import model_fitter as mf
+
+    figs = {}
+
+    def keep(name, fig):
+        # Record one figure under its fitter name, save it (optional), and
+        # release its pyplot number so the next plot gets a new figure.
+        if fig is None:
+            return None
+        figs[name] = fig
+        if outfile_root is not None:
+            fig.savefig(outfile_root + name + suffix + '.png')
+        plt.close(fig)
+        return None
+
+    # Number of data sets of each kind.
+    n_phot_sets = _count_data_sets(data, 't_phot')
+    n_ast_sets = _count_data_sets(data, 't_ast')
+
+    # Parameter listing.
+    if plot_parameters:
+        keep('parameters', mf.plot_params(mod))
+        if outfile_root is not None:
+            with open(outfile_root + 'parameters_png.txt', 'w') as f:
+                mf.save_params(mod, f)
+
+    # Photometry: one figure per data set, plus zoomed and GP versions.
+    if getattr(mod, 'photometryFlag', False):
+        for i in range(n_phot_sets):
+            gp = bool(getattr(mod, 'use_gp_phot', [False] * n_phot_sets)[i])
+            kw = dict(input_model=input_model, dense_time=True,
+                      residuals=True, filt_index=i,
+                      mnest_results=mnest_results, fitter=fitter,
+                      N_traces=N_traces)
+            name = 'phot_and_residuals_' + str(i + 1)
+            keep(name, mf.plot_photometry(data, mod, gp=gp, **kw))
+
+            # Zoomed copy with the per-data-set limits.
+            zoom = dict(zoomx=None if zoomx is None else zoomx[i],
+                        zoomy=None if zoomy is None else zoomy[i],
+                        zoomy_res=None if zoomy_res is None else zoomy_res[i])
+            if any(v is not None for v in zoom.values()):
+                keep(name + 'zoom', mf.plot_photometry(data, mod, gp=gp,
+                                                       **kw, **zoom))
+
+            # GP-specific panels (and their zoomed copy).
+            if gp:
+                gp_kw = dict(input_model=input_model, dense_time=True,
+                             residuals=True, filt_index=i, gp=gp)
+                keep('phot_and_residuals_gp_' + str(i + 1),
+                     mf.plot_photometry_gp(data, mod, **gp_kw))
+                if any(v is not None for v in zoom.values()):
+                    keep('phot_and_residuals_gp_' + str(i + 1) + 'zoom',
+                         mf.plot_photometry_gp(
+                             data, mod, mnest_results=mnest_results,
+                             N_traces=N_traces, fitter=fitter, **gp_kw,
+                             **zoom))
+
+    # Astrometry: the plot_astrometry figure list per data set.
+    if getattr(mod, 'astrometryFlag', False) and n_ast_sets > 0:
+        if ast_filt_index is None:
+            ast_filt_index = _ast_filter_indices(data, n_phot_sets,
+                                                 n_ast_sets)
+
+        for i in range(n_ast_sets):
+            fig_list = mf.plot_astrometry(
+                data, mod, input_model=input_model, dense_time=True,
+                n_phot_sets=n_phot_sets, data_filt_index=i,
+                filt_index=ast_filt_index[i], mnest_results=mnest_results,
+                fitter=fitter, N_traces=N_traces)
+            n = str(i + 1)
+
+            # Figures shared by 2-D and Gaia along-scan data.
+            names = {0: 'astr_on_sky_' + n, 5: 'astr_remove_pm_' + n,
+                     6: 'astr_on_sky_unlensed' + n,
+                     9: 'astr_longtime_remove_pm' + n}
+
+            if data.get('scan_angle' + n) is None:
+                # East / North time series.
+                names.update({1: 'astr_time_RA_' + n, 2: 'astr_time_Dec_' + n,
+                              3: 'astr_time_RA_remove_pm_' + n,
+                              4: 'astr_time_Dec_remove_pm_' + n,
+                              7: 'astr_longtime_RA_remove_pm' + n,
+                              8: 'astr_longtime_Dec_remove_pm' + n,
+                              10: 'astr_time_RA_remove_pm_keep_par_' + n,
+                              11: 'astr_time_Dec_remove_pm_keep_par_' + n})
+            else:
+                # Gaia along-scan (AL), and across-scan (AC) if measured.
+                names.update({1: 'astr_time_AL_' + n,
+                              3: 'astr_time_AL_remove_pm_' + n,
+                              10: 'astr_time_AL_remove_pm_keep_par_' + n})
+                if data.get('ypos' + n) is not None:
+                    names.update({2: 'astr_time_AC_' + n,
+                                  4: 'astr_time_AC_remove_pm_' + n,
+                                  11: 'astr_time_AC_remove_pm_keep_par_' + n})
+
+            for k, name in names.items():
+                if k < len(fig_list):
+                    keep(name, fig_list[k])
+
+            # Figures the fitter does not save are closed too.
+            for k, fig in enumerate(fig_list):
+                if k not in names and fig is not None:
+                    plt.close(fig)
+
+    return figs
+
+
+# ==================================================
+#
+# Event summary plots (consistent style; one HTML page per event)
+#
+# ==================================================
+
+# Okabe-Ito palette (distinguishable with common colour-vision deficiencies),
+# one colour per data set in a fixed order.
+_EVENT_COLORS = ['#0072B2', '#D55E00', '#009E73', '#CC79A7', '#E69F00',
+                 '#56B4E9', '#F0E442', '#000000']
+
+# Model and comparison-model line colours.
+_MODEL_COLOR = '#222222'
+_INPUT_COLOR = '#888888'
+
+# Shared matplotlib settings for the event plots.
+_EVENT_STYLE = {
+    'font.size': 10,
+    'axes.titlesize': 11,
+    'axes.labelsize': 11,
+    'legend.fontsize': 8.5,
+    'legend.frameon': False,
+    'xtick.direction': 'in',
+    'ytick.direction': 'in',
+    'xtick.top': True,
+    'ytick.right': True,
+    'xtick.labelsize': 9,
+    'ytick.labelsize': 9,
+    'xtick.minor.visible': True,
+    'ytick.minor.visible': True,
+    'axes.linewidth': 0.8,
+    'lines.linewidth': 1.4,
+    'errorbar.capsize': 0,
+    'figure.dpi': 110,
+    'savefig.dpi': 150,
+    'savefig.bbox': 'tight',
+}
+
+# Units of common parameter names (the astrometric classes use arcsec and
+# mas; photometry-only classes use Einstein radii for sep and radiusS).
+_PARAM_UNITS = {
+    't0': 'MJD', 't0_com': 'MJD', 't0_prim': 'MJD', 'tE': 'days',
+    'u0_amp': 'θE', 'u0_amp_com': 'θE', 'beta': 'mas', 'beta_com': 'mas',
+    'mL': 'Msun', 'mLp': 'Msun', 'mLs': 'Msun', 'mLt': 'Msun',
+    'dL': 'pc', 'dS': 'pc', 'dL_dS': '', 'xS0_E': 'arcsec',
+    'xS0_N': 'arcsec', 'muL_E': 'mas/yr', 'muL_N': 'mas/yr',
+    'muS_E': 'mas/yr', 'muS_N': 'mas/yr', 'muRel_E': 'mas/yr',
+    'muRel_N': 'mas/yr', 'piE_E': '', 'piE_N': '', 'piE_amp': '',
+    'thetaE': 'mas', 'thetaE_amp': 'mas', 'log10_thetaE': 'log10(mas)',
+    'piS': 'mas', 'piL': 'mas', 'piRel': 'mas', 'b_sff': '',
+    'mag_src': 'mag', 'mag_base': 'mag', 'mag_src_pri': 'mag',
+    'mag_src_sec': 'mag', 'dmag_Lp_Ls': 'mag', 'q': '', 'alpha': 'deg',
+    'phi': 'deg', 'omega': 'deg', 'big_omega': 'deg', 'i': 'deg',
+    'add_err': 'mag', 'mult_err': '', 'gamma': '',
+}
+
+# Derived quantities shown when the model has them and they are not fitted.
+_DERIVED_PARAMS = ['tE', 'u0_amp', 'thetaE_amp', 'piE_amp', 'piE_E', 'piE_N',
+                   'muRel_E', 'muRel_N', 'piS', 'piL', 'piRel', 'mL', 'dS']
+
+
+def _filter_names(data, kind, n_sets):
+    """
+    Display names of the photometric or astrometric data sets.
+
+    Parameters
+    ----------
+    data : dict
+        BAGLE data dictionary (optional ``phot_data`` / ``ast_data``).
+    kind : {'phot', 'ast'}
+        Data-set kind.
+    n_sets : int
+        Number of data sets of that kind.
+
+    Returns
+    -------
+    names : list of str
+        One name per data set (``phot1``, ... when unlabeled).
+    """
+    names = data.get(kind + '_data')
+    if isinstance(names, (list, tuple, np.ndarray)) and len(names) == n_sets:
+        return [str(name) for name in names]
+
+    return [kind + str(i + 1) for i in range(n_sets)]
+
+
+def _obs_location(mod, filt_idx):
+    """
+    Observer of one model filter (``'earth'`` when not set).
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model.
+    filt_idx : int
+        Model filter index.
+
+    Returns
+    -------
+    obs : str
+        Observer name.
+    """
+    obs = getattr(mod, 'obsLocation', 'earth')
+    if isinstance(obs, (list, tuple, np.ndarray)):
+        obs = obs[filt_idx] if filt_idx < len(obs) else obs[0]
+
+    return str(obs)
+
+
+def _model_times(t_data, obs, n_times=1500, margin=0.08):
+    """
+    Dense model times over the data span, inside the observer ephemeris.
+
+    Parameters
+    ----------
+    t_data : ndarray
+        Data times (MJD); several data sets may be concatenated.
+    obs : str
+        Observer; finite-coverage observers (Gaia, JWST, ...) are clipped
+        to their JPL Horizons range.
+    n_times : int, optional
+        Number of model times.
+    margin : float, optional
+        Fractional margin on each side of the data span.
+
+    Returns
+    -------
+    t_mod : ndarray, shape (n_times,)
+        Model times (MJD).
+    """
+    from bagle import model_fitter as mf
+
+    # Data span plus a margin (at least a few days).
+    t_lo, t_hi = np.min(t_data), np.max(t_data)
+    pad = max(margin * (t_hi - t_lo), 5.0)
+    start, stop = t_lo - pad, t_hi + pad
+
+    # Clip to the observer's ephemeris (looked up once, cached).
+    key = next((o for o in mf._FINITE_EPHEM_OBSERVERS
+                if o.casefold() == obs.casefold()), None)
+    if key is not None:
+        min_mjd, max_mjd = mf._observer_mjd_range(key)
+        if min_mjd is not None and max_mjd is not None:
+            start = max(start, min_mjd + 3)
+            stop = min(stop, max_mjd - 3)
+            start, stop = min(start, t_lo), max(stop, t_hi)
+
+    return np.linspace(start, stop, n_times)
+
+
+def _baseline_mag(mod, filt_idx):
+    """
+    Unlensed (baseline) magnitude of one filter.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model.
+    filt_idx : int
+        Model filter index.
+
+    Returns
+    -------
+    mag_base : float or None
+        Baseline magnitude, or None when the model does not expose it.
+    """
+    # Models that store it directly.
+    if hasattr(mod, 'mag_base'):
+        return float(np.atleast_1d(mod.mag_base)[filt_idx])
+
+    # Source magnitude and source flux fraction: F_base = F_src / b_sff.
+    if hasattr(mod, 'mag_src') and hasattr(mod, 'b_sff'):
+        mag_src = float(np.atleast_1d(mod.mag_src)[filt_idx])
+        b_sff = float(np.atleast_1d(mod.b_sff)[filt_idx])
+        return mag_src + 2.5 * np.log10(b_sff)
+
+    return None
+
+
+def _scan_frame(pos, scan_angle):
+    """
+    East / North positions rotated into the Gaia scan frame.
+
+    Parameters
+    ----------
+    pos : ndarray, shape (N, 2)
+        East / North positions.
+    scan_angle : ndarray, shape (N,)
+        Scan angle per epoch (degrees).
+
+    Returns
+    -------
+    along : ndarray, shape (N,)
+        Along-scan positions.
+    """
+    from bagle import frame_convert
+
+    along, _across = frame_convert.convert_astrometry_to_scan_frame(
+        pos[:, 0], pos[:, 1], scan_angle)
+
+    return along
+
+
+def _mark_t0(ax, mod, label=True):
+    """
+    Dotted vertical line at the model's t0.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Time axis.
+    mod : model object
+        BAGLE model (``t0`` or ``t0_com``).
+    label : bool, optional
+        Write "t0" at the top of the line.
+
+    Returns
+    -------
+    None
+    """
+    t0 = getattr(mod, 't0', getattr(mod, 't0_com', None))
+    if t0 is None:
+        return None
+
+    t0 = float(np.atleast_1d(t0)[0])
+    ax.axvline(t0, color=_INPUT_COLOR, ls=':', lw=1, zorder=0)
+    if label:
+        ax.text(t0, 0.98, ' $t_0$', transform=ax.get_xaxis_transform(),
+                ha='left', va='top', fontsize=8, color=_INPUT_COLOR)
+
+    return None
+
+
+def plot_event_photometry(mod, data, input_model=None, phot_sets=None,
+                          align_baselines=True, xlim=None, title=None):
+    """
+    Light curves of all photometric data sets with the model and residuals.
+
+    Every filter is drawn in its own colour on one panel. With
+    ``align_baselines``, each filter is shifted by its baseline magnitude
+    difference from the first filter, so all light curves share one
+    baseline (the shift is given in the legend). The lower panel shows
+    data minus model, a grey band of +-1 median uncertainty, and chi^2/N
+    per filter.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model with ``photometryFlag``.
+    data : dict
+        BAGLE data dictionary (``t_phot<n>``, ``mag<n>``, ``mag_err<n>``).
+    input_model : model object, optional
+        Comparison model, drawn dashed.
+    phot_sets : list of int, optional
+        Photometric data-set indices to draw (default all).
+    align_baselines : bool, optional
+        Shift filters onto the first filter's baseline.
+    xlim : tuple of float, optional
+        Time range (MJD); default is the data span plus a margin.
+    title : str, optional
+        Figure title (default: model class name).
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        Two-panel figure (light curves, residuals).
+    """
+    n_phot = _count_data_sets(data, 't_phot')
+    names = _filter_names(data, 'phot', n_phot)
+    sets = list(range(n_phot)) if phot_sets is None else list(phot_sets)
+
+    with plt.rc_context(_EVENT_STYLE):
+        fig, (ax, axr) = plt.subplots(
+            2, 1, figsize=(7.5, 6.0), sharex=True,
+            gridspec_kw={'height_ratios': [3, 1.2], 'hspace': 0.05})
+
+        # Reference baseline (first drawn filter) for the alignment.
+        base_ref = _baseline_mag(mod, sets[0]) if align_baselines else None
+        sigma_all = []
+
+        for k, i in enumerate(sets):
+            color = _EVENT_COLORS[k % len(_EVENT_COLORS)]
+            n = str(i + 1)
+            t, mag, err = data['t_phot' + n], data['mag' + n], data['mag_err' + n]
+
+            # Baseline shift onto the reference filter.
+            shift = 0.0
+            base = _baseline_mag(mod, i) if align_baselines else None
+            if base_ref is not None and base is not None:
+                shift = base_ref - base
+            label = names[i]
+            if abs(shift) > 1e-3:
+                label += f' ({shift:+.2f} mag)'
+
+            # Model on a dense grid over this filter's span, and at the data.
+            t_mod = _model_times(t, _obs_location(mod, i))
+            mag_mod = np.asarray(mod.get_photometry(t_mod, i))
+            mag_at = np.asarray(mod.get_photometry(t, i))
+            resid = mag - mag_at
+            chi2 = np.nansum((resid / err) ** 2)
+
+            ax.errorbar(t, mag + shift, yerr=err, fmt='o', ms=3, color=color,
+                        ecolor=color, elinewidth=0.7, alpha=0.75,
+                        label=label)
+            ax.plot(t_mod, mag_mod + shift, color=color, lw=1.4, zorder=5)
+            if input_model is not None:
+                mag_in = np.asarray(input_model.get_photometry(t_mod, i))
+                ax.plot(t_mod, mag_in + shift, color=_INPUT_COLOR, ls='--',
+                        lw=1.1, zorder=4)
+
+            axr.errorbar(t, resid, yerr=err, fmt='o', ms=2.5, color=color,
+                         ecolor=color, elinewidth=0.6, alpha=0.7,
+                         label=f'{names[i]}: $\\chi^2/N$ = {chi2 / t.size:.2f}')
+            sigma_all.append(np.median(err))
+
+        # Magnitudes: bright up. Model and comparison in the legend.
+        ax.invert_yaxis()
+        ax.plot([], [], color=_MODEL_COLOR, label='model')
+        if input_model is not None:
+            ax.plot([], [], color=_INPUT_COLOR, ls='--', label='input model')
+        ylab = 'Magnitude'
+        if len(sets) == 1:
+            ylab = f'{names[sets[0]]} (mag)'
+        elif align_baselines:
+            ylab = f'Magnitude (on {names[sets[0]]} baseline)'
+        ax.set_ylabel(ylab)
+        ax.legend(loc='best', ncol=1 + len(sets) // 4)
+        ax.set_title(title or type(mod).__name__)
+        _mark_t0(ax, mod)
+
+        # Residuals: zero line, +-1 median sigma band, chi^2/N per filter.
+        sig = float(np.median(sigma_all))
+        axr.axhspan(-sig, sig, color='0.85', zorder=0)
+        axr.axhline(0.0, color=_MODEL_COLOR, lw=0.8)
+        axr.invert_yaxis()
+        axr.set_ylabel('Data − model\n(mag)')
+        axr.set_xlabel('Time (MJD)')
+        axr.legend(loc='upper left', fontsize=7.5, ncol=min(len(sets), 3))
+        _mark_t0(axr, mod, label=False)
+        if xlim is not None:
+            axr.set_xlim(xlim)
+
+    return fig
+
+
+def plot_event_astrometry_sky(mod, data, ast_idx=0, input_model=None,
+                              filt_idx=None, cmap='viridis', title=None):
+    """
+    Astrometry on the sky, with points coloured by time.
+
+    Draws the lensed model track, the unlensed source track (dashed), the
+    data with thin translucent error bars coloured by observation time, and
+    marks t0 on the model track. East is to the left. Gaia along-scan data
+    (``scan_angle<n>``) cannot be placed on the sky; only the model tracks
+    are drawn and a note is added.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model with ``astrometryFlag``.
+    data : dict
+        BAGLE data dictionary.
+    ast_idx : int, optional
+        Astrometric data-set index.
+    input_model : model object, optional
+        Comparison model, drawn dashed grey.
+    filt_idx : int, optional
+        Model filter of this data set (default from ``phot_data`` /
+        ``ast_data``).
+    cmap : str, optional
+        Colour map for the observation times.
+    title : str, optional
+        Axes title.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+    """
+    n_phot = _count_data_sets(data, 't_phot')
+    n_ast = _count_data_sets(data, 't_ast')
+    if filt_idx is None:
+        filt_idx = _ast_filter_indices(data, n_phot, n_ast)[ast_idx]
+    n = str(ast_idx + 1)
+    t = data['t_ast' + n]
+    along_scan = data.get('scan_angle' + n) is not None
+
+    with plt.rc_context(_EVENT_STYLE):
+        fig, ax = plt.subplots(figsize=(6.4, 5.6))
+
+        # Model tracks over the data span (arcsec -> mas).
+        t_mod = _model_times(t, _obs_location(mod, filt_idx))
+        pos_mod = np.asarray(mod.get_astrometry(t_mod, filt_idx)) * 1e3
+        pos_src = np.asarray(mod.get_astrometry_unlensed(t_mod, filt_idx)) * 1e3
+        ax.plot(pos_src[:, 0], pos_src[:, 1], color=_INPUT_COLOR, ls='--',
+                lw=1.0, label='unlensed source')
+        ax.plot(pos_mod[:, 0], pos_mod[:, 1], color=_MODEL_COLOR, lw=1.4,
+                label='model (lensed)', zorder=5)
+        if input_model is not None:
+            pos_in = np.asarray(input_model.get_astrometry(t_mod, filt_idx)) * 1e3
+            ax.plot(pos_in[:, 0], pos_in[:, 1], color='#56B4E9', ls='--',
+                    lw=1.1, label='input model')
+
+        # t0 on the model track.
+        t0 = getattr(mod, 't0', getattr(mod, 't0_com', None))
+        if t0 is not None:
+            p0 = np.asarray(mod.get_astrometry(np.atleast_1d(float(
+                np.atleast_1d(t0)[0])), filt_idx)) * 1e3
+            ax.plot(p0[:, 0], p0[:, 1], marker='*', ms=13, color='#E69F00',
+                    mec=_MODEL_COLOR, mew=0.6, ls='none', zorder=7,
+                    label='$t_0$')
+
+        if along_scan:
+            # 1-D data: no sky position to draw.
+            ax.text(0.02, 0.02, 'along-scan (1-D) data: see the time series',
+                    transform=ax.transAxes, fontsize=8, color=_INPUT_COLOR)
+        else:
+            # Data: thin translucent error bars, points coloured by time.
+            x = data['xpos' + n] * 1e3
+            y = data['ypos' + n] * 1e3
+            xe = data['xpos_err' + n] * 1e3
+            ye = data['ypos_err' + n] * 1e3
+            ax.errorbar(x, y, xerr=xe, yerr=ye, fmt='none', ecolor='0.4',
+                        elinewidth=0.7, alpha=0.35, zorder=2)
+            sc = ax.scatter(x, y, c=t, cmap=cmap, s=16, edgecolors='k',
+                            linewidths=0.3, zorder=6, label='data')
+            cb = fig.colorbar(sc, ax=ax, pad=0.02)
+            cb.set_label('Time (MJD)')
+
+        # East to the left, equal scales.
+        ax.invert_xaxis()
+        ax.set_aspect('equal', adjustable='datalim')
+        ax.set_xlabel(r'$\Delta\alpha^*$ (mas)')
+        ax.set_ylabel(r'$\Delta\delta$ (mas)')
+        ax.legend(loc='best')
+        ax.set_title(title or f'{_filter_names(data, "ast", n_ast)[ast_idx]}: on sky')
+
+    return fig
+
+
+def plot_event_astrometry_time(mod, data, ast_idx=0, input_model=None,
+                               filt_idx=None, remove_pm=True, title=None):
+    """
+    Astrometry against time, with residual panels.
+
+    East and North (or along-scan for Gaia 1-D data) in columns. With
+    ``remove_pm`` the source's linear proper motion
+    (``get_astrometry_unlensed_noparallax``) is subtracted from data and
+    model, leaving parallax and the lensing shift visible.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model with ``astrometryFlag``.
+    data : dict
+        BAGLE data dictionary.
+    ast_idx : int, optional
+        Astrometric data-set index.
+    input_model : model object, optional
+        Comparison model, drawn dashed.
+    filt_idx : int, optional
+        Model filter of this data set.
+    remove_pm : bool, optional
+        Subtract the source's linear proper motion.
+    title : str, optional
+        Figure title.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+    """
+    n_phot = _count_data_sets(data, 't_phot')
+    n_ast = _count_data_sets(data, 't_ast')
+    if filt_idx is None:
+        filt_idx = _ast_filter_indices(data, n_phot, n_ast)[ast_idx]
+    n = str(ast_idx + 1)
+    t = data['t_ast' + n]
+    scan = data.get('scan_angle' + n)
+    color = _EVENT_COLORS[ast_idx % len(_EVENT_COLORS)]
+
+    # Model on a dense grid, at the data, and the linear motion removed.
+    t_mod = _model_times(t, _obs_location(mod, filt_idx))
+    pos_mod = np.asarray(mod.get_astrometry(t_mod, filt_idx))
+    pos_at = np.asarray(mod.get_astrometry(t, filt_idx))
+    lin_mod = lin_at = 0.0
+    if remove_pm and hasattr(mod, 'get_astrometry_unlensed_noparallax'):
+        lin_mod = np.asarray(mod.get_astrometry_unlensed_noparallax(t_mod, filt_idx))
+        lin_at = np.asarray(mod.get_astrometry_unlensed_noparallax(t, filt_idx))
+    pos_in = None
+    if input_model is not None:
+        pos_in = np.asarray(input_model.get_astrometry(t_mod, filt_idx)) - lin_mod
+
+    # Columns: (label, data, error, model curve, model at data, input).
+    cols = []
+    if scan is None:
+        for k, lab in enumerate([r'$\Delta\alpha^*$', r'$\Delta\delta$']):
+            key = 'xpos' if k == 0 else 'ypos'
+            obs = data[key + n] - (lin_at[:, k] if remove_pm and np.ndim(lin_at) else 0.0)
+            cols.append((lab, obs, data[key + '_err' + n],
+                         (pos_mod - lin_mod)[:, k], pos_at[:, k] - (
+                             lin_at[:, k] if np.ndim(lin_at) else 0.0),
+                         None if pos_in is None else pos_in[:, k]))
+    else:
+        # Along-scan: rotate data-time quantities with the data scan
+        # angles. The dense model curve is drawn at the data times only.
+        lin_scan = _scan_frame(lin_at, scan) if np.ndim(lin_at) else 0.0
+        model_scan = _scan_frame(pos_at, scan) - lin_scan
+        cols.append(('along-scan', data['xpos' + n] - lin_scan,
+                     data['xpos_err' + n], None, model_scan, None))
+
+    pm_note = ' − linear PM' if remove_pm else ''
+    with plt.rc_context(_EVENT_STYLE):
+        fig, axes = plt.subplots(
+            2, len(cols), figsize=(5.0 * len(cols) + 1.0, 5.6), sharex=True,
+            squeeze=False,
+            gridspec_kw={'height_ratios': [2.6, 1.1], 'hspace': 0.05,
+                         'wspace': 0.32})
+
+        for c, (lab, obs, err, curve, at, inp) in enumerate(cols):
+            ax, axr = axes[0, c], axes[1, c]
+            ax.errorbar(t, obs * 1e3, yerr=err * 1e3, fmt='o', ms=3,
+                        color=color, elinewidth=0.7, alpha=0.75, label='data')
+            if curve is not None:
+                ax.plot(t_mod, curve * 1e3, color=_MODEL_COLOR, label='model')
+            else:
+                # Each epoch has its own scan angle: model points only.
+                ax.plot(t, at * 1e3, color=_MODEL_COLOR, marker='_', ms=9,
+                        mew=1.5, ls='none', label='model (at data)')
+            if inp is not None:
+                ax.plot(t_mod, inp * 1e3, color=_INPUT_COLOR, ls='--',
+                        label='input model')
+            ax.set_ylabel(f'{lab}{pm_note} (mas)')
+            _mark_t0(ax, mod)
+            if c == 0:
+                ax.legend(loc='best')
+
+            # Residuals with the median-uncertainty band and chi^2/N.
+            resid = (obs - at) * 1e3
+            chi2n = np.nansum((resid / (err * 1e3)) ** 2) / t.size
+            sig = float(np.median(err)) * 1e3
+            axr.axhspan(-sig, sig, color='0.85', zorder=0)
+            axr.axhline(0.0, color=_MODEL_COLOR, lw=0.8)
+            axr.errorbar(t, resid, yerr=err * 1e3, fmt='o', ms=2.5,
+                         color=color, elinewidth=0.6, alpha=0.7)
+            axr.text(0.02, 0.92, f'$\\chi^2/N$ = {chi2n:.2f}',
+                     transform=axr.transAxes, va='top', fontsize=8)
+            axr.set_ylabel('Data − model\n(mas)')
+            axr.set_xlabel('Time (MJD)')
+            _mark_t0(axr, mod, label=False)
+
+        fig.suptitle(title or f'{_filter_names(data, "ast", n_ast)[ast_idx]}: '
+                     'astrometry vs. time', y=0.99)
+
+    return fig
+
+
+def _param_value(mod, pname):
+    """
+    Value of one parameter from a model (E / N components split).
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model.
+    pname : str
+        Parameter name as in ``fitter_param_names``.
+
+    Returns
+    -------
+    value : float or ndarray or None
+        Value (per filter for filter-indexed names); None if missing.
+    """
+    # Direct attribute (scalars and per-filter arrays).
+    if hasattr(mod, pname):
+        return getattr(mod, pname)
+
+    # East / North components of a vector attribute (e.g. muS_E).
+    if pname.endswith(('_E', '_N')) and hasattr(mod, pname[:-2]):
+        vec = np.atleast_1d(getattr(mod, pname[:-2]))
+        return vec[0] if pname.endswith('_E') else vec[1]
+
+    # Einstein radius.
+    if pname in ('thetaE', 'log10_thetaE') and hasattr(mod, 'thetaE_amp'):
+        th = float(mod.thetaE_amp)
+        return np.log10(th) if pname == 'log10_thetaE' else th
+
+    return None
+
+
+def _param_unit(mod, pname):
+    """
+    Unit string of a parameter (class-dependent for sep and radiusS).
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model.
+    pname : str
+        Parameter name.
+
+    Returns
+    -------
+    unit : str
+        Unit, or ``''`` when dimensionless or unknown.
+    """
+    astrometric = bool(getattr(mod, 'astrometryFlag', False))
+    if pname in _PARAM_UNITS:
+        return _PARAM_UNITS[pname]
+
+    # Strip a filter index (b_sff1 -> b_sff).
+    base = pname.rstrip('0123456789')
+    if base in ('sep', 'sepL', 'sepS'):
+        return 'mas' if astrometric else 'θE'
+    if base.startswith('radiusS'):
+        return 'arcsec' if astrometric else 'θE'
+
+    return _PARAM_UNITS.get(base, '')
+
+
+def event_parameter_rows(mod, data=None):
+    """
+    Rows of the parameter table: fitted, per-filter and derived values.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model.
+    data : dict, optional
+        Data dictionary (filter names for the per-filter columns).
+
+    Returns
+    -------
+    rows : list of tuple
+        ``(section, name, values, unit)``; ``values`` is a list of formatted
+        strings (one per filter for per-filter parameters).
+    filters : list of str
+        Column names of the per-filter parameters.
+    """
+    fitted = list(getattr(mod, 'fitter_param_names', []) or [])
+    phot = list(getattr(mod, 'phot_param_names', []) or [])
+    filt = set(getattr(mod, 'filt_param_names', []) or []) | set(phot)
+
+    # Per-filter column names.
+    n_filt = 1
+    for pname in fitted + phot:
+        if pname in filt and _param_value(mod, pname) is not None:
+            n_filt = max(n_filt, np.size(_param_value(mod, pname)))
+    filters = [f'filter {i + 1}' for i in range(n_filt)]
+    if data is not None:
+        n_phot = _count_data_sets(data, 't_phot')
+        names = _filter_names(data, 'phot', n_phot)
+        filters[:min(n_phot, n_filt)] = names[:n_filt]
+
+    def fmt(value):
+        # Compact number format for the table.
+        value = float(value)
+        if value != 0 and (abs(value) < 1e-3 or abs(value) >= 1e5):
+            return f'{value:.4g}'
+        return f'{value:.4f}'.rstrip('0').rstrip('.')
+
+    rows, seen = [], set()
+    for pname in fitted + [p for p in phot if p not in fitted]:
+        value = _param_value(mod, pname)
+        if value is None or pname in seen:
+            continue
+        seen.add(pname)
+        section = 'per filter' if pname in filt else 'fitted'
+        vals = [fmt(v) for v in np.atleast_1d(value).ravel()]
+        rows.append((section, pname, vals, _param_unit(mod, pname)))
+
+    # Derived quantities not already listed.
+    for pname in _DERIVED_PARAMS:
+        value = _param_value(mod, pname)
+        if pname in seen or value is None or np.size(value) != 1:
+            continue
+        seen.add(pname)
+        rows.append(('derived', pname, [fmt(np.ravel(value)[0])],
+                     _param_unit(mod, pname)))
+
+    return rows, filters
+
+
+def _split_parameter_rows(rows):
+    """
+    Split parameter rows into global and per-filter tables.
+
+    Parameters
+    ----------
+    rows : list of tuple
+        Rows from :func:`event_parameter_rows`.
+
+    Returns
+    -------
+    global_rows : list of tuple
+        ``(section, name, value, unit)`` for fitted and derived scalars.
+    filter_rows : list of tuple
+        ``(name, values, unit)`` for per-filter parameters.
+    """
+    global_rows = [(sec, name, vals[0], unit) for sec, name, vals, unit in rows
+                   if sec != 'per filter']
+    filter_rows = [(name, vals, unit) for sec, name, vals, unit in rows
+                   if sec == 'per filter']
+
+    return global_rows, filter_rows
+
+
+def plot_event_parameters(mod, data=None, title=None):
+    """
+    Compact parameter tables with units.
+
+    A global table (fitted, then derived quantities, shaded) and a
+    per-filter table with one column per filter; no repeated entries.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model.
+    data : dict, optional
+        Data dictionary (filter names for the per-filter columns).
+    title : str, optional
+        Title (default: model class name).
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+    """
+    rows, filters = event_parameter_rows(mod, data)
+    global_rows, filter_rows = _split_parameter_rows(rows)
+    n_filt = max([len(v) for _n, v, _u in filter_rows], default=0)
+
+    def style_table(table):
+        # Light grid, bold header.
+        table.auto_set_font_size(False)
+        table.set_fontsize(9)
+        table.scale(1.0, 1.25)
+        for (r, _c), cell in table.get_celld().items():
+            cell.set_edgecolor('0.85')
+            if r == 0:
+                cell.set_text_props(weight='bold')
+        return None
+
+    with plt.rc_context(_EVENT_STYLE):
+        n_g, n_f = len(global_rows) + 1, (len(filter_rows) + 1 if filter_rows else 0)
+        height = 0.9 + 0.24 * (n_g + n_f)
+        fig = plt.figure(figsize=(max(5.0, 2.6 + 1.2 * n_filt), height))
+        gs = fig.add_gridspec(2 if filter_rows else 1, 1,
+                              height_ratios=[n_g, n_f] if filter_rows else [1],
+                              hspace=0.15)
+
+        # Global parameters: fitted (white) then derived (grey).
+        ax = fig.add_subplot(gs[0])
+        ax.set_axis_off()
+        colors = [['#FFFFFF' if sec == 'fitted' else '#F3F3F3'] * 3
+                  for sec, _n, _v, _u in global_rows]
+        table = ax.table(cellText=[[n, u, v] for _s, n, v, u in global_rows],
+                         colLabels=['parameter', 'unit', 'value'],
+                         cellColours=colors, loc='upper center',
+                         cellLoc='left', colLoc='left')
+        style_table(table)
+        ax.set_title(title or type(mod).__name__, pad=4)
+
+        # Per-filter parameters: one value column per filter.
+        if filter_rows:
+            axf = fig.add_subplot(gs[1])
+            axf.set_axis_off()
+            cells = [[n, u] + v + [''] * (n_filt - len(v))
+                     for n, v, u in filter_rows]
+            table = axf.table(cellText=cells,
+                              colLabels=['parameter', 'unit'] + filters[:n_filt],
+                              loc='upper center', cellLoc='left', colLoc='left')
+            style_table(table)
+
+    return fig
+
+
+def _fig_to_base64(fig):
+    """
+    PNG of a figure as a base64 string (for embedding in HTML).
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure.
+
+    Returns
+    -------
+    b64 : str
+        Base64-encoded PNG.
+    """
+    import base64
+    import io
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format='png', dpi=150, bbox_inches='tight')
+
+    return base64.b64encode(buf.getvalue()).decode('ascii')
+
+
+def make_event_summary(mod, data, outfile, input_model=None, title=None,
+                       notes=None):
+    """
+    One HTML summary page per event with all model-and-data figures.
+
+    The page has a header, a table of chi^2 per data set, the parameter
+    table (fitted, per filter, derived, with units), the combined light
+    curve, and the on-sky and time-series astrometry of each astrometric
+    data set. Figures are embedded as PNG, so the file stands alone.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model.
+    data : dict
+        BAGLE data dictionary (``target``, ``phot_data`` and ``ast_data``
+        are used for labels when present).
+    outfile : str
+        Output HTML path.
+    input_model : model object, optional
+        Comparison model drawn dashed in every figure.
+    title : str, optional
+        Page title (default: ``data['target']`` and the model class).
+    notes : str, optional
+        Free text shown under the title (e.g. fit settings).
+
+    Returns
+    -------
+    figs : dict
+        Figure name to ``matplotlib.figure.Figure`` (closed in pyplot).
+    """
+    import html as html_lib
+
+    n_phot = _count_data_sets(data, 't_phot')
+    n_ast = _count_data_sets(data, 't_ast')
+    phot_names = _filter_names(data, 'phot', n_phot)
+    ast_names = _filter_names(data, 'ast', n_ast)
+    figs = {}
+
+    # Figures, closed in pyplot as soon as they are made.
+    if getattr(mod, 'photometryFlag', False) and n_phot > 0:
+        figs['photometry'] = plot_event_photometry(mod, data,
+                                                   input_model=input_model)
+        plt.close(figs['photometry'])
+    if getattr(mod, 'astrometryFlag', False) and n_ast > 0:
+        for j in range(n_ast):
+            figs[f'astrometry_sky_{j + 1}'] = plot_event_astrometry_sky(
+                mod, data, ast_idx=j, input_model=input_model)
+            plt.close(figs[f'astrometry_sky_{j + 1}'])
+            figs[f'astrometry_time_{j + 1}'] = plot_event_astrometry_time(
+                mod, data, ast_idx=j, input_model=input_model)
+            plt.close(figs[f'astrometry_time_{j + 1}'])
+
+    # Goodness of fit per data set.
+    chi_rows = []
+    if getattr(mod, 'photometryFlag', False):
+        for i in range(n_phot):
+            n = str(i + 1)
+            chi2 = np.nansum(mod.get_chi2_photometry(
+                data['t_phot' + n], data['mag' + n], data['mag_err' + n], i))
+            chi_rows.append((phot_names[i], 'photometry', data['t_phot' + n].size,
+                             chi2))
+    if getattr(mod, 'astrometryFlag', False):
+        filt_idx = _ast_filter_indices(data, n_phot, n_ast)
+        for j in range(n_ast):
+            n = str(j + 1)
+            kw = {}
+            if data.get('scan_angle' + n) is not None:
+                kw['scan_angle'] = data['scan_angle' + n]
+            chi2 = np.nansum(mod.get_chi2_astrometry(
+                data['t_ast' + n], data['xpos' + n], data.get('ypos' + n),
+                data['xpos_err' + n], data.get('ypos_err' + n),
+                filt_idx=filt_idx[j], **kw))
+            n_pts = data['t_ast' + n].size * (1 if 'scan_angle' in kw else 2)
+            chi_rows.append((ast_names[j], 'astrometry', n_pts, chi2))
+
+    # Parameter tables as HTML: global (fitted, derived) and per filter.
+    rows, filters = event_parameter_rows(mod, data)
+    global_rows, filter_rows = _split_parameter_rows(rows)
+    n_filt = max([len(v) for _n, v, _u in filter_rows], default=0)
+    esc = html_lib.escape
+    par_html = ['<table class="params"><tr><th>parameter</th><th>unit</th>'
+                '<th>value</th></tr>']
+    for section, name, value, unit in global_rows:
+        par_html.append(f'<tr class="{section}"><td>{esc(name)}</td>'
+                        f'<td>{esc(unit)}</td><td class="num">{esc(value)}</td></tr>')
+    par_html.append('</table>')
+    if filter_rows:
+        par_html.append('<h3>Per filter</h3><table class="params"><tr>'
+                        '<th>parameter</th><th>unit</th>'
+                        + ''.join(f'<th>{esc(f)}</th>' for f in filters[:n_filt])
+                        + '</tr>')
+        for name, vals, unit in filter_rows:
+            vals = vals + [''] * (n_filt - len(vals))
+            par_html.append(f'<tr><td>{esc(name)}</td><td>{esc(unit)}</td>'
+                            + ''.join(f'<td class="num">{esc(v)}</td>' for v in vals)
+                            + '</tr>')
+        par_html.append('</table>')
+
+    chi_html = ['<table class="params"><tr><th>data set</th><th>kind</th>'
+                '<th>N</th><th>χ²</th><th>χ²/N</th></tr>']
+    for name, kind, n_pts, chi2 in chi_rows:
+        chi_html.append(f'<tr><td>{esc(name)}</td><td>{kind}</td>'
+                        f'<td class="num">{n_pts}</td>'
+                        f'<td class="num">{chi2:.1f}</td>'
+                        f'<td class="num">{chi2 / max(n_pts, 1):.2f}</td></tr>')
+    chi_html.append('</table>')
+
+    # Page.
+    target = data.get('target', '')
+    page_title = title or (f'{target} — {type(mod).__name__}' if target
+                           else type(mod).__name__)
+    imgs = []
+    for name, fig in figs.items():
+        caption = name.replace('_', ' ')
+        imgs.append(f'<figure><img src="data:image/png;base64,'
+                    f'{_fig_to_base64(fig)}" alt="{esc(caption)}">'
+                    f'<figcaption>{esc(caption)}</figcaption></figure>')
+    style = """
+body { font-family: -apple-system, Helvetica, Arial, sans-serif; margin: 24px;
+       color: #222; max-width: 1200px; }
+h1 { font-size: 22px; margin-bottom: 4px; }
+h2 { font-size: 16px; margin-top: 28px; border-bottom: 1px solid #ddd; }
+.notes { color: #555; }
+.cols { display: flex; flex-wrap: wrap; gap: 32px; align-items: flex-start; }
+table.params { border-collapse: collapse; font-size: 13px; }
+table.params th, table.params td { padding: 3px 10px; border-bottom: 1px solid #eee;
+       text-align: left; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+tr.derived { background: #F3F3F3; } h3 { font-size: 14px; margin: 16px 0 4px; }
+figure { margin: 12px 0; } img { max-width: 100%; }
+figcaption { font-size: 12px; color: #666; }
+"""
+    parts = [
+        '<!DOCTYPE html><html><head><meta charset="utf-8">',
+        f'<title>{esc(page_title)}</title><style>{style}</style></head><body>',
+        f'<h1>{esc(page_title)}</h1>',
+        f'<p class="notes">{esc(notes)}</p>' if notes else '',
+        '<div class="cols"><div><h2>Fit quality</h2>', *chi_html,
+        '</div><div><h2>Parameters</h2>', *par_html, '</div></div>',
+        '<h2>Figures</h2>', *imgs, '</body></html>',
+    ]
+    with open(outfile, 'w') as f:
+        f.write('\n'.join(parts))
+
+    return figs

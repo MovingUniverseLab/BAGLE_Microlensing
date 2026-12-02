@@ -4208,6 +4208,7 @@ class MicrolensSolver(Solver):
                 y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
                 yerr = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
                 # Calculate the lnL for just a single filter.
                 # If no photometry

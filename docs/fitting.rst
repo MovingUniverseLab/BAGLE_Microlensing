@@ -12,6 +12,10 @@ The key model fitting object is ``MicrolensSolver``, which is a
 python object used to organize the data, define the likelihoods and
 prior distributions, and call solvers.
 
+The same fits can also be run with JAX likelihoods and gradient-based,
+sequential Monte Carlo, or other nested samplers (NumPyro, BlackJAX,
+PyMC, jaxns, nautilus, pocoMC); see :doc:`fitting_jax`.
+
 First, to show an example of model fitting, we need to load up some
 data. BAGLE provides some useful routines for generating fake data.
 The routine below provide fake data and the input parameters used

@@ -204,3 +204,21 @@ def test_jax_fitter_plots_along_scan():
             model_fitter_jax.plt.close(fig)
 
     return None
+
+
+def test_jax_fitter_calc_chi2_along_scan(tmp_path):
+    """calc_chi2 (used by summarize_results) runs with astrometry data."""
+    name = "PSPL_PhotAstrom_noPar_Param1"
+    cls = getattr(model_jax, name)
+    values = _init_values(cls, model_jax)
+    ref = _construct(cls, model_jax, values)
+    t = _epochs(_t0_of(values), 20, 100.0)
+    rng = np.random.default_rng(13)
+    data = _synthetic_data(ref, name, t, rng)
+
+    for d in (data, _to_along_scan(data, rng)):
+        fitter = _make_fitter(MicrolensSolver, d, cls, tmp_path)
+        chi2 = fitter.calc_chi2(values)
+        assert np.isfinite(chi2)
+
+    return None

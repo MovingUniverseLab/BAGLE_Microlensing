@@ -7,6 +7,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 import numpy as np
+import pytest
 from bagle import model
 from bagle import plot_models
 
@@ -524,3 +525,157 @@ def test_get_centroid_shift_map_writes_png():
 
     return None
 
+
+
+def test_ast_filter_indices_follow_fitter_layout():
+    """Astrometry-only filters come after the photometric ones."""
+    data = {'phot_data': ['ogle', 'kmt'], 'ast_data': ['hst', 'kmt']}
+    idx = plot_models._ast_filter_indices(data, n_phot_sets=2, n_ast_sets=2)
+    assert idx == [2, 1]
+
+    # Unlabeled data pair photometry and astrometry in order.
+    assert plot_models._ast_filter_indices({}, 1, 2) == [0, 1]
+
+    return None
+
+
+@pytest.mark.parametrize("along_scan", [False, True], ids=['2d', 'gaia'])
+def test_plot_model_and_data(tmp_path, along_scan):
+    """
+    Model-and-data figures from a model and a data dict, with the fitter's
+    file names; Gaia along-scan data give the along-scan time series.
+    """
+    from bagle import frame_convert
+
+    # PSPL photometry + astrometry with 30 noisy epochs.
+    mod = model.PSPL_PhotAstrom_noPar_Param1(
+        mL=1.0, t0=57100.0, beta=0.4, dL=4000.0, dL_dS=0.5,
+        xS0_E=0.0, xS0_N=0.0, muL_E=1.0, muL_N=-1.0, muS_E=0.0, muS_N=0.0,
+        b_sff=[0.8], mag_src=[18.5])
+    t = np.linspace(56900.0, 57300.0, 30)
+    rng = np.random.default_rng(0)
+    pos = mod.get_astrometry(t)
+    data = {
+        't_phot1': t, 'mag1': mod.get_photometry(t) + rng.normal(0, 0.01, 30),
+        'mag_err1': np.full(30, 0.01),
+        't_ast1': t, 'xpos1': pos[:, 0], 'ypos1': pos[:, 1],
+        'xpos_err1': np.full(30, 1e-4), 'ypos_err1': np.full(30, 1e-4),
+    }
+    if along_scan:
+        scan = rng.uniform(0.0, 360.0, 30)
+        data['xpos1'], _z = frame_convert.convert_astrometry_to_scan_frame(
+            pos[:, 0], pos[:, 1], scan)
+        data['scan_angle1'] = scan
+        del data['ypos1'], data['ypos_err1']
+
+    root = str(tmp_path / 'ev_')
+    figs = plot_models.plot_model_and_data(mod, data, outfile_root=root)
+
+    # Same names as MicrolensSolver.plot_model_and_data; one figure each.
+    expected = {'parameters', 'phot_and_residuals_1', 'astr_on_sky_1',
+                'astr_remove_pm_1', 'astr_on_sky_unlensed1',
+                'astr_longtime_remove_pm1'}
+    expected |= ({'astr_time_AL_1'} if along_scan else
+                 {'astr_time_RA_1', 'astr_time_Dec_1'})
+    assert expected <= set(figs)
+    assert len({id(f) for f in figs.values()}) == len(figs)
+    for name in figs:
+        assert (tmp_path / ('ev_' + name + '.png')).exists()
+    assert (tmp_path / 'ev_parameters_png.txt').exists()
+
+    # Without an output root nothing is written.
+    figs2 = plot_models.plot_model_and_data(mod, data, plot_parameters=False)
+    assert 'parameters' not in figs2 and 'phot_and_residuals_1' in figs2
+
+    return None
+
+
+def _two_filter_event():
+    """Two-filter PSPL photometry + astrometry event and its data dict."""
+    mod = model.PSPL_PhotAstrom_noPar_Param1(
+        mL=10.0, t0=57000.0, beta=-0.4, dL=4000.0, dL_dS=0.5,
+        xS0_E=[0.0, 0.0], xS0_N=[0.0, 0.0], muL_E=0.0, muL_N=-7.0,
+        muS_E=1.5, muS_N=-0.5, b_sff=[0.9, 0.6], mag_src=[19.0, 20.3])
+    rng = np.random.default_rng(0)
+    t1 = np.linspace(56700.0, 57300.0, 40)
+    t2 = np.linspace(56900.0, 57100.0, 15)
+    t_ast = np.linspace(56600.0, 57600.0, 12)
+    pos = mod.get_astrometry(t_ast, 0)
+    data = {
+        'target': 'demo', 'phot_data': ['OGLE I', 'KMT V'], 'ast_data': ['OGLE I'],
+        't_phot1': t1, 'mag1': mod.get_photometry(t1, 0) + rng.normal(0, 0.02, 40),
+        'mag_err1': np.full(40, 0.02),
+        't_phot2': t2, 'mag2': mod.get_photometry(t2, 1) + rng.normal(0, 0.03, 15),
+        'mag_err2': np.full(15, 0.03),
+        't_ast1': t_ast, 'xpos1': pos[:, 0], 'ypos1': pos[:, 1],
+        'xpos_err1': np.full(12, 1e-4), 'ypos_err1': np.full(12, 1e-4),
+    }
+    return mod, data
+
+
+def test_event_parameter_rows_units_and_filters():
+    """Parameter rows: units (t0 in MJD), per-filter columns, derived."""
+    mod, data = _two_filter_event()
+    rows, filters = plot_models.event_parameter_rows(mod, data)
+    by_name = {name: (sec, vals, unit) for sec, name, vals, unit in rows}
+
+    assert filters[:2] == ['OGLE I', 'KMT V']
+    assert by_name['t0'] == ('fitted', ['57000'], 'MJD')
+    assert by_name['mag_src'][0] == 'per filter'
+    assert by_name['mag_src'][1] == ['19', '20.3']
+    assert by_name['tE'][0] == 'derived' and by_name['tE'][2] == 'days'
+
+    # No parameter listed twice.
+    names = [name for _s, name, _v, _u in rows]
+    assert len(names) == len(set(names))
+
+    return None
+
+
+def test_baseline_alignment_shift():
+    """Filters are shifted by their baseline difference."""
+    mod, _data = _two_filter_event()
+    base1 = plot_models._baseline_mag(mod, 0)
+    base2 = plot_models._baseline_mag(mod, 1)
+    assert np.isclose(base1, 19.0 + 2.5 * np.log10(0.9))
+    assert np.isclose(base2, 20.3 + 2.5 * np.log10(0.6))
+
+    # The model far from the peak sits at the baseline.
+    far = np.array([50000.0])
+    assert np.isclose(mod.get_photometry(far, 1)[0], base2, atol=1e-3)
+
+    return None
+
+
+@pytest.mark.parametrize("along_scan", [False, True], ids=['2d', 'gaia'])
+def test_make_event_summary(tmp_path, along_scan):
+    """One self-contained HTML page with figures and tables."""
+    from bagle import frame_convert
+
+    mod, data = _two_filter_event()
+    if along_scan:
+        scan = np.linspace(10.0, 350.0, data['t_ast1'].size)
+        data['xpos1'] = frame_convert.convert_astrometry_to_scan_frame(
+            data['xpos1'], data['ypos1'], scan)[0]
+        data['scan_angle1'] = scan
+        del data['ypos1'], data['ypos_err1']
+
+    out = tmp_path / 'summary.html'
+    figs = plot_models.make_event_summary(mod, data, str(out), notes='test')
+    assert set(figs) == {'photometry', 'astrometry_sky_1', 'astrometry_time_1'}
+
+    text = out.read_text()
+    assert text.count('data:image/png;base64,') == 3
+    assert 'Per filter' in text and 'KMT V' in text and 'MJD' in text
+    assert '<h2>Fit quality</h2>' in text
+
+    # Each figure is a separate object, also saveable on its own.
+    assert len({id(f) for f in figs.values()}) == 3
+    figs['photometry'].savefig(tmp_path / 'phot.png')
+
+    # Parameter-table figure.
+    fig = plot_models.plot_event_parameters(mod, data)
+    assert len(fig.axes) == 2
+    plt.close(fig)
+
+    return None
