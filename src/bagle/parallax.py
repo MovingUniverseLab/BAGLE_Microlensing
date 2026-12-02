@@ -4,7 +4,6 @@ from datetime import datetime
 import numpy as np
 import joblib
 import os
-from astroquery.jplhorizons import Horizons
 from astropy import units, units as u
 from astropy.coordinates import SkyCoord, get_body_barycentric, get_body_barycentric_posvel, solar_system_ephemeris, \
     CartesianRepresentation
@@ -397,9 +396,36 @@ def _parse_to_mjd(text):
     scale = 'utc' if match.group(3).upper() == 'UT' else 'tdb'
     return Time(iso_str, format='iso', scale=scale).tdb.mjd
 
+@cache_memory.cache()
 def get_horizons_mjd_range(target_id, id_type=None):
-    """Returns (min_mjd, max_mjd) in TDB."""
-    res_min = Horizons(id=target_id, id_type=id_type, location='@0', epochs=-1931076.5).ephemerides_async()
-    res_max = Horizons(id=target_id, id_type=id_type, location='@0', epochs=5373484.5).ephemerides_async()
-    
+    """
+    Date range covered by a JPL Horizons ephemeris.
+
+    Queries Horizons at epochs far outside any ephemeris and parses the
+    "prior to" / "after" limits from the error text. Results are cached on
+    disk with the other parallax ephemerides, so each target is queried
+    once per cache.
+
+    Parameters
+    ----------
+    target_id : str
+        Horizons target name or ID (e.g. ``'Gaia'``, ``'JWST'``).
+    id_type : str or None, optional
+        Horizons ID type.
+
+    Returns
+    -------
+    min_mjd, max_mjd : float or None
+        First and last covered epochs (MJD, TDB); None where a limit could
+        not be parsed.
+    """
+    # Imported here so importing bagle.parallax needs no Horizons setup.
+    from astroquery.jplhorizons import Horizons
+
+    # Epochs far before and after any spacecraft ephemeris (JD).
+    res_min = Horizons(id=target_id, id_type=id_type, location='@0',
+                       epochs=-1931076.5).ephemerides_async()
+    res_max = Horizons(id=target_id, id_type=id_type, location='@0',
+                       epochs=5373484.5).ephemerides_async()
+
     return _parse_to_mjd(res_min.text), _parse_to_mjd(res_max.text)

@@ -80,28 +80,54 @@ _LEGACY_COLUMN_WARNED = set()
 # Sidecar layout written next to MultiNest results.
 RESULTS_SCHEMA = 2
 
-# Load finite-coverage observer ranges once per module import.
+# Observers whose ephemerides cover a finite date range (JPL Horizons).
+_FINITE_EPHEM_OBSERVERS = ('Gaia', 'Roman', 'HST', 'JWST')
+
+# Ephemeris date ranges (MJD, TDB), filled on first use so that importing
+# this module needs no network. A pre-filled entry skips the query.
 t_lim_obsLocation = {}
-for _observer in ('Gaia', 'Roman', 'HST', 'JWST'):
-    try:
-        t_lim_obsLocation[_observer] = get_horizons_mjd_range(_observer)
-    except Exception as exc:
-        warnings.warn(f'Could not retrieve {_observer} ephemeris date range: {exc}',
-                      RuntimeWarning, stacklevel=2)
-        t_lim_obsLocation[_observer] = (None, None)
+
+
+def _observer_mjd_range(observer):
+    """
+    Date range of an observer's ephemeris, looked up on first use.
+
+    Parameters
+    ----------
+    observer : str
+        One of ``_FINITE_EPHEM_OBSERVERS``.
+
+    Returns
+    -------
+    min_mjd, max_mjd : float or None
+        Covered range (MJD, TDB); ``(None, None)`` if Horizons cannot be
+        reached. Failures are cached too, so an offline session warns once
+        per observer instead of timing out on every plot.
+    """
+    if observer not in t_lim_obsLocation:
+        try:
+            t_lim_obsLocation[observer] = get_horizons_mjd_range(observer)
+        except Exception as exc:
+            warnings.warn(f'Could not retrieve {observer} ephemeris date '
+                          f'range: {exc}', RuntimeWarning, stacklevel=2)
+            t_lim_obsLocation[observer] = (None, None)
+
+    return t_lim_obsLocation[observer]
 
 
 def _observer_limited_plot_times(t_mod, baseline, obs_location, step=1):
     """Keep extended plot dates inside finite-coverage observer ephemerides."""
     start = t_mod.min() - baseline
     stop = t_mod.max() + baseline
+    # Earth and other unlimited observers: no clipping, no query.
     obs_location = str(obs_location).casefold()
-    range_key = next((observer for observer in t_lim_obsLocation
+    range_key = next((observer for observer in _FINITE_EPHEM_OBSERVERS
                       if observer.casefold() == obs_location), None)
     if range_key is None:
         return np.arange(start, stop, step)
 
-    min_mjd, max_mjd = t_lim_obsLocation[range_key]
+    # First use for this observer triggers the (cached) Horizons lookup.
+    min_mjd, max_mjd = _observer_mjd_range(range_key)
     if min_mjd is None or max_mjd is None:
         return t_mod
 

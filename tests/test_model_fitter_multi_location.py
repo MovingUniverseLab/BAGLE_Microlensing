@@ -1070,3 +1070,36 @@ def test_auto_observer_names():
     assert _auto_observer('MOA') == 'earth'
     assert _auto_observer('KMT_DIA') == 'earth'
     return None
+
+
+def test_observer_ranges_are_lazy_and_cached(monkeypatch):
+    """
+    Horizons is queried on first use only, once per observer, and an
+    unreachable Horizons falls back to the unclipped times with one warning.
+    """
+    calls = []
+
+    def fail(observer):
+        # Stand-in for an offline JPL Horizons query.
+        calls.append(observer)
+        raise ConnectionError('offline')
+
+    monkeypatch.setattr(model_fitter, 'get_horizons_mjd_range', fail)
+    monkeypatch.setattr(model_fitter, 't_lim_obsLocation', {})
+    t_mod = np.arange(56700.0, 56710.0)
+
+    # Earth needs no ephemeris range: no query at all.
+    earth = model_fitter._observer_limited_plot_times(t_mod, 10, 'earth')
+    assert calls == []
+    assert earth[0] == 56690.0
+
+    # First JWST use queries once, warns, and keeps the data times.
+    with pytest.warns(RuntimeWarning, match='JWST ephemeris date range'):
+        jwst = model_fitter._observer_limited_plot_times(t_mod, 10, 'jwst')
+    np.testing.assert_array_equal(jwst, t_mod)
+
+    # The failure is cached: no second query.
+    model_fitter._observer_limited_plot_times(t_mod, 10, 'JWST')
+    assert calls == ['JWST']
+
+    return None
