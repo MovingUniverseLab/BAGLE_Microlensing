@@ -4,6 +4,7 @@ import pylab as plt
 import matplotlib.animation as animation
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+from matplotlib.collections import LineCollection
 import pdb
 
     
@@ -3387,6 +3388,68 @@ def _scan_frame(pos, scan_angle):
     return along
 
 
+def _along_scan_sky_points(mod, data, ast_idx, filt_idx):
+    """
+    On-sky positions and error segments for 1-D along-scan data.
+
+    Each point keeps the measured along-scan coordinate and takes the
+    cross-scan coordinate from the model at the same epoch. The error bar
+    is a segment of +-1 sigma along the scan direction.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model with ``astrometryFlag``.
+    data : dict
+        BAGLE data dictionary with ``t_ast<n>``, ``xpos<n>`` (along-scan,
+        arcsec), ``xpos_err<n>`` and ``scan_angle<n>`` (degrees).
+    ast_idx : int
+        Astrometric data-set index.
+    filt_idx : int
+        Model filter of this data set.
+
+    Returns
+    -------
+    x, y : ndarray, shape (N,)
+        East and North positions of the points (mas).
+    seg : ndarray, shape (N, 2, 2)
+        Error-bar end points, ``seg[i] = [[x0, y0], [x1, y1]]`` (mas).
+
+    Notes
+    -----
+    In ``frame_convert.convert_astrometry_to_scan_frame`` the along-scan
+    coordinate is ``w = x sin(theta) + y cos(theta)``, so the along-scan
+    unit vector in (East, North) is ``(sin(theta), cos(theta))``. Moving
+    the model position along it by ``w_obs - w_model`` gives a point with
+    the observed ``w`` and the model's cross-scan ``z``.
+    """
+    n = str(ast_idx + 1)
+    t = data['t_ast' + n]
+
+    # Model East / North at the data epochs. Shape: [N_times, 2], mas.
+    pos_at = np.asarray(mod.get_astrometry(t, filt_idx)) * 1e3
+
+    # Along-scan unit vector per epoch. Shape: [N_times, 2].
+    theta = np.deg2rad(np.asarray(data['scan_angle' + n], dtype=float))
+    a_hat = np.column_stack([np.sin(theta), np.cos(theta)])
+
+    # Observed minus model along-scan offset (mas). Shape: [N_times].
+    w_obs = np.asarray(data['xpos' + n], dtype=float) * 1e3
+    w_mod = _scan_frame(pos_at, data['scan_angle' + n])
+    dw = w_obs - w_mod
+
+    # Shift the model position along the scan direction only.
+    pts = pos_at + dw[:, None] * a_hat
+
+    # Error segments: +-1 sigma along the scan direction.
+    # Shape of half: [N_times, 2]; seg: [N_times, 2, 2].
+    err = np.asarray(data['xpos_err' + n], dtype=float) * 1e3
+    half = err[:, None] * a_hat
+    seg = np.stack([pts - half, pts + half], axis=1)
+
+    return pts[:, 0], pts[:, 1], seg
+
+
 def _mark_t0(ax, mod, label=True):
     """
     Dotted vertical line at the model's t0.
@@ -3536,9 +3599,13 @@ def plot_event_astrometry_sky(mod, data, ast_idx=0, input_model=None,
 
     Draws the lensed model track, the unlensed source track (dashed), the
     data with thin translucent error bars coloured by observation time, and
-    marks t0 on the model track. East is to the left. Gaia along-scan data
-    (``scan_angle<n>``) cannot be placed on the sky; only the model tracks
-    are drawn and a note is added.
+    marks t0 on the model track. East is to the left.
+
+    Gaia along-scan data (``scan_angle<n>``, no ``ypos<n>``) only measures
+    one coordinate. Each such point is drawn at its measured along-scan
+    position and the model's cross-scan position at that epoch, with an
+    error bar along the scan direction only (see
+    ``_along_scan_sky_points``).
 
     Parameters
     ----------
@@ -3596,21 +3663,31 @@ def plot_event_astrometry_sky(mod, data, ast_idx=0, input_model=None,
                     label='$t_0$')
 
         if along_scan:
-            # 1-D data: no sky position to draw.
-            ax.text(0.02, 0.02, 'along-scan (1-D) data: see the time series',
-                    transform=ax.transAxes, fontsize=8, color=_INPUT_COLOR)
+            # 1-D data: along-scan from the data, cross-scan from the model.
+            x, y, seg = _along_scan_sky_points(mod, data, ast_idx, filt_idx)
+
+            # Error bars only along the scan direction.
+            # (darker than the 2-D bars: they are short and only 1-D).
+            ax.add_collection(LineCollection(seg, colors='0.25', linewidths=1.0,
+                                             alpha=0.7, zorder=7))
+            data_label = 'data (cross-scan from model)'
+            marker_size = 9
         else:
-            # Data: thin translucent error bars, points coloured by time.
+            # 2-D data: thin translucent error bars in both directions.
             x = data['xpos' + n] * 1e3
             y = data['ypos' + n] * 1e3
             xe = data['xpos_err' + n] * 1e3
             ye = data['ypos_err' + n] * 1e3
             ax.errorbar(x, y, xerr=xe, yerr=ye, fmt='none', ecolor='0.4',
                         elinewidth=0.7, alpha=0.35, zorder=2)
-            sc = ax.scatter(x, y, c=t, cmap=cmap, s=16, edgecolors='k',
-                            linewidths=0.3, zorder=6, label='data')
-            cb = fig.colorbar(sc, ax=ax, pad=0.02)
-            cb.set_label('Time (MJD)')
+            data_label = 'data'
+            marker_size = 16
+
+        # Points coloured by observation time.
+        sc = ax.scatter(x, y, c=t, cmap=cmap, s=marker_size, edgecolors='k',
+                        linewidths=0.3, zorder=6, label=data_label)
+        cb = fig.colorbar(sc, ax=ax, pad=0.02)
+        cb.set_label('Time (MJD)')
 
         # East to the left, equal scales.
         ax.invert_xaxis()

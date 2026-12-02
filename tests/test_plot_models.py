@@ -679,3 +679,42 @@ def test_make_event_summary(tmp_path, along_scan):
     plt.close(fig)
 
     return None
+
+
+def test_along_scan_sky_points_geometry():
+    """Along-scan points: w from data, z from model, errors along scan."""
+    from bagle import frame_convert
+
+    mod, data = _two_filter_event()
+
+    # Gaia-style data: along-scan offset from the model by a known amount.
+    rng = np.random.default_rng(1)
+    scan = rng.uniform(0.0, 360.0, data['t_ast1'].size)
+    w_true, z_true = frame_convert.convert_astrometry_to_scan_frame(
+        data['xpos1'], data['ypos1'], scan)
+    dw = rng.normal(0.0, 3e-4, scan.size)
+    data['xpos1'] = w_true + dw
+    data['scan_angle1'] = scan
+    del data['ypos1'], data['ypos_err1']
+
+    x, y, seg = plot_models._along_scan_sky_points(mod, data, 0, 0)
+
+    # Back into the scan frame (arcsec): w is the data, z is the model.
+    w, z = frame_convert.convert_astrometry_to_scan_frame(
+        x * 1e-3, y * 1e-3, scan)
+    assert np.allclose(w, data['xpos1'], atol=1e-10)
+    assert np.allclose(z, z_true, atol=1e-10)
+
+    # Error segments: centred on the point, +-1 sigma along scan only.
+    sw, sz = frame_convert.convert_astrometry_to_scan_frame(
+        seg[:, :, 0] * 1e-3, seg[:, :, 1] * 1e-3, scan[:, None])
+    assert np.allclose(sz[:, 0], sz[:, 1], atol=1e-12)
+    assert np.allclose(sw[:, 1] - sw[:, 0], 2 * data['xpos_err1'])
+    assert np.allclose(seg.mean(axis=1), np.column_stack([x, y]))
+
+    # The on-sky figure draws them with a time colour bar.
+    fig = plot_models.plot_event_astrometry_sky(mod, data)
+    assert len(fig.axes) == 2
+    plt.close(fig)
+
+    return None
