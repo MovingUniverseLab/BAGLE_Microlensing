@@ -1621,7 +1621,8 @@ class PSPL(ABC):
 
         return np.asarray(chi2, dtype=np.float64)
 
-    def get_chi2_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=0):
+    def get_chi2_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs,
+                            filt_idx=0, scan_angle=None):
         """
         Get the chi^2 value for this model given input astrometry data and
         uncertainties for the specified astrometric data set.
@@ -1644,6 +1645,10 @@ class PSPL(ABC):
             Length must match t.
         filt_idx : int, optional
             The index of the astrometric filter or data set.
+        scan_angle : array_like, optional
+            Gaia scan angle per epoch (degrees). With ``y_obs`` None, the data
+            are along-scan positions and the model is rotated into the scan
+            frame (``bagle.frame_convert.convert_astrometry_to_scan_frame``).
 
         Returns
         -------
@@ -1653,13 +1658,10 @@ class PSPL(ABC):
         """
         pos_model = self.get_astrometry(t, filt_idx=filt_idx)
 
+        # East / North, or along-scan when there are no y data.
         chi2 = jax_physics.gaussian_chi2_astrometry(
-            jnp.asarray(pos_model, dtype=jnp.float64),
-            jnp.asarray(x_obs, dtype=jnp.float64),
-            jnp.asarray(y_obs, dtype=jnp.float64),
-            jnp.asarray(x_err_obs, dtype=jnp.float64),
-            jnp.asarray(y_err_obs, dtype=jnp.float64),
-        )
+            pos_model, x_obs, y_obs, x_err_obs, y_err_obs,
+            scan_angle=scan_angle)
 
         return np.asarray(chi2, dtype=np.float64)
 
@@ -1750,7 +1752,8 @@ class PSPL(ABC):
 
         return lnL.sum()
 
-    def log_likely_astrometry_each(self, t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=0):
+    def log_likely_astrometry_each(self, t, x_obs, y_obs, x_err_obs, y_err_obs,
+                                   filt_idx=0, scan_angle=None):
         """
         Get the natural log of the likelihood for the input astrometric data in the
         specified filter or data sets. Note, this function eturns a list and it
@@ -1774,6 +1777,10 @@ class PSPL(ABC):
             Length must match t.
         filt_idx : int, optional
             Index of the astrometric filter or data set.
+        scan_angle : array_like, optional
+            Gaia scan angle per epoch (degrees). With ``y_obs`` None, the data
+            are along-scan positions and the model is rotated into the scan
+            frame (``bagle.frame_convert.convert_astrometry_to_scan_frame``).
 
         Returns
         -------
@@ -1783,17 +1790,15 @@ class PSPL(ABC):
         """
         pos_model = self.get_astrometry(t, filt_idx=filt_idx)
 
+        # East / North, or along-scan when there are no y data.
         lnL = jax_physics.gaussian_log_likelihood_astrometry_each(
-            jnp.asarray(pos_model, dtype=jnp.float64),
-            jnp.asarray(x_obs, dtype=jnp.float64),
-            jnp.asarray(y_obs, dtype=jnp.float64),
-            jnp.asarray(x_err_obs, dtype=jnp.float64),
-            jnp.asarray(y_err_obs, dtype=jnp.float64),
-        )
+            pos_model, x_obs, y_obs, x_err_obs, y_err_obs,
+            scan_angle=scan_angle)
 
         return np.asarray(lnL, dtype=np.float64)
 
-    def log_likely_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=0):
+    def log_likely_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs,
+                              filt_idx=0, scan_angle=None):
         """
         Get the natural log of the likelihood for the input astrometric data in the
         specified filter or data sets. Note, this function eturns a list and it
@@ -1817,6 +1822,10 @@ class PSPL(ABC):
             Length must match t.
         filt_idx : int, optional
             Index of the astrometric filter or data set.
+        scan_angle : array_like, optional
+            Gaia scan angle per epoch (degrees). With ``y_obs`` None, the data
+            are along-scan positions and the model is rotated into the scan
+            frame (``bagle.frame_convert.convert_astrometry_to_scan_frame``).
 
         Returns
         -------
@@ -1825,7 +1834,8 @@ class PSPL(ABC):
 
         """
         lnL = self.log_likely_astrometry_each(
-            t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=filt_idx
+            t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=filt_idx,
+            scan_angle=scan_angle
         )
 
         return lnL.sum()
@@ -2167,7 +2177,21 @@ class PSPL_Phot(PSPL):
             "Astrometry is not supported on this object: " +
             str(self.__class__))
 
-    def log_likely_astrometry(self, t, x, y, xerr, yerr, filt_idx=0):
+    def log_likely_astrometry(self, t, x, y, xerr, yerr, filt_idx=0,
+                              scan_angle=None):
+        """
+        Astrometry is not available for photometry-only models.
+
+        Parameters
+        ----------
+        t, x, y, xerr, yerr, filt_idx, scan_angle :
+            Ignored; same signature as :meth:`PSPL.log_likely_astrometry`.
+
+        Raises
+        ------
+        RuntimeError
+            Always.
+        """
         raise RuntimeError(
             "Astrometry is not supported on this object: " +
             str(self.__class__))
@@ -3173,8 +3197,35 @@ class PSPL_AstromParam3(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
-        """Evaluate this parameterization's astrometric likelihood."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate this parameterization's astrometric likelihood (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         from bagle.jax.geometry import derive_pspl_photastrom_log10_thetaE
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
@@ -3188,7 +3239,7 @@ class PSPL_AstromParam3(PSPL_Param):
         lnL = jax_physics.pspl_log_likely_astrometry(
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -4112,15 +4163,42 @@ class PSPL_PhotAstromParam1(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
-        """Evaluate this parameterization's astrometric likelihood."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate this parameterization's astrometric likelihood (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         p, geom = cls._jax_geometry(vec)
         (_, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS,
          piL) = geom
         lnL = jax_physics.pspl_log_likely_astrometry(
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -4334,15 +4412,42 @@ class PSPL_PhotAstromParam2(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
-        """Evaluate this parameterization's astrometric likelihood."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate this parameterization's astrometric likelihood (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         p, geom = cls._jax_geometry(vec)
         (_, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS,
          piL) = geom
         lnL = jax_physics.pspl_log_likely_astrometry(
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -4559,15 +4664,42 @@ class PSPL_PhotAstromParam3(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
-        """Evaluate this parameterization's astrometric likelihood."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate this parameterization's astrometric likelihood (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         p, geom = cls._jax_geometry(vec)
         (_, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS,
          piL) = geom
         lnL = jax_physics.pspl_log_likely_astrometry(
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -4804,7 +4936,7 @@ class PSPL_PhotAstromParam3_RefPar(PSPL_PhotAstromParam3):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """Astrometric log-likelihood with this filter's pi_ref_frame.
 
         Parameters
@@ -4819,6 +4951,10 @@ class PSPL_PhotAstromParam3_RefPar(PSPL_PhotAstromParam3):
             Source flux fraction.
         parallax_vectors : array_like or None
             Parallax table, shape ``(N_times, 2)``.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -4832,7 +4968,7 @@ class PSPL_PhotAstromParam3_RefPar(PSPL_PhotAstromParam3):
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-            pi_ref=p['pi_ref_frame'],
+            pi_ref=p['pi_ref_frame'], scan_angle=scan_angle,
         )
         return lnL
 
@@ -5176,7 +5312,7 @@ class PSPL_PhotAstromParam4_RefPar(PSPL_PhotAstromParam4):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """Astrometric log-likelihood with this filter's pi_ref_frame.
 
         Parameters
@@ -5191,6 +5327,10 @@ class PSPL_PhotAstromParam4_RefPar(PSPL_PhotAstromParam4):
             Source flux fraction.
         parallax_vectors : array_like or None
             Parallax table, shape ``(N_times, 2)``.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -5204,7 +5344,7 @@ class PSPL_PhotAstromParam4_RefPar(PSPL_PhotAstromParam4):
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-            pi_ref=p['pi_ref_frame'],
+            pi_ref=p['pi_ref_frame'], scan_angle=scan_angle,
         )
         return lnL
 
@@ -9243,8 +9383,39 @@ root_tol : float
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
                                   dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None):
-        """Evaluate static PSBL astrometry for this parameterization."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate static PSBL astrometry for this parameterization (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        mag_src : float, optional
+            Unlensed source magnitude.
+        dmag_Lp_Ls : float, optional
+            Primary-minus-secondary lens magnitude difference.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         from bagle.jax.geometry import derive_psbl_photastrom_param1
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
@@ -9260,7 +9431,7 @@ root_tol : float
             xL1, xL2, m1, m2, mag_src, b_sff,
             x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -9457,7 +9628,7 @@ class _PSBLOrbitTracedParam1:
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """
         Traced orbiting-PSBL absolute astrometry log-likelihood.
 
@@ -9472,6 +9643,10 @@ class _PSBLOrbitTracedParam1:
             difference (set the lens light in the centroid).
         parallax_vectors : array_like, float, shape = (N_times, 2), optional
             Parallax table for this filter's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -9483,7 +9658,7 @@ class _PSBLOrbitTracedParam1:
         return jax_physics.psbl_log_likely_astrometry(
             t, *args, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            piS=piS, piL=piL)
+            piS=piS, piL=piL, scan_angle=scan_angle)
 
 
 class PSBL_PhotAstrom_LinOrbs_Param1(_PSBLOrbitTracedParam1,
@@ -17819,7 +17994,7 @@ class _PSTLKeplerTraced:
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
                                   dmag_Lp_Ls=20.0, dmag_Lp_Lt=-20.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """
         Traced Keplerian-PSTL astrometry log-likelihood.
 
@@ -17834,6 +18009,10 @@ class _PSTLKeplerTraced:
             primary-minus-companion lens magnitude differences.
         parallax_vectors : array_like, shape (N_times, 2), optional
             Parallax table for this filter's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -17846,7 +18025,7 @@ class _PSTLKeplerTraced:
         lnL = pstl_log_likely_astrometry(
             t, *args, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, dmag_Lp_Lt=dmag_Lp_Lt,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL)
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle)
         return lnL
 
 
@@ -18378,7 +18557,7 @@ class PSTL_PhotAstromParam1(PSBL_PhotAstromParam1):
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
                                   dmag_Lp_Ls=20.0, dmag_Lp_Lt=-20.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """Evaluate static PSTL PhotAstrom astrometry for this parameterization.
 
         Parameters
@@ -18392,6 +18571,10 @@ class PSTL_PhotAstromParam1(PSBL_PhotAstromParam1):
             primary-minus-companion lens magnitude differences.
         parallax_vectors : array_like, optional
             Shape ``(N_times, 2)``.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -18413,7 +18596,7 @@ class PSTL_PhotAstromParam1(PSBL_PhotAstromParam1):
             t, p['t0'], xS0, xL0, muS, muL, thetaE_amp, xL1, xL2, xL3,
             m1, m2, m3, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, dmag_Lp_Lt=dmag_Lp_Lt,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL)
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle)
         return lnL
 
     def __init__(self, mLp, mLs, mLt,
@@ -20132,7 +20315,7 @@ class BSPL_PhotAstromParam1(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """
         Astrometric log-likelihood for this BSPL PhotAstrom parameterization.
 
@@ -20146,6 +20329,10 @@ class BSPL_PhotAstromParam1(PSPL_Param):
             Source flux fraction.
         parallax_vectors : array_like or None
             Parallax table, shape ``(N_times, 2)``.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -20155,7 +20342,7 @@ class BSPL_PhotAstromParam1(PSPL_Param):
 
         lnL = bspl_photastrom_log_likely_astrometry(
             cls.fitter_param_names, vec, t, x_obs, y_obs, x_err, y_err,
-            b_sff=b_sff, parallax_vectors=parallax_vectors,
+            b_sff=b_sff, parallax_vectors=parallax_vectors, scan_angle=scan_angle,
         )
         return lnL
 
@@ -29698,7 +29885,7 @@ class FSPL_PhotAstromParam1(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
-                                  parallax_vectors=None, n_outline=50):
+                                  parallax_vectors=None, n_outline=50, scan_angle=None):
         """Traced FSPL absolute-astrometry log-likelihood.
 
         Parameters
@@ -29713,6 +29900,10 @@ class FSPL_PhotAstromParam1(PSPL_Param):
             Precomputed parallax table.
         n_outline : int, optional
             Static limb count (not sampled).
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -29737,7 +29928,7 @@ class FSPL_PhotAstromParam1(PSPL_Param):
             t, p['t0'], xS0, xL0, muS, muL, thetaE, rho, n_outline,
             mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-            gamma=p.get('gamma'),
+            gamma=p.get('gamma'), scan_angle=scan_angle,
         )
 
     def __init__(self, mL, t0, beta, dL, dL_dS,
@@ -30008,7 +30199,7 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
-                                  parallax_vectors=None, n_outline=50):
+                                  parallax_vectors=None, n_outline=50, scan_angle=None):
         """Traced FSPL absolute-astrometry log-likelihood (Param2).
 
         Parameters
@@ -30023,6 +30214,10 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
             Precomputed parallax table.
         n_outline : int, optional
             Static limb count (not sampled).
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -30047,7 +30242,7 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
             t, p['t0'], xS0, xL0, muS, muL, thetaE, rho, n_outline,
             mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-            gamma=p.get('gamma'),
+            gamma=p.get('gamma'), scan_angle=scan_angle,
         )
 
     def __init__(self, t0, u0_amp, tE, thetaE, piS,
@@ -32336,7 +32531,7 @@ class FSBL_PhotAstromParam1(PSPL_Param):
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
                                   parallax_vectors=None, n_outline=None,
-                                  k_contour=None):
+                                  k_contour=None, scan_angle=None):
         """
         Traced FSBL PhotAstrom absolute astrometry (``radiusS`` in arcsec).
 
@@ -32360,6 +32555,10 @@ class FSBL_PhotAstromParam1(PSPL_Param):
             FSBL contour-tier epochs (static). ``None`` integrates every
             epoch; an int sends the hardest ``k_contour`` epochs to the
             contour and the rest to the hexadecapole tier.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -32386,7 +32585,7 @@ class FSBL_PhotAstromParam1(PSPL_Param):
             rho, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
             piS=piS, piL=piL, gamma=p.get('gamma'), n_outline=n_outline,
-            k_contour=k_contour,
+            k_contour=k_contour, scan_angle=scan_angle,
         )
 
     def __init__(self, mLp, mLs, t0, radiusS, xS0_E, xS0_N,
@@ -32578,7 +32777,7 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
                                   parallax_vectors=None, n_outline=None,
-                                  k_contour=None):
+                                  k_contour=None, scan_angle=None):
         """
         Traced orbiting-FSBL absolute astrometry log-likelihood.
 
@@ -32600,6 +32799,10 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
             FSBL contour-tier epochs (static). ``None`` integrates every
             epoch; an int sends the hardest ``k_contour`` epochs to the
             contour and the rest to the hexadecapole tier.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -32614,7 +32817,7 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
             t, *args, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
             piS=piS, piL=piL, gamma=p.get('gamma'), n_outline=n_outline,
-            k_contour=k_contour)
+            k_contour=k_contour, scan_angle=scan_angle)
 
 
 class FSBL_PhotAstrom_LinOrbs_Param1(_FSBLOrbitTracedParam1,
@@ -38397,7 +38600,7 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, dmag_Lp_Ls=None,
                                   parallax_vectors=None, n_outline=None,
-                                  k_contour=None):
+                                  k_contour=None, scan_angle=None):
         """
         Traced BFSBL astrometric log-likelihood.
 
@@ -38419,6 +38622,10 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
             Initial limb samples per disk (static).
         k_contour : int or None, optional
             Contour-tier rows over both sources (static).
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -38434,7 +38641,7 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
 
         return bfsbl_log_likely_astrometry(
             t, *args, p['mag_src_pri'], p['mag_src_sec'], b_sff, x_obs, y_obs,
-            x_err, y_err, dmag_Lp_Ls=dmag_Lp_Ls, **kw)
+            x_err, y_err, dmag_Lp_Ls=dmag_Lp_Ls, **kw, scan_angle=scan_angle)
 
     def __init__(self, mLp, mLs, t0, xS0_E, xS0_N, beta, muL_E, muL_N, muS_E, muS_N, dL,
                  dS, sepL, alphaL, sepS, alphaS, mag_src_pri, mag_src_sec, b_sff,
@@ -40299,7 +40506,7 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, parallax_vectors=None,
-                                  n_outline=50):
+                                  n_outline=50, scan_angle=None):
         """
         Traced BFSPL astrometric log-likelihood.
 
@@ -40316,6 +40523,10 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
             Precomputed parallax table (parallax classes only).
         n_outline : int, optional
             Static limb samples per disk.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -40338,7 +40549,7 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
             n_outline, p['mag_src_pri'], p['mag_src_sec'], b_sff, x_obs,
             y_obs, x_err, y_err, gamma_pri=g['gamma_pri'],
             gamma_sec=g['gamma_sec'], parallax_vectors=parallax_vectors,
-            piE_E=g['piE_E'], piE_N=g['piE_N'], piL=g['piL'])
+            piE_E=g['piE_E'], piE_N=g['piE_N'], piL=g['piL'], scan_angle=scan_angle)
 
     def __init__(self, mL, t0, beta, dL, dL_dS,
                  xS0_E, xS0_N,

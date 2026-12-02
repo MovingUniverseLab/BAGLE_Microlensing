@@ -146,7 +146,7 @@ def _phot(p, t, mag_obs, mag_err, b_sff, mag_src, parallax_vectors,
     return lnL
 
 
-def _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff, parallax_vectors):
+def _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff, parallax_vectors, scan_angle=None):
     """
     Astrometric log-likelihood for one heliocentric parameter dict.
 
@@ -160,6 +160,10 @@ def _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff, parallax_vectors):
         Source flux fraction.
     parallax_vectors : array_like or None
         Parallax table.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -170,7 +174,7 @@ def _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff, parallax_vectors):
     lnL = pspl_log_likely_astrometry(
         t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
         x_obs, y_obs, x_err, y_err,
-        parallax_vectors=parallax_vectors, piS=piS, piL=piL)
+        parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle)
 
     return lnL
 
@@ -211,7 +215,7 @@ class _PSPLReducedLnL:
 
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
-                                  b_sff=1.0, parallax_vectors=None):
+                                  b_sff=1.0, parallax_vectors=None, scan_angle=None):
         """
         Traced PSPL astrometric log-likelihood.
 
@@ -225,6 +229,10 @@ class _PSPLReducedLnL:
             Source flux fraction.
         parallax_vectors : array_like, optional
             Parallax table.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -233,7 +241,7 @@ class _PSPLReducedLnL:
         """
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         lnL = _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff,
-                   parallax_vectors)
+                   parallax_vectors, scan_angle=scan_angle)
 
         return lnL
 
@@ -281,7 +289,7 @@ class _PSPLGeoLnL:
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, parallax_vectors=None,
-                                  raL=None, decL=None, t0par=None):
+                                  raL=None, decL=None, t0par=None, scan_angle=None):
         """
         Traced geoproj PSPL astrometric log-likelihood.
 
@@ -299,6 +307,10 @@ class _PSPLGeoLnL:
             Event coordinates (degrees).
         t0par : float
             Geocentric reference time (MJD).
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -308,6 +320,6 @@ class _PSPLGeoLnL:
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         q = _helio(p, raL, decL, t0par)
         lnL = _ast(q, t, x_obs, y_obs, x_err, y_err, b_sff,
-                   parallax_vectors)
+                   parallax_vectors, scan_angle=scan_angle)
 
         return lnL

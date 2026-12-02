@@ -623,7 +623,7 @@ def bspl_photastrom_log_likely_photometry(names, vec, t, mag_obs, mag_err,
 
 def bspl_photastrom_log_likely_astrometry(names, vec, t, x_obs, y_obs,
                                           x_err, y_err, b_sff=1.0,
-                                          parallax_vectors=None):
+                                          parallax_vectors=None, scan_angle=None):
     """Astrometric log-likelihood for one BSPL PhotAstrom filter.
 
     Parameters
@@ -638,6 +638,10 @@ def bspl_photastrom_log_likely_astrometry(names, vec, t, x_obs, y_obs,
         Source flux fraction.
     parallax_vectors : array_like or None
         Parallax table, shape ``(N_times, 2)``.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -649,5 +653,5 @@ def bspl_photastrom_log_likely_astrometry(names, vec, t, x_obs, y_obs,
     pos = bspl_photastrom_centroid(
         xS1, xS2, xL, thetaE_amp, mag_pri, mag_sec, b_sff)
     lnL = gaussian_astrometry_log_likelihood_sum(
-        pos, x_obs, y_obs, x_err, y_err)
+        pos, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle)
     return lnL

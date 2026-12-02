@@ -129,7 +129,7 @@ def bfsbl_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
 def bfsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
                                 mag_src, dmag_Lp_Ls=20.0,
                                 parallax_vectors=None, n_outline=None,
-                                k_contour=None):
+                                k_contour=None, scan_angle=None):
     """
     BFSBL astrometric log-likelihood.
 
@@ -151,6 +151,10 @@ def bfsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
         Initial limb samples.
     k_contour : int or None, optional
         Contour-tier rows over both sources (static).
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -186,7 +190,7 @@ def bfsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
     denom = f1 * amp1 + f2 * amp2 + fL1 + fL2
     pos = numer / denom[:, None]
     lnL = gaussian_astrometry_log_likelihood_sum(
-        pos, x_obs, y_obs, x_err, y_err)
+        pos, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle)
 
     return lnL
 
@@ -237,7 +241,7 @@ class _BFSBLLnL:
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff, mag_src, dmag_Lp_Ls=20.0,
                                   parallax_vectors=None, n_outline=None,
-                                  k_contour=None):
+                                  k_contour=None, scan_angle=None):
         """
         Traced BFSBL astrometric log-likelihood.
 
@@ -259,6 +263,10 @@ class _BFSBLLnL:
             Initial limb samples.
         k_contour : int or None, optional
             Contour-tier rows over both sources (static).
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -271,6 +279,6 @@ class _BFSBLLnL:
         lnL = bfsbl_log_likely_astrometry(
             p, t, x_obs, y_obs, x_err, y_err, b_sff, mag_src,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            n_outline=n_outline, k_contour=k_contour)
+            n_outline=n_outline, k_contour=k_contour, scan_angle=scan_angle)
 
         return lnL

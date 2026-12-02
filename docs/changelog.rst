@@ -5,6 +5,26 @@ Changelog
 Unreleased
 ==========
 
+Gaia along-scan astrometry
+--------------------------
+
+* Gaia one-dimensional (along-scan) astrometry (Mace Huston): an
+  astrometric data set with ``scan_angle<n>`` (degrees) and no
+  ``ypos<n>`` is compared with the model rotated into the scan frame
+  (``frame_convert.convert_astrometry_to_scan_frame``). Optional
+  ``pmra_gaia`` / ``pmdec_gaia`` (value, uncertainty) set the source
+  proper-motion priors. Scan-frame plots, and plot time ranges clipped to
+  the observer's ephemeris coverage.
+* Available in ``bagle.model`` / ``MicrolensSolver`` and in
+  ``bagle.model_jax`` / ``bagle.model_fitter_jax``, including the traced
+  JAX likelihoods (``jax_physics.astrometry_in_data_frame``; every
+  ``jax_log_likely_astrometry`` takes ``scan_angle``).
+* Observer ephemeris date ranges are looked up from JPL Horizons on first
+  use and cached on disk; importing the fitters no longer queries Horizons.
+* Fixes: ``calc_chi2_manual`` returned only with ``verbose=True``;
+  ``get_residual`` raised ``NameError`` with astrometry; both now handle
+  along-scan data.
+
 FSBL contour accuracy at caustic crossings and with the lens inside the source
 ------------------------------------------------------------------------------
 

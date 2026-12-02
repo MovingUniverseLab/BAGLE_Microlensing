@@ -555,7 +555,7 @@ def kepler_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
 def kepler_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err,
                                  b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
                                  parallax_vectors=None, n_outline=None,
-                                 k_contour=None):
+                                 k_contour=None, scan_angle=None):
     """
     Astrometric log-likelihood for one Keplerian binary-lens parameterization.
 
@@ -573,6 +573,10 @@ def kepler_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err,
         Finite-source limb samples.
     k_contour : int or None, optional
         FSBL contour-tier epochs (static). ``None`` integrates every epoch.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -587,7 +591,7 @@ def kepler_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err,
             t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2, m1, m2,
             mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            piS=pi_s, piL=pi_l)
+            piS=pi_s, piL=pi_l, scan_angle=scan_angle)
 
     from bagle.jax.fsbl import fsbl_log_likely_astrometry
 
@@ -596,7 +600,7 @@ def kepler_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err,
         mag_src, b_sff, x_obs, y_obs, x_err, y_err,
         dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
         piS=pi_s, piL=pi_l, gamma=_gamma_of(p), n_outline=n_outline,
-        k_contour=k_contour)
+        k_contour=k_contour, scan_angle=scan_angle)
 
 
 class _KeplerBinaryLnL:
@@ -645,7 +649,7 @@ class _KeplerBinaryLnL:
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
                                   parallax_vectors=None, n_outline=None,
-                                  k_contour=None):
+                                  k_contour=None, scan_angle=None):
         """
         Traced Keplerian astrometry for this class's parameter vector.
 
@@ -660,6 +664,10 @@ class _KeplerBinaryLnL:
         parallax_vectors, n_outline, k_contour : optional
             Parallax table, finite-source limb samples and FSBL
             contour-tier epochs.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -671,4 +679,4 @@ class _KeplerBinaryLnL:
         return kepler_log_likely_astrometry(
             p, t, x_obs, y_obs, x_err, y_err, b_sff=b_sff, mag_src=mag_src,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            n_outline=n_outline, k_contour=k_contour)
+            n_outline=n_outline, k_contour=k_contour, scan_angle=scan_angle)

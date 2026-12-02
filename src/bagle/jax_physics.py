@@ -1538,42 +1538,88 @@ def gaussian_log_likelihood_photometry_each(mag_model, mag_obs, mag_err):
     return lnL
 
 
-def gaussian_chi2_astrometry(pos_model, x_obs, y_obs, x_err, y_err):
+def astrometry_in_data_frame(pos_model, y_obs=None, scan_angle=None):
     """
-    Per-point joint x/y astrometric chi^2.
+    Model astrometry in the frame of the astrometric data (traced).
+
+    Two-dimensional data (``y_obs`` given) are East / North offsets. Gaia
+    one-dimensional data (``y_obs`` None) are along-scan positions, so the
+    model is rotated into the scan frame,
+    ``w = x sin(theta) + y cos(theta)``, ``z = -x cos(theta) + y sin(theta)``
+    (:func:`bagle.frame_convert.convert_astrometry_to_scan_frame`).
+
+    Parameters
+    ----------
+    pos_model : jnp.ndarray, shape (N_times, 2)
+        Model East / North positions (arcsec).
+    y_obs : array_like or None, optional
+        Observed North positions; None for along-scan-only data.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees).
+
+    Returns
+    -------
+    x_mod, y_mod : jnp.ndarray, shape (N_times,)
+        Model positions to compare with ``x_obs`` and ``y_obs``.
+    """
+    # East / North data, or 1-D data without a scan angle.
+    if y_obs is not None or scan_angle is None:
+        return pos_model[:, 0], pos_model[:, 1]
+
+    # Along-scan (w) and across-scan (z) model positions.
+    theta = jnp.deg2rad(jnp.asarray(scan_angle, dtype=jnp.float64))
+    sin_t, cos_t = jnp.sin(theta), jnp.cos(theta)
+    w = pos_model[:, 0] * sin_t + pos_model[:, 1] * cos_t
+    z = -pos_model[:, 0] * cos_t + pos_model[:, 1] * sin_t
+
+    return w, z
+
+
+def gaussian_chi2_astrometry(pos_model, x_obs, y_obs, x_err, y_err,
+                             scan_angle=None):
+    """
+    Per-point astrometric chi^2 (East / North, or Gaia along-scan).
 
     Parameters
     ----------
     pos_model : array_like
         Model sky positions, shape ``(N_times, 2)``.
     x_obs : array_like
-        Observed RA positions (arcsec).
-    y_obs : array_like
-        Observed Dec positions (arcsec).
+        Observed RA positions, or along-scan positions for Gaia 1-D data
+        (arcsec).
+    y_obs : array_like or None
+        Observed Dec positions (arcsec); None for along-scan-only data.
     x_err : array_like
-        RA uncertainties (arcsec).
-    y_err : array_like
-        Dec uncertainties (arcsec).
+        Uncertainties of ``x_obs`` (arcsec).
+    y_err : array_like or None
+        Uncertainties of ``y_obs`` (arcsec).
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees), used when ``y_obs`` is None.
 
     Returns
     -------
-    chi2
-        See summary above.
+    chi2 : jnp.ndarray, shape (N_times,)
+        Per-point chi^2.
     """
     pos_model = jnp.asarray(pos_model, dtype=jnp.float64)
     x_obs = jnp.asarray(x_obs, dtype=jnp.float64)
-    y_obs = jnp.asarray(y_obs, dtype=jnp.float64)
     x_err = jnp.asarray(x_err, dtype=jnp.float64)
-    y_err = jnp.asarray(y_err, dtype=jnp.float64)
 
-    # Separate East / North chi^2 contributions.
-    chi2_x = ((x_obs - pos_model[:, 0]) / x_err) ** 2
-    chi2_y = ((y_obs - pos_model[:, 1]) / y_err) ** 2
-    chi2 = chi2_x + chi2_y
+    # Model in the data frame (along-scan for Gaia 1-D data).
+    x_mod, y_mod = astrometry_in_data_frame(pos_model, y_obs, scan_angle)
+
+    # x (East or along-scan) term, then the y term when there are y data.
+    chi2 = ((x_obs - x_mod) / x_err) ** 2
+    if y_obs is not None:
+        y_obs = jnp.asarray(y_obs, dtype=jnp.float64)
+        y_err = jnp.asarray(y_err, dtype=jnp.float64)
+        chi2 = chi2 + ((y_obs - y_mod) / y_err) ** 2
+
     return chi2
 
 
-def gaussian_log_likelihood_astrometry_each(pos_model, x_obs, y_obs, x_err, y_err):
+def gaussian_log_likelihood_astrometry_each(pos_model, x_obs, y_obs, x_err,
+                                            y_err, scan_angle=None):
     """
     Per-point astrometric ln(likelihood) including normalization.
 
@@ -1581,26 +1627,25 @@ def gaussian_log_likelihood_astrometry_each(pos_model, x_obs, y_obs, x_err, y_er
     ----------
     pos_model : array_like
         Model sky positions, shape ``(N_times, 2)``.
-    x_obs : array_like
-        Observed RA positions (arcsec).
-    y_obs : array_like
-        Observed Dec positions (arcsec).
-    x_err : array_like
-        RA uncertainties (arcsec).
-    y_err : array_like
-        Dec uncertainties (arcsec).
+    x_obs, y_obs, x_err, y_err, scan_angle :
+        See :func:`gaussian_chi2_astrometry` (``y_obs`` and ``y_err`` None
+        for Gaia along-scan-only data).
 
     Returns
     -------
-    lnL
-        See summary above.
+    lnL : jnp.ndarray, shape (N_times,)
+        Per-point ln(likelihood).
     """
-    chi2 = gaussian_chi2_astrometry(pos_model, x_obs, y_obs, x_err, y_err)
+    chi2 = gaussian_chi2_astrometry(pos_model, x_obs, y_obs, x_err, y_err,
+                                    scan_angle=scan_angle)
 
-    # Separate East / North Gaussian normalization terms.
-    lnL_const_x = -0.5 * jnp.log(2.0 * jnp.pi * x_err**2)
-    lnL_const_y = -0.5 * jnp.log(2.0 * jnp.pi * y_err**2)
-    lnL = (-0.5 * chi2) + lnL_const_x + lnL_const_y
+    # Gaussian normalization for each measured coordinate.
+    x_err = jnp.asarray(x_err, dtype=jnp.float64)
+    lnL = (-0.5 * chi2) - 0.5 * jnp.log(2.0 * jnp.pi * x_err ** 2)
+    if y_obs is not None:
+        y_err = jnp.asarray(y_err, dtype=jnp.float64)
+        lnL = lnL - 0.5 * jnp.log(2.0 * jnp.pi * y_err ** 2)
+
     return lnL
 
 
@@ -2997,49 +3042,34 @@ def supports_jax_phot_loglik(fitter) -> str | None:
     return family
 
 
-def gaussian_astrometry_log_likelihood_sum(pos_model, x_obs, y_obs, x_err, y_err):
+def gaussian_astrometry_log_likelihood_sum(pos_model, x_obs, y_obs, x_err,
+                                           y_err, scan_angle=None):
     """
-    Joint x/y Gaussian astrometry log-likelihood (matches PSPL astrometry term).
+    Gaussian astrometry log-likelihood summed over epochs.
+
+    Matches the PSPL astrometry term; Gaia along-scan-only data (``y_obs``
+    None) are compared with the model rotated into the scan frame.
 
     Parameters
     ----------
     pos_model : array_like
         Model sky positions, shape ``(N_times, 2)``.
-    x_obs : array_like
-        Observed RA positions (arcsec).
-    y_obs : array_like
-        Observed Dec positions (arcsec).
-    x_err : array_like
-        RA uncertainties (arcsec).
-    y_err : array_like
-        Dec uncertainties (arcsec).
+    x_obs, y_obs, x_err, y_err, scan_angle :
+        See :func:`gaussian_chi2_astrometry`.
 
     Returns
     -------
-    lnL
-        See summary above.
+    lnL : jnp.ndarray, shape ()
+        Summed ln(likelihood).
     """
-    pos_model = jnp.asarray(pos_model, dtype=jnp.float64)
-    x_obs = jnp.asarray(x_obs, dtype=jnp.float64)
-    y_obs = jnp.asarray(y_obs, dtype=jnp.float64)
-    x_err = jnp.asarray(x_err, dtype=jnp.float64)
-    y_err = jnp.asarray(y_err, dtype=jnp.float64)
-
-    # Separate East / North chi^2 contributions.
-    chi2_x = ((x_obs - pos_model[:, 0]) / x_err) ** 2
-    chi2_y = ((y_obs - pos_model[:, 1]) / y_err) ** 2
-
-    # Gaussian normalization for each coordinate, then sum over epochs.
-    lnL_const_x = -0.5 * jnp.log(2.0 * jnp.pi * x_err**2)
-    lnL_const_y = -0.5 * jnp.log(2.0 * jnp.pi * y_err**2)
-    lnL = jnp.sum((-0.5 * (chi2_x + chi2_y)) + lnL_const_x + lnL_const_y)
-    return lnL
+    return jnp.sum(gaussian_log_likelihood_astrometry_each(
+        pos_model, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle))
 
 
 def pspl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
                                b_sff, x_obs, y_obs, x_err, y_err,
                                parallax_vectors=None, piS=None, piL=None,
-                               pi_ref=None):
+                               pi_ref=None, scan_angle=None):
     """Evaluate a PSPL absolute-astrometry Gaussian log-likelihood.
 
     Parameters
@@ -3064,6 +3094,10 @@ def pspl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         Source and lens parallax (mas).
     pi_ref : float or None
         Reference-frame parallax for this filter (mas).
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -3081,7 +3115,7 @@ def pspl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         pi_ref=pi_ref,
     )
     lnL = gaussian_astrometry_log_likelihood_sum(
-        pos_model, x_obs, y_obs, x_err, y_err
+        pos_model, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle
     )
     return lnL
 
@@ -3390,7 +3424,7 @@ def psbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
                                xL1_over_theta, xL2_over_theta, m1, m2,
                                mag_src, b_sff, x_obs, y_obs, x_err, y_err,
                                dmag_Lp_Ls=20.0, parallax_vectors=None,
-                               piS=None, piL=None, root_tol=1e-8):
+                               piS=None, piL=None, root_tol=1e-8, scan_angle=None):
     """Evaluate a static PSBL absolute-astrometry Gaussian log-likelihood.
 
     Parameters
@@ -3423,6 +3457,10 @@ def psbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         Source and lens parallax (mas).
     root_tol : float, optional
         Witt quintic root tolerance.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -3442,7 +3480,7 @@ def psbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         root_tol=root_tol
     )
     lnL = gaussian_astrometry_log_likelihood_sum(
-        pos_model, x_obs, y_obs, x_err, y_err
+        pos_model, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle
     )
     return lnL
 
@@ -3916,6 +3954,12 @@ def build_jax_joint_likelihood_context(fitter) -> JaxJointLikelihoodContext | No
         ast_filt = i + 1
         phot_idx = map_phot[i] if len(map_phot) > i else i
         phot_filt = phot_idx + 1
+
+        # This joint context assumes East / North astrometry; Gaia
+        # along-scan data (no ypos, or a scan angle) use the per-class path.
+        if (fitter.data.get(f"ypos{ast_filt}") is None
+                or fitter.data.get(f"scan_angle{ast_filt}") is not None):
+            return None
 
         # Astrometry observations and optional parallax table.
         t_ast = np.asarray(fitter.data[f"t_ast{ast_filt}"], dtype=np.float64)

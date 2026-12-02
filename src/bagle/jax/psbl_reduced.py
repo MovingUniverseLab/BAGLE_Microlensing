@@ -95,7 +95,7 @@ class _PSBLReducedLnL:
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """
         Traced PSBL Param2 astrometric log-likelihood.
 
@@ -113,6 +113,10 @@ class _PSBLReducedLnL:
             Primary minus secondary lens magnitude.
         parallax_vectors : array_like, optional
             Parallax table.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -129,6 +133,6 @@ class _PSBLReducedLnL:
             t, p['t0'], xS0, xL0, muS, muL, theta, xL1, xL2, m1, m2,
             mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            piS=piS, piL=piL)
+            piS=piS, piL=piL, scan_angle=scan_angle)
 
         return lnL

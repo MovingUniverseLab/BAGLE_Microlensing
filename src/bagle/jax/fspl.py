@@ -1034,7 +1034,7 @@ def fspl_astrometry(
 def fspl_log_likely_astrometry(
     t, t0, xS0, xL0, muS, muL, thetaE_amp, rho, n_outline, mag_src, b_sff,
     x_obs, y_obs, x_err, y_err, parallax_vectors=None, piS=None, piL=None,
-    pi_ref=None, gamma=None, n_ld=LD_N_REM,
+    pi_ref=None, gamma=None, n_ld=LD_N_REM, scan_angle=None,
 ):
     """
     FSPL absolute-astrometry Gaussian log-likelihood (traced).
@@ -1051,6 +1051,10 @@ def fspl_log_likely_astrometry(
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
         Limb-darkening remainder disks per side of the kink.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -1064,5 +1068,5 @@ def fspl_log_likely_astrometry(
     )
 
     return gaussian_astrometry_log_likelihood_sum(
-        pos_model, x_obs, y_obs, x_err, y_err
+        pos_model, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle
     )

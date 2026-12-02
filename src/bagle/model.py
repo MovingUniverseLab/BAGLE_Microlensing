@@ -1730,7 +1730,8 @@ class PSPL_Phot(PSPL):
             "Astrometry is not supported on this object: " +
             str(self.__class__))
 
-    def log_likely_astrometry(self, t, x, y, xerr, yerr, filt_idx=0):
+    def log_likely_astrometry(self, t, x, y, xerr, yerr, filt_idx=0,
+                              scan_angle=None):
         raise RuntimeError(
             "Astrometry is not supported on this object: " +
             str(self.__class__))

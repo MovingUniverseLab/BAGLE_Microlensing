@@ -339,7 +339,7 @@ class _PSBLFrameLnL:
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
                                   parallax_vectors=None, n_outline=None,
-                                  k_contour=None):
+                                  k_contour=None, scan_angle=None):
         """
         Traced astrometric log-likelihood in the midpoint frame.
 
@@ -359,6 +359,10 @@ class _PSBLFrameLnL:
         k_contour : int or None, optional
             FSBL contour-tier epochs (static). ``None`` integrates every
             epoch.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -384,10 +388,10 @@ class _PSBLFrameLnL:
                 x_err, y_err, dmag_Lp_Ls=dmag_Lp_Ls,
                 parallax_vectors=parallax_vectors, piS=pi_s, piL=pi_l,
                 gamma=p.get('gamma'), n_outline=n_outline,
-                k_contour=k_contour)
+                k_contour=k_contour, scan_angle=scan_angle)
 
         return psbl_log_likely_astrometry(
             t, t0, x_s0, x_l0, mu_s, mu_l, theta,
             x1, x2, m1, m2, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            piS=pi_s, piL=pi_l)
+            piS=pi_s, piL=pi_l, scan_angle=scan_angle)

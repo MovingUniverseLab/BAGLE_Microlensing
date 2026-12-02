@@ -388,7 +388,7 @@ def fsbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
                                mag_src, b_sff, x_obs, y_obs, x_err, y_err,
                                dmag_Lp_Ls=20.0, parallax_vectors=None,
                                piS=None, piL=None, gamma=None, n_outline=None,
-                               root_tol=1e-10, k_contour=None):
+                               root_tol=1e-10, k_contour=None, scan_angle=None):
     """
     Traced FSBL absolute-astrometry Gaussian log-likelihood.
 
@@ -406,6 +406,10 @@ def fsbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         See :func:`fsbl_astrometry`.
     gamma, n_outline, root_tol, k_contour : optional
         See :func:`fsbl_astrometry`.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -419,7 +423,7 @@ def fsbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         n_outline=n_outline, root_tol=root_tol, k_contour=k_contour)
 
     return gaussian_astrometry_log_likelihood_sum(pos, x_obs, y_obs, x_err,
-                                                  y_err)
+                                                  y_err, scan_angle=scan_angle)
 
 
 def fsbl_photometry_tracks(t, t0, xS0, xL0, muS, muL, thetaE_amp,

@@ -334,7 +334,7 @@ def bfspl_log_likely_astrometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, xL0,
                                 mag_pri, mag_sec, b_sff, x_obs, y_obs, x_err,
                                 y_err, gamma_pri=None, gamma_sec=None,
                                 parallax_vectors=None, piE_E=None, piE_N=None,
-                                piL=None, n_ld=LD_N_REM):
+                                piL=None, n_ld=LD_N_REM, scan_angle=None):
     """
     BFSPL astrometric log-likelihood (traced).
 
@@ -346,6 +346,10 @@ def bfspl_log_likely_astrometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, xL0,
         Observed East / North positions and uncertainties (arcsec).
     gamma_pri, gamma_sec, parallax_vectors, piE_E, piE_N, piL, n_ld : optional
         See :func:`bfspl_astrometry`.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -359,7 +363,7 @@ def bfspl_log_likely_astrometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, xL0,
         piE_N=piE_N, piL=piL, n_ld=n_ld)
 
     return gaussian_astrometry_log_likelihood_sum(pos, x_obs, y_obs, x_err,
-                                                  y_err)
+                                                  y_err, scan_angle=scan_angle)
 
 
 # -------------------------------------------------------------------------
@@ -551,7 +555,7 @@ def bfsbl_log_likely_astrometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
                                 gamma_pri=None, gamma_sec=None,
                                 parallax_vectors=None, piS=None, piL=None,
                                 n_outline=None, root_tol=1e-10,
-                                k_contour=None):
+                                k_contour=None, scan_angle=None):
     """
     BFSBL astrometric log-likelihood (traced).
 
@@ -565,6 +569,10 @@ def bfsbl_log_likely_astrometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
         See :func:`bfsbl_photastrom`.
     n_outline, root_tol, k_contour : optional
         See :func:`bfsbl_sky_model`.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -579,4 +587,4 @@ def bfsbl_log_likely_astrometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
         n_outline=n_outline, root_tol=root_tol, k_contour=k_contour)
 
     return gaussian_astrometry_log_likelihood_sum(pos, x_obs, y_obs, x_err,
-                                                  y_err)
+                                                  y_err, scan_angle=scan_angle)

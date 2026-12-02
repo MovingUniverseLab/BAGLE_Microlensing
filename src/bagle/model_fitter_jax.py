@@ -49,6 +49,7 @@ from bagle.dynesty.utils import resample_equal, unitcheck
 from bagle.dynesty.utils import quantile as _quantile
 import re
 from itertools import groupby
+from bagle.parallax import get_horizons_mjd_range
 
 from bagle import jax_physics
 import jax
@@ -77,6 +78,62 @@ multi_filt_params = ['b_sff', 'mag_src', 'mag_base', 'add_err', 'mult_err',
                      'gp_log_sigma', 'gp_log_rho', 'gp_log_S0', 'gp_log_omega0', 'gp_rho',
                      'gp_log_omega0_S0', 'gp_log_omega04_S0', 'gp_log_omega0', 'gp_log_jit_sigma',
                      'add_err', 'mult_err']
+
+# Observers whose ephemerides cover a finite date range (JPL Horizons).
+_FINITE_EPHEM_OBSERVERS = ('Gaia', 'Roman', 'HST', 'JWST')
+
+# Ephemeris date ranges (MJD, TDB), filled on first use so that importing
+# this module needs no network. A pre-filled entry skips the query.
+t_lim_obsLocation = {}
+
+
+def _observer_mjd_range(observer):
+    """
+    Date range of an observer's ephemeris, looked up on first use.
+
+    Parameters
+    ----------
+    observer : str
+        One of ``_FINITE_EPHEM_OBSERVERS``.
+
+    Returns
+    -------
+    min_mjd, max_mjd : float or None
+        Covered range (MJD, TDB); ``(None, None)`` if Horizons cannot be
+        reached. Failures are cached too, so an offline session warns once
+        per observer instead of timing out on every plot.
+    """
+    if observer not in t_lim_obsLocation:
+        try:
+            t_lim_obsLocation[observer] = get_horizons_mjd_range(observer)
+        except Exception as exc:
+            warnings.warn(f'Could not retrieve {observer} ephemeris date '
+                          f'range: {exc}', RuntimeWarning, stacklevel=2)
+            t_lim_obsLocation[observer] = (None, None)
+
+    return t_lim_obsLocation[observer]
+
+
+def _observer_limited_plot_times(t_mod, baseline, obs_location, step=1):
+    """Keep extended plot dates inside finite-coverage observer ephemerides."""
+    start = t_mod.min() - baseline
+    stop = t_mod.max() + baseline
+    # Earth and other unlimited observers: no clipping, no query.
+    obs_location = str(obs_location).casefold()
+    range_key = next((observer for observer in _FINITE_EPHEM_OBSERVERS
+                      if observer.casefold() == obs_location), None)
+    if range_key is None:
+        return np.arange(start, stop, step)
+
+    # First use for this observer triggers the (cached) Horizons lookup.
+    min_mjd, max_mjd = _observer_mjd_range(range_key)
+    if min_mjd is None or max_mjd is None:
+        return t_mod
+
+    # The observer interpolation requests two days of Horizons support.
+    start = max(start, min_mjd + 3)
+    stop = min(stop, max_mjd - 3)
+    return np.arange(start, stop, step)
 
 
 # Fixed value written into a filter slot that is not fitted.
@@ -490,6 +547,7 @@ def build_explicit_jax_loglik_fn(fitter):
         str(fitter.data.get('k_contour', 'auto')),
         tuple(id(fitter.data.get(f't_phot{i + 1}')) for i in range(n_phot)),
         tuple(id(fitter.data.get(f't_ast{i + 1}')) for i in range(n_ast)),
+        tuple(id(fitter.data.get(f'scan_angle{i + 1}')) for i in range(n_ast)),
     )
     cached = getattr(fitter, '_explicit_jax_loglik_cache', None)
     cached_key = getattr(fitter, '_explicit_jax_loglik_cache_key', None)
@@ -581,6 +639,9 @@ def build_explicit_jax_loglik_fn(fitter):
                     in inspect.signature(phot_method).parameters)
     ast_takes_k = (ast_method is not None and 'k_contour'
                    in inspect.signature(ast_method).parameters)
+    # Methods that accept Gaia along-scan (1-D) astrometry.
+    ast_takes_scan = (ast_method is not None and 'scan_angle'
+                      in inspect.signature(ast_method).parameters)
     fitter.k_contour_estimates = {}
 
     # --- Build photometry blocks for each filter ---
@@ -710,14 +771,28 @@ def build_explicit_jax_loglik_fn(fitter):
             k_ast = _resolve_k_contour(fitter, t, phot_idx)
             fitter.k_contour_estimates[f'ast{ast_idx + 1}'] = k_ast
 
+        # Gaia along-scan data have no ypos / ypos_err and carry a scan
+        # angle per epoch; the traced method then compares the model rotated
+        # into the scan frame (jax_physics.astrometry_in_data_frame).
+        y_raw = fitter.data.get(f'ypos{ast_idx + 1}')
+        y_err_raw = fitter.data.get(f'ypos_err{ast_idx + 1}')
+        scan_raw = fitter.data.get(f'scan_angle{ast_idx + 1}')
+        y_ast = None if y_raw is None else np.asarray(y_raw)
+        y_err_ast = None if y_err_raw is None else np.asarray(y_err_raw)
+        scan_ast = None if scan_raw is None else np.asarray(scan_raw, dtype=float)
+        if scan_ast is not None and not ast_takes_scan:
+            raise NotImplementedError(
+                f"{class_name}.jax_log_likely_astrometry does not take "
+                "scan_angle; Gaia along-scan astrometry is not supported "
+                "for this class in the JAX likelihood."
+            )
+
         # Store everything needed for this astrometric dataset
         ast_blocks.append((
-            t, np.asarray(fitter.data[f'xpos{ast_idx + 1}']),
-            np.asarray(fitter.data[f'ypos{ast_idx + 1}']),
-            np.asarray(fitter.data[f'xpos_err{ast_idx + 1}']),
-            np.asarray(fitter.data[f'ypos_err{ast_idx + 1}']),
+            t, np.asarray(fitter.data[f'xpos{ast_idx + 1}']), y_ast,
+            np.asarray(fitter.data[f'xpos_err{ast_idx + 1}']), y_err_ast,
             pvec, idx_b, idx_mag_src, idx_dmag, idx_dmag_lt, weight, slots,
-            k_ast
+            k_ast, scan_ast
         ))
 
     def log_likely(param_vec):
@@ -800,7 +875,8 @@ def build_explicit_jax_loglik_fn(fitter):
             ast_accepts_dmag_lt = 'dmag_Lp_Lt' in ast_sig.parameters
 
         for (t, x_obs, y_obs, x_err, y_err, pvec, idx_b, idx_mag_src,
-             idx_dmag, idx_dmag_lt, weight, slots, k_ast) in ast_blocks:
+             idx_dmag, idx_dmag_lt, weight, slots, k_ast,
+             scan_ast) in ast_blocks:
             assert ast_method is not None
             base_vec = _assemble_class_vector(param_vec, slots)
             b_sff = param_vec[idx_b] if idx_b is not None else 1.0
@@ -821,6 +897,9 @@ def build_explicit_jax_loglik_fn(fitter):
             # FSBL: hexadecapole everywhere, contour for k_ast epochs.
             if k_ast is not None:
                 kwargs['k_contour'] = k_ast
+            # Gaia along-scan data: scan angle per epoch.
+            if scan_ast is not None:
+                kwargs['scan_angle'] = scan_ast
             if ast_accepts_mag:
                 if idx_mag_src is None:
                     mag_value = jnp.asarray(0.0, dtype=jnp.float64)
@@ -852,6 +931,39 @@ def build_explicit_jax_loglik_fn(fitter):
     fitter._explicit_jax_loglik_cache_key = cache_key
 
     return result
+
+
+def _model_astrometry_in_data_frame(pos_model, y_obs, scan_angle):
+    """
+    Model astrometry in the frame of the astrometric data.
+
+    Two-dimensional data (``y_obs`` given) are East / North offsets. Gaia
+    one-dimensional data (no ``y_obs``) are along-scan positions, so the
+    model is rotated into the scan frame first
+    (:func:`bagle.frame_convert.convert_astrometry_to_scan_frame`).
+
+    Parameters
+    ----------
+    pos_model : ndarray, shape (N, 2)
+        Model East / North positions (arcsec).
+    y_obs : ndarray or None
+        Observed North positions; None for along-scan-only data.
+    scan_angle : ndarray or None
+        Gaia scan angle (degrees) per epoch, for along-scan data.
+
+    Returns
+    -------
+    x_mod, y_mod : ndarray, shape (N,)
+        Model positions to compare with ``x_obs`` and ``y_obs``.
+    """
+    # East / North data, or 1-D data without a scan angle.
+    if y_obs is not None or scan_angle is None:
+        return pos_model[:, 0], pos_model[:, 1]
+
+    # Along-scan (w) and across-scan (z) model positions.
+    return fconv.convert_astrometry_to_scan_frame(pos_model[:, 0],
+                                                  pos_model[:, 1], scan_angle)
+
 
 class MicrolensSolver(Solver):
     """
@@ -2390,7 +2502,11 @@ class MicrolensSolver(Solver):
                 if priors_name.endswith('_E'):
                     pos = self.data['xpos' + str(int(series) + 1)]
                 elif priors_name.endswith('_N'):
-                    pos = self.data['ypos' + str(int(series) + 1)]
+                    if self.data.get('scan_angle' + str(int(series) + 1)) is None:
+                        pos = self.data['ypos' + str(int(series) + 1)]
+                    # For 1-d Gaia data, just use x for both
+                    else:
+                        pos = self.data['xpos' + str(int(series) + 1)]
                 else:
                     raise ValueError(param_name)
                 self.priors[param_name] = make_xS0_gen(
@@ -2401,16 +2517,30 @@ class MicrolensSolver(Solver):
                 series = self.longest_ast_series()
                 if series is None:
                     series = 0
-                if param_name == 'muS_E':
-                    pos = self.data['xpos' + str(int(series) + 1)]
-                elif param_name == 'muS_N':
-                    pos = self.data['ypos' + str(int(series) + 1)]
-                else:
-                    raise ValueError(param_name)
-                self.priors[param_name] = make_muS_EN_gen(
-                    param_name, self.data['t_ast' + str(int(series) + 1)],
-                    pos, scale_factor=muS_scale_factor, stats_pkg=stats_pkg
-                )
+                if self.data.get('scan_angle' + str(int(series) + 1)) is None:
+                    # East / North astrometry: straight-line fit to the data.
+                    if param_name == 'muS_E':
+                        pos = self.data['xpos' + str(int(series) + 1)]
+                    elif param_name == 'muS_N':
+                        pos = self.data['ypos' + str(int(series) + 1)]
+                    else:
+                        raise ValueError(param_name)
+                    self.priors[param_name] = make_muS_EN_gen(
+                        param_name, self.data['t_ast' + str(int(series) + 1)],
+                        pos, scale_factor=muS_scale_factor, stats_pkg=stats_pkg
+                    )
+                elif 'pmra_gaia' in self.data:
+                    # Gaia along-scan data: centre on the Gaia proper motion.
+                    if param_name == 'muS_E':
+                        pm = self.data['pmra_gaia']
+                    elif param_name == 'muS_N':
+                        pm = self.data['pmdec_gaia']
+                    else:
+                        raise ValueError(param_name + " Cannot set proper motion prior "
+                                         "for Gaia data without pmra_gaia and pmdec_gaia.")
+                    self.priors[param_name] = make_muS_EN_gen_from_pm(
+                        param_name, pm, scale_factor=muS_scale_factor,
+                        stats_pkg=stats_pkg)
             elif prior_type == 'make_piS':
                 self.priors[param_name] = make_piS(
                     param_name, stats_pkg=stats_pkg
@@ -2691,10 +2821,11 @@ class MicrolensSolver(Solver):
                 for i in range(self.n_ast_sets):
                     lnL_ast_i = model.log_likely_astrometry(self.data['t_ast' + str(i+1)],
                                                             self.data['xpos' + str(i+1)],
-                                                            self.data['ypos' + str(i+1)],
+                                                            self.data.get('ypos' + str(i+1)),
                                                             self.data['xpos_err' + str(i+1)],
-                                                            self.data['ypos_err' + str(i+1)],
-                                                            filt_idx = i)
+                                                            self.data.get('ypos_err' + str(i+1)),
+                                                            filt_idx = i,
+                                                            scan_angle = self.data.get('scan_angle' + str(i+1)))
                     lnL_ast += lnL_ast_i.sum() 
 
             # If photometry
@@ -2702,10 +2833,11 @@ class MicrolensSolver(Solver):
                 for i in range(self.n_ast_sets):
                     lnL_ast_i = model.log_likely_astrometry(self.data['t_ast' + str(i+1)],
                                                             self.data['xpos' + str(i+1)],
-                                                            self.data['ypos' + str(i+1)],
+                                                            self.data.get('ypos' + str(i+1)),
                                                             self.data['xpos_err' + str(i+1)],
-                                                            self.data['ypos_err' + str(i+1)],
-                                                            filt_idx = self.map_phot_idx_to_ast_idx[i])
+                                                            self.data.get('ypos_err' + str(i+1)),
+                                                            filt_idx = self.map_phot_idx_to_ast_idx[i],
+                                                            scan_angle = self.data.get('scan_angle' + str(i+1)))
                     lnL_ast += lnL_ast_i.sum() 
         else:
             lnL_ast = 0
@@ -3828,59 +3960,67 @@ class MicrolensSolver(Solver):
 
         if model.astrometryFlag:
             for i in range(self.n_ast_sets):
-                # If no photometry
-                if len(self.map_phot_idx_to_ast_idx) == 0:
-                    fig_list = plot_astrometry(self.data, model,
-                                               input_model=input_model,
-                                               dense_time=True,
-                                               n_phot_sets=self.n_phot_sets,
-                                               data_filt_index=i,
-                                               filt_index=i,
-                                               mnest_results=mnest_results, fitter=fitter,
-                                               N_traces=N_traces)
-                # If photometry
-                else:
-                    fig_list = plot_astrometry(self.data, model,
-                                               input_model=input_model,
-                                               dense_time=True,
-                                               n_phot_sets=self.n_phot_sets,
-                                               data_filt_index=i,
-                                               filt_index=self.map_phot_idx_to_ast_idx[i],
-                                               mnest_results=mnest_results, fitter=fitter,
-                                               N_traces=N_traces)
+                # Check index for photometry
+                filt_index = i if (len(self.map_phot_idx_to_ast_idx) == 0) else self.map_phot_idx_to_ast_idx[i]
+                fig_list = plot_astrometry(self.data, model,
+                                           input_model=input_model,
+                                           dense_time=True,
+                                           n_phot_sets=self.n_phot_sets,
+                                           data_filt_index=i,
+                                           filt_index=filt_index,
+                                           mnest_results=mnest_results, fitter=fitter,
+                                           N_traces=N_traces)
 
+                # Save all 2-d figures
                 fig_list[0].savefig(
                     self.outputfiles_basename + 'astr_on_sky_' + str(i + 1) + suffix + '.png')
-                
-                fig_list[1].savefig(
-                    self.outputfiles_basename + 'astr_time_RA_' + str(i + 1) + suffix + '.png')
-
-                fig_list[2].savefig(
-                    self.outputfiles_basename + 'astr_time_Dec_' + str(i + 1) + suffix + '.png')
-
-                fig_list[3].savefig(
-                    self.outputfiles_basename + 'astr_time_RA_remove_pm_' + str(i + 1) + suffix + '.png')
-
-                fig_list[4].savefig(
-                    self.outputfiles_basename + 'astr_time_Dec_remove_pm_' + str(i + 1) + suffix + '.png')
-
                 fig_list[5].savefig(
                     self.outputfiles_basename + 'astr_remove_pm_' + str(i + 1) + suffix + '.png')
-
                 fig_list[6].savefig(
                     self.outputfiles_basename + 'astr_on_sky_unlensed' + str(i + 1) + suffix + '.png')
-
-                fig_list[7].savefig(
-                    self.outputfiles_basename + 'astr_longtime_RA_remove_pm' + str(i + 1) + suffix + '.png')
-
-                fig_list[8].savefig(
-                    self.outputfiles_basename + 'astr_longtime_Dec_remove_pm' + str(i + 1) + suffix + '.png')
-
                 fig_list[9].savefig(
                     self.outputfiles_basename + 'astr_longtime_remove_pm' + str(i + 1) + suffix + '.png')
+                    
+                # Standard RA/Dec 1-d plots
+                if self.data.get('scan_angle'+str(i+1)) is None:
+                    fig_list[1].savefig(
+                        self.outputfiles_basename + 'astr_time_RA_' + str(i + 1) + suffix + '.png')
+                    fig_list[2].savefig(
+                        self.outputfiles_basename + 'astr_time_Dec_' + str(i + 1) + suffix + '.png')
+                    fig_list[3].savefig(
+                        self.outputfiles_basename + 'astr_time_RA_remove_pm_' + str(i + 1) + suffix + '.png')
+                    fig_list[4].savefig(
+                        self.outputfiles_basename + 'astr_time_Dec_remove_pm_' + str(i + 1) + suffix + '.png')
+                    fig_list[7].savefig(
+                        self.outputfiles_basename + 'astr_longtime_RA_remove_pm' + str(i + 1) + suffix + '.png')
+                    fig_list[8].savefig(
+                        self.outputfiles_basename + 'astr_longtime_Dec_remove_pm' + str(i + 1) + suffix + '.png')
+                    fig_list[10].savefig(
+                        self.outputfiles_basename + 'astr_time_RA_remove_pm_keep_par_' + str(i + 1) + suffix + '.png')
+                    fig_list[11].savefig(
+                        self.outputfiles_basename + 'astr_time_Dec_remove_pm_keep_par_' + str(i + 1) + suffix + '.png')
+                    
+                # 1-d plots for scanning telescope (Gaia)
+                else:
+                    fig_list[1].savefig(
+                        self.outputfiles_basename + 'astr_time_AL_' + str(i + 1) + suffix + '.png')
+                    fig_list[3].savefig(
+                        self.outputfiles_basename + 'astr_time_AL_remove_pm_' + str(i + 1) + suffix + '.png')
+                    fig_list[10].savefig(
+                        self.outputfiles_basename + 'astr_time_AL_remove_pm_keep_par_' + str(i + 1) + suffix + '.png')
+                        
+                    # Only save across-scan plots if the data exists
+                    if self.data.get('ypos'+str(i+1)) is not None:
+                        fig_list[2].savefig(
+                            self.outputfiles_basename + 'astr_time_AC_' + str(i + 1) + suffix + '.png')
+                        fig_list[4].savefig(
+                            self.outputfiles_basename + 'astr_time_AC_remove_pm_' + str(i + 1) + suffix + '.png')
+                        fig_list[11].savefig(
+                            self.outputfiles_basename + 'astr_time_AC_remove_pm_keep_par_' + str(i + 1) + suffix + '.png')
 
                 for fig in fig_list:
-                    plt.close(fig)
+                    if fig is not None:
+                        plt.close(fig)
 
         return
 
@@ -4062,22 +4202,24 @@ class MicrolensSolver(Solver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
 
                 # Calculate the lnL for just a single filter.
                 # If no photometry
                 if len(self.map_phot_idx_to_ast_idx) == 0:
-                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=nn)
+                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=nn, scan_angle=scan_angle)
                 # If photometry
                 else:
-                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=self.map_phot_idx_to_ast_idx[nn])
+                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=self.map_phot_idx_to_ast_idx[nn],
+                                                                scan_angle=scan_angle)
                 lnL_ast_nn = lnL_ast_nn.sum()
 
                 # Calculate the chi2 and constants for just a single filter.
                 lnL_const_ast_nn = -0.5 * np.log(2.0 * math.pi * xerr ** 2)
-                lnL_const_ast_nn += -0.5 * np.log(2.0 * math.pi * yerr ** 2)
+                if yerr is not None:
+                    lnL_const_ast_nn += -0.5 * np.log(2.0 * math.pi * yerr ** 2)
                 lnL_const_ast_nn = lnL_const_ast_nn.sum()
                 chi2_ast_nn = (lnL_ast_nn - lnL_const_ast_nn) / -0.5
                 # Save to our lists
@@ -4187,15 +4329,20 @@ class MicrolensSolver(Solver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
                 # NOTE: WILL BREAK FOR LUMINOUS LENS. BREAKS FOR ASTROM AND PHOTOM??? ADD map_phot_
                 pos_out = pspl.get_astrometry(t_ast, filt_idx=nn)
 
-                chi2_ast_nn = (x - pos_out[:,0])**2/xerr**2
-                chi2_ast_nn += (y - pos_out[:,1])**2/yerr**2
+                # Model in the data frame (along-scan for 1-D Gaia data).
+                x_mod, y_mod = _model_astrometry_in_data_frame(pos_out, y,
+                                                               scan_angle)
+                chi2_ast_nn = (x - x_mod)**2/xerr**2
+                if y is not None:
+                    chi2_ast_nn += (y - y_mod)**2/yerr**2
 
                 chi2_ast_filts.append(np.nansum(chi2_ast_nn))
         else:
@@ -4237,6 +4384,11 @@ class MicrolensSolver(Solver):
 
         else:
             chi2_phot_filts = [0]
+        # Totals over the data sets.
+        chi2_phot = np.sum(chi2_phot_filts)
+        chi2_ast = np.sum(chi2_ast_filts)
+        chi2 = chi2_phot + chi2_ast
+
         if verbose:
             fmt = '{0:13s} = {1:f} '
             if pspl.photometryFlag:
@@ -4247,8 +4399,6 @@ class MicrolensSolver(Solver):
                 for ff in range(self.n_ast_sets):
                     print(fmt.format('chi2_ast' + str(ff + 1), chi2_ast_filts[ff]))
 
-            chi2 = np.sum(chi2_ast_filts) + np.sum(chi2_phot_filts)
-                
 #            print(fmt.format('chi2_phot', chi2_phot))
 #            print(fmt.format('chi2_ast', chi2_ast))
 #            print(fmt.format('chi2', chi2))
@@ -4377,13 +4527,20 @@ class MicrolensSolver(Solver):
             for nn in range(self.n_ast_sets):                        
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x_obs = self.data['xpos' + str(nn + 1)]
-                y_obs = self.data['ypos' + str(nn + 1)]
+                y_obs = self.data.get('ypos' + str(nn + 1))
                 x_err_obs = self.data['xpos_err' + str(nn + 1)]
-                y_err_obs = self.data['ypos_err' + str(nn + 1)]
+                y_err_obs = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
+                # Model in the data frame (along-scan for 1-D Gaia data).
                 pos_model = pspl.get_astrometry(t_ast, filt_idx=nn)
-                chi_x = (x_obs - pos_model[:, 0]) / x_err_obs
-                chi_y = (y_obs - pos_model[:, 1]) / y_err_obs
+                x_mod, y_mod = _model_astrometry_in_data_frame(
+                    pos_model, y_obs, scan_angle)
+                chi_x = (x_obs - x_mod) / x_err_obs
+                if y_obs is not None:
+                    chi_y = (y_obs - y_mod) / y_err_obs
+                else:
+                    chi_y = None
 
                 # Save to our lists
                 chi_x_list.append(chi_x)
@@ -4668,9 +4825,10 @@ class MicrolensSolverWeighted(MicrolensSolver):
             for i in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(i + 1)]
                 xpos = self.data['xpos' + str(i + 1)]
-                ypos = self.data['ypos' + str(i + 1)]
+                ypos = self.data.get('ypos' + str(i + 1))
                 xpos_err = self.data['xpos_err' + str(i + 1)]
-                ypos_err = self.data['ypos_err' + str(i + 1)]
+                ypos_err = self.data.get('ypos_err' + str(i + 1))
+                scan_angle = self.data.get('scan_angle' + str(i + 1))
 
                 weight = self.weights[self.n_phot_sets + i]
 
@@ -4681,7 +4839,8 @@ class MicrolensSolverWeighted(MicrolensSolver):
                     filt_idx = self.map_phot_idx_to_ast_idx[i]
 
                 lnL_ast_unwgt = model.log_likely_astrometry(
-                    t_ast, xpos, ypos, xpos_err, ypos_err, filt_idx=filt_idx
+                    t_ast, xpos, ypos, xpos_err, ypos_err, filt_idx=filt_idx,
+                    scan_angle = scan_angle
                 )
                 lnL_ast_i = lnL_ast_unwgt * weight
                 lnL_ast += lnL_ast_i
@@ -4809,16 +4968,20 @@ class MicrolensSolverHobsonWeighted(MicrolensSolver):
 
                 t_ast = self.data['t_ast' + str(i+1)]
                 x_obs = self.data['xpos' + str(i+1)]
-                y_obs = self.data['ypos' + str(i+1)]
+                y_obs = self.data.get('ypos' + str(i+1))
                 x_err_obs = self.data['xpos_err' + str(i+1)]
-                y_err_obs = self.data['ypos_err' + str(i+1)]
+                y_err_obs = self.data.get('ypos_err' + str(i+1))
+                scan_angle = self.data.get('scan_angle' + str(i+1))
+                
+                chi2_xy = model.get_chi2_astrometry(t_ast, x_obs, y_obs, x_err_obs, y_err_obs,
+                                    filt_idx=filt_idx, scan_angle=scan_angle)
 
-                nk = len(x_obs) + len(y_obs)
+                nk = len(x_obs)
+                lnL_const_standard = model.get_lnL_constant(x_err_obs)
+                if y_obs is not None:
+                    nk += len(y_obs)
+                    lnL_const_standard += model.get_lnL_constant(y_err_obs)
                 nk21 = (nk / 2.0) + 1.0
-                    
-                chi2_xy = model.get_chi2_astrometry(t_ast, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=filt_idx)
-
-                lnL_const_standard = model.get_lnL_constant(x_err_obs) + model.get_lnL_constant(y_err_obs)
                 lnL_const_hobson = scipy.special.gammaln( nk21 ) + (nk21 * np.log(2))
                 
                 # Equation 35 from Hobson
@@ -4937,14 +5100,18 @@ class MicrolensSolverHobsonWeighted(MicrolensSolver):
 
                 t_ast = self.data['t_ast' + str(i+1)]
                 x_obs = self.data['xpos' + str(i+1)]
-                y_obs = self.data['ypos' + str(i+1)]
+                y_obs = self.data.get('ypos' + str(i+1))
                 x_err_obs = self.data['xpos_err' + str(i+1)]
-                y_err_obs = self.data['ypos_err' + str(i+1)]
+                y_err_obs = self.data.get('ypos_err' + str(i+1))
+                scan_angle = self.data.get('scan_angle' + str(i+1))
 
-                nk = len(x_obs) + len(y_obs)
+                nk = len(x_obs)
+                if y_obs is not None:
+                    nk += len(y_obs)
                     
-                chi2_xy = model.get_chi2_astrometry(t_ast, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=filt_idx)
-
+                chi2_xy = model.get_chi2_astrometry(t_ast, x_obs, y_obs, x_err_obs, y_err_obs,
+                                    filt_idx=filt_idx, scan_angle=scan_angle)
+                                    
                 ak_eff = nk / chi2_xy.sum()
 
                 eff_weights = np.append(eff_weights, ak_eff)
@@ -8871,6 +9038,46 @@ def make_muS_EN_gen(param_name, t, pos, scale_factor=100.0, verbose = False, sta
         print('         ')
     return make_gen(param_name, vel_lo, vel_hi, stats_pkg=stats_pkg)
 
+
+def make_muS_EN_gen_from_pm(param_name, pm, scale_factor=100.0, verbose=False,
+                            stats_pkg='scipy'):
+    """
+    Source proper-motion prior from a measured proper motion (e.g. Gaia).
+
+    JAX-fitter twin of :func:`bagle.model_fitter.make_muS_EN_gen_from_pm`
+    (Mace Huston): a normal prior centred on the measured value with width
+    ``scale_factor`` times its uncertainty.
+
+    Parameters
+    ----------
+    param_name : str
+        Prior name (``'muS_E'`` or ``'muS_N'``).
+    pm : tuple of float
+        ``(value, uncertainty)`` in mas/yr.
+    scale_factor : float, optional
+        Prior width in units of the uncertainty.
+    verbose : bool, optional
+        Print the prior centre and width.
+    stats_pkg : str, optional
+        Distribution package (see :func:`make_norm_gen`).
+
+    Returns
+    -------
+    gen
+        Normal generator for the proper motion in mas/yr.
+    """
+    vel, vel_err = pm
+
+    if verbose:
+        print('make_muS_EN_gen_from_pm')
+        print('vel : ', vel)
+        print('vel_1sigma : ', scale_factor * vel_err)
+        print('         ')
+
+    return make_norm_gen(param_name, vel, scale_factor * vel_err,
+                         stats_pkg=stats_pkg)
+
+
 def make_muS_EN_norm_gen(param_name, t, pos, n_use=None, scale_factor=10.0, stats_pkg='scipy'):
     """Get an approximate muS search range by looking at the best fit
     straight line to the astrometry. Then allows lots of free space.
@@ -9081,7 +9288,7 @@ def split_param_filter_index1(s):
         The 1-based filter index. A trailing integer of 1 or more
         is the index, including 10 and 20. A trailing 0 is part of
         the name (``t0``, ``u0``).
-    
+
     """
     end = len(s)
     while end > 0 and s[end - 1].isdigit():
@@ -9611,7 +9818,11 @@ def plot_photometry(data, model, input_model=None, dense_time=True, residuals=Tr
     if dense_time:
         # 1 day sampling over whole range
         #mod_t = np.arange(dat_t.min(), dat_t.max(), 0.1) #end model at last photometry data point
-        mod_t = mod_t = np.arange(dat_t.min()-2000, dat_t.max()+2000, 0.1) #begin/end model +/-2000 days after last data point (for ongoing events)
+        obs_location = getattr(model, 'obsLocation', 'earth')
+        if not isinstance(obs_location, str):
+            obs_location = obs_location[filt_index]
+        mod_t = _observer_limited_plot_times(
+            dat_t, 2000, obs_location, step=0.1)
 
     else:
         mod_t = dat_t
@@ -9755,7 +9966,11 @@ def plot_photometry_gp(data, model, input_model=None, dense_time=True, residuals
     if dense_time:
         # 1 day sampling over whole range
         #mod_t = np.arange(dat_t.min(), dat_t.max(), 1)
-        mod_t = mod_t = np.arange(dat_t.min()-2000, dat_t.max()+2000, 0.1) #+/-2000 days (for ongoing events)
+        obs_location = getattr(model, 'obsLocation', 'earth')
+        if not isinstance(obs_location, str):
+            obs_location = obs_location[filt_index]
+        mod_t = _observer_limited_plot_times(
+            dat_t, 2000, obs_location, step=0.1)
     else:
         mod_t = dat_t
 
@@ -9838,6 +10053,33 @@ def plot_photometry_gp(data, model, input_model=None, dense_time=True, residuals
     else:    
         return None
 
+def _scan_frame_to_sky(along_scan, across_scan, scan_angle):
+    angle = np.deg2rad(scan_angle)
+    return (along_scan * np.sin(angle) - across_scan * np.cos(angle),
+            along_scan * np.cos(angle) + across_scan * np.sin(angle))
+
+
+def _plot_scan_error_segments(ax, x, y, al_err, scan_angle, ac_err=None,
+                              colors='k'):
+    angle = np.deg2rad(scan_angle)
+    al_vectors = np.column_stack((np.sin(angle), np.cos(angle)))
+    ac_vectors = np.column_stack((-np.cos(angle), np.sin(angle)))
+    color_array = np.asarray(colors)
+
+    for tt in range(len(x)):
+        if isinstance(colors, str) or color_array.ndim == 1:
+            color = colors
+        else:
+            color = color_array[tt]
+        for errors, vectors in ((al_err, al_vectors), (ac_err, ac_vectors)):
+            if errors is None:
+                continue
+            dx = errors[tt] * vectors[tt, 0]
+            dy = errors[tt] * vectors[tt, 1]
+            ax.plot([x[tt] - dx, x[tt] + dx],
+                    [y[tt] - dy, y[tt] + dy], color=color)
+
+
 def plot_astrometry(data, model, input_model=None, dense_time=True,
                     residuals=True, n_phot_sets=0, data_filt_index=0, filt_index=0,
                     mnest_results=None, N_traces=50, fitter=None):
@@ -9856,10 +10098,16 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     """
     #### Get the data out.
     dat_x = data['xpos' + str(data_filt_index + 1)] * 1e3
-    dat_y = data['ypos' + str(data_filt_index + 1)] * 1e3
     dat_xe = data['xpos_err' + str(data_filt_index + 1)] * 1e3
-    dat_ye = data['ypos_err' + str(data_filt_index + 1)] * 1e3
+    if data.get('ypos' + str(data_filt_index + 1)) is not None:
+        dat_y = data['ypos' + str(data_filt_index + 1)] * 1e3
+        dat_ye = data['ypos_err' + str(data_filt_index + 1)] * 1e3
+        use_dat_y = np.any(np.isfinite(dat_y))
+    else:
+        use_dat_y=False
+        dat_y, dat_ye = np.full_like(dat_x, np.nan), np.full_like(dat_x, np.nan)
     dat_t = data['t_ast' + str(data_filt_index + 1)]
+    dat_scan_angle = data.get('scan_angle' + str(data_filt_index + 1))
 
     if (dat_xe.ndim == 2 and dat_xe.shape[0] == 1):
         dat_t = dat_t.reshape(len(dat_t[0]))
@@ -9878,12 +10126,15 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     else:
         t_mod = dat_t
 
-    # Long time    
+    # Long time
     # baseline = np.max((2*(dat_t.max() - dat_t.min()), 5*model.tE))
     # longtime = np.arange(model.t0 - baseline, model.t0 + baseline, 1)
+    # Note: can't use arbitrary times for scanning telescope
     baseline = 3*(dat_t.max() - dat_t.min())
-    t_long = np.arange(t_mod.min() - baseline, t_mod.max() + baseline, 1)
-
+    obs_location = getattr(model, 'obsLocation', 'earth')
+    if not isinstance(obs_location, str):
+        obs_location = obs_location[filt_index]
+    t_long = _observer_limited_plot_times(t_mod, baseline, obs_location)
 
     #### Models
     #
@@ -9895,17 +10146,62 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     p_mod_unlens_tdat = model.get_astrometry_unlensed(dat_t, filt_idx=filt_index)
     p_mod_unlens_tmod = model.get_astrometry_unlensed(t_mod, filt_idx=filt_index)
     p_mod_unlens_tlon = model.get_astrometry_unlensed(t_long, filt_idx=filt_index)
+    
+    if dat_scan_angle is None:
+        dat_y_for_plot = dat_y
+        data_label = 'Data'
+    else:
+        scan_angle_rad = np.deg2rad(dat_scan_angle)
+        scan_sin = np.sin(scan_angle_rad)
+        scan_cos = np.cos(scan_angle_rad)
+        p_mod_lens_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(p_mod_lens_tdat[:,0],
+                            p_mod_lens_tdat[:,1], dat_scan_angle)).T
+        p_mod_unlens_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(p_mod_unlens_tdat[:,0],
+                            p_mod_unlens_tdat[:,1], dat_scan_angle)).T
+        w_unit_vector = np.column_stack((scan_sin, scan_cos))
+        z_unit_vector = np.column_stack((-scan_cos, scan_sin))
+        if use_dat_y:
+            dat_y_for_plot = dat_y
+            data_label = 'Data'
+        else:
+            dat_y_for_plot = p_mod_lens_tdat_scan[:, 1] * 1e3
+            data_label = 'Data (model AC)'
+        dat_ra = dat_x*scan_sin - dat_y_for_plot*scan_cos
+        dat_dec = dat_x*scan_cos + dat_y_for_plot*scan_sin
+
+    def plot_scan_error_segments(ax, x, y, al_err, ac_err=None, colors='k'):
+        for tt in range(len(dat_t)):
+            color = colors if isinstance(colors, str) else colors[tt]
+            for errors, unit_vectors in ((al_err, w_unit_vector),
+                                         (ac_err, z_unit_vector)):
+                if errors is None:
+                    continue
+                dx = errors[tt] * unit_vectors[tt, 0]
+                dy = errors[tt] * unit_vectors[tt, 1]
+                ax.plot([x[tt] - dx, x[tt] + dx],
+                        [y[tt] - dy, y[tt] + dy], color=color)
 
     # Input model
     if input_model != None:
         p_in_lens_tmod = input_model.get_astrometry(t_mod, filt_idx=filt_index)
         p_in_lens_tlon = input_model.get_astrometry(t_long, filt_idx=filt_index)
-        if str(model.__class__).startswith('BS'):
-            p_in_unlens_tmod = input_model.get_astrometry_unlensed(t_mod, filt_idx=filt_index)
-            p_in_unlens_tlon = input_model.get_astrometry_unlensed(t_long, filt_idx=filt_index)
+        p_in_unlens_tmod = input_model.get_astrometry_unlensed(
+            t_mod, filt_idx=filt_index)
+        p_in_unlens_tlon = input_model.get_astrometry_unlensed(
+            t_long, filt_idx=filt_index)
+            
+        if dat_scan_angle is None:
+            p_in_lens_tdat_scan = None
+            p_in_unlens_tdat_scan = None
         else:
-            p_in_unlens_tmod = input_model.get_astrometry_unlensed(t_mod)
-            p_in_unlens_tlon = input_model.get_astrometry_unlensed(t_long)
+            p_in_lens_tdat = input_model.get_astrometry(dat_t, filt_idx=filt_index)
+            p_in_unlens_tdat = input_model.get_astrometry_unlensed(
+                dat_t, filt_idx=filt_index)
+                
+            p_in_lens_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(p_in_lens_tdat[:,0],
+                            p_in_lens_tdat[:,1], dat_scan_angle)).T
+            p_in_unlens_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(p_in_unlens_tdat[:,0],
+                            p_in_unlens_tdat[:,1], dat_scan_angle)).T
 
     # Get trace models and positions if we will be plotting traces
     if mnest_results is None:
@@ -9916,18 +10212,29 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
                                    p=mnest_results['weights'],
                                    size=N_traces)
         trace_models = []
+        p_tr_lens_tdat = []
         p_tr_lens_tmod = []
         p_tr_lens_tlon = []
+        p_tr_lens_tdat_scan = []
         for idx in idx_arr:
             trace_model = fitter.get_model(mnest_results[idx])
             trace_models.append(trace_model)
+
+            pos_tr = trace_model.get_astrometry(dat_t, filt_idx=filt_index)
+            p_tr_lens_tdat.append(pos_tr)
+            if dat_scan_angle is None:
+                pos_tr_scan = None
+                pos_tr_unlens_scan = None
+            else:
+                pos_tr_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+                    pos_tr[:,0], pos_tr[:,1], dat_scan_angle)).T
+            p_tr_lens_tdat_scan.append(pos_tr_scan)
 
             pos_tr = trace_model.get_astrometry(t_mod, filt_idx=filt_index)
             p_tr_lens_tmod.append(pos_tr)
             
             pos_tr = trace_model.get_astrometry(t_long, filt_idx=filt_index)
             p_tr_lens_tlon.append(pos_tr)
-
 
     #####
     # AST FIG 1: Plot On-Sky Astrometry
@@ -9940,8 +10247,13 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
     
     # Data
-    plt.errorbar(dat_x, dat_y, xerr=dat_xe, yerr=dat_ye,
+    if dat_scan_angle is None:
+        plt.errorbar(dat_x, dat_y, xerr=dat_xe, yerr=dat_ye,
                  fmt='k.', label='Data')
+    else:
+        plt.plot(dat_ra, dat_dec, 'k.', label=data_label)
+        plot_scan_error_segments(plt.gca(), dat_ra, dat_dec, dat_xe,
+                                 dat_ye if use_dat_y else None)
 
     # Model - usually from fitter
     plt.plot(p_mod_lens_tmod[:, 0] * 1e3, p_mod_lens_tmod[:, 1] * 1e3, 'r-', label='Model')
@@ -9985,26 +10297,44 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     f1.errorbar(dat_t, dat_x, yerr=dat_xe, fmt='k.', label='Data')
     
     # Model
-    f1.plot(t_mod, p_mod_lens_tmod[:, 0] * 1e3, 'r-', label='Model')
+    if dat_scan_angle is None:
+        f1.plot(t_mod, p_mod_lens_tmod[:, 0] * 1e3, 'r-', label='Model')
+    else:
+        f1.plot(dat_t, p_mod_lens_tdat_scan[:,0] * 1e3, 'r-', label='Model')
     
     # Input Model
     if input_model != None:
-        f1.plot(t_mod, p_in_lens_tmod[:, 0] * 1e3, 'g-', label='Input Model')
-        
+        if dat_scan_angle is None:
+            f1.plot(t_mod, p_in_lens_tmod[:, 0] * 1e3, 'g-', label='Input Model')
+        else:
+            f1.plot(dat_t, p_in_lens_tdat_scan[:, 0] * 1e3, 'g-', label='Input Model')
+            
     # Trace Plots
     for tt in range(N_traces):
-        pos_tr = p_tr_lens_tmod[tt]
-        f1.plot(t_mod, pos_tr[:, 0] * 1e3,
+        if dat_scan_angle is None:
+            t_tr = t_mod
+            pos_tr = p_tr_lens_tmod[tt]
+        else:
+            t_tr = dat_t
+            pos_tr = p_tr_lens_tdat_scan[tt]
+        f1.plot(t_tr, pos_tr[:, 0] * 1e3,
                 color='c', alpha=0.5, linewidth=1, zorder=-1)
 
     f1.set_xlabel('t - t0 (days)')
-    f1.set_ylabel(r'$\Delta \alpha^*$ (mas)')
+    if dat_scan_angle is None:
+        f1.set_ylabel(r'$\Delta \alpha^*$ (mas)')
+    else:
+        f1.set_ylabel(r'$\Delta w$ (mas)')
     f1.legend()
     
     if residuals:
         f1.get_xaxis().set_visible(False)
         f1.sharex(f2)
-        f2.errorbar(dat_t, dat_x - p_mod_lens_tdat[:,0] * 1e3,
+        if dat_scan_angle is None:
+            x_resid = dat_x - p_mod_lens_tdat[:,0] * 1e3
+        else:
+            x_resid = dat_x - p_mod_lens_tdat_scan[:,0] * 1e3
+        f2.errorbar(dat_t, x_resid,
                     yerr=dat_xe, fmt='k.', alpha=0.2)
         f2.axhline(0, linestyle='--', color='r')
         f2.set_xlabel('Time (HJD)')
@@ -10024,35 +10354,53 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     else:
         f1 = plt.gca()
 
-    # Data
-    f1.errorbar(dat_t, dat_y, yerr=dat_ye, fmt='k.', label='Data')
-    
-    # Model
-    f1.plot(t_mod, p_mod_lens_tmod[:, 1] * 1e3, 'r-', label='Model')
-    
-    # Input Model
-    if input_model != None:
-        f1.plot(t_mod, p_in_lens_tmod[:, 1] * 1e3, 'g-', label='Input')
+    if use_dat_y:
+        # Data
+        f1.errorbar(dat_t, dat_y, yerr=dat_ye, fmt='k.', label='Data')
         
-    # Trace Plots
-    for tt in range(N_traces):
-        pos_tr = p_tr_lens_tmod[tt]
-        f1.plot(t_mod, pos_tr[:, 1] * 1e3,
-                color='c', alpha=0.5, linewidth=1, zorder=-1)
+        # Model
+        if dat_scan_angle is None:
+            f1.plot(t_mod, p_mod_lens_tmod[:, 1] * 1e3, 'r-', label='Model')
+        else:
+            f1.plot(dat_t, p_mod_lens_tdat_scan[:, 1] * 1e3, 'r-', label='Model')
+            
+        # Input Model
+        if input_model != None:
+            if dat_scan_angle is None:
+                f1.plot(t_mod, p_in_lens_tmod[:, 1] * 1e3, 'g-', label='Input')
+            else:
+                f1.plot(dat_t, p_in_lens_tdat_scan[:, 1] * 1e3, 'g-', label='Input')
+            
+        # Trace Plots
+        for tt in range(N_traces):
+            if dat_scan_angle is None:
+                t_tr = t_mod
+                pos_tr = p_tr_lens_tmod[tt]
+            else:
+                t_tr = dat_t
+                pos_tr = p_tr_lens_tdat_scan[tt]
+            f1.plot(t_tr, pos_tr[:, 1] * 1e3,
+                    color='c', alpha=0.5, linewidth=1, zorder=-1)
 
-    f1.set_xlabel('t - t0 (days)')
-    f1.set_ylabel(r'$\Delta \delta$ (mas)')
-    f1.legend()
+        f1.set_xlabel('t - t0 (days)')
+        if dat_scan_angle is None:
+            f1.set_ylabel(r'$\Delta \delta$ (mas)')
+        else:
+            f1.set_ylabel(r'$\Delta z$ (mas)')
+        f1.legend()
 
-    if residuals:
-        f1.get_xaxis().set_visible(False)
-        f1.sharex(f2)
-        f2.errorbar(dat_t,
-                    dat_y - p_mod_lens_tdat[:,1] * 1e3,
-                    yerr=dat_ye, fmt='k.', alpha=0.2)
-        f2.axhline(0, linestyle='--', color='r')
-        f2.set_xlabel('Time (HJD)')
-        f2.set_ylabel('Obs - Mod')
+        if residuals:
+            f1.get_xaxis().set_visible(False)
+            f1.sharex(f2)
+            if dat_scan_angle is None:
+                y_resid = dat_y - p_mod_lens_tdat[:,1] * 1e3
+            else:
+                y_resid = dat_y - p_mod_lens_tdat_scan[:,1] * 1e3
+            f2.errorbar(dat_t, y_resid,
+                        yerr=dat_ye, fmt='k.', alpha=0.2)
+            f2.axhline(0, linestyle='--', color='r')
+            f2.set_xlabel('Time (HJD)')
+            f2.set_ylabel('Obs - Mod')
 
     #####
     # Remove the unlensed motion (proper motion)
@@ -10063,15 +10411,31 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     # Make the model unlensed points matched to the data.
 
     # Data
-    x_mod_tdat = p_mod_unlens_tdat[:, 0]
-    y_mod_tdat = p_mod_unlens_tdat[:, 1]
-    x_no_pm = data['xpos' + str(data_filt_index + 1)] - x_mod_tdat
-    y_no_pm = data['ypos' + str(data_filt_index + 1)] - y_mod_tdat
+    if dat_scan_angle is None:
+        x_mod_tdat = p_mod_unlens_tdat[:, 0]
+        y_mod_tdat = p_mod_unlens_tdat[:, 1]
+    else:
+        x_mod_tdat = p_mod_unlens_tdat_scan[:, 0]
+        y_mod_tdat = p_mod_unlens_tdat_scan[:, 1]
+    x_no_pm = dat_x/1e3 - x_mod_tdat
+    y_no_pm = dat_y_for_plot/1e3 - y_mod_tdat
+    if dat_scan_angle is None:
+        x_no_pm_sky, y_no_pm_sky = x_no_pm, y_no_pm
+    else:
+        x_no_pm_sky, y_no_pm_sky = fconv.convert_astrometry_to_scan_frame(
+            x_no_pm, y_no_pm, dat_scan_angle, inverse=True)
 
     # Dense sampled model
     dp_tmod_unlens = p_mod_lens_tmod - p_mod_unlens_tmod
-    x_mod_no_pm = dp_tmod_unlens[:, 0]
-    y_mod_no_pm = dp_tmod_unlens[:, 1]
+    if dat_scan_angle is None:
+        x_mod_no_pm = dp_tmod_unlens[:, 0]
+        y_mod_no_pm = dp_tmod_unlens[:, 1]
+    else:
+        dp_tdat_unlens = p_mod_lens_tdat_scan - p_mod_unlens_tdat_scan
+        x_mod_no_pm = dp_tdat_unlens[:, 0]
+        y_mod_no_pm = dp_tdat_unlens[:, 1]
+    x_mod_no_pm_sky_tmod = dp_tmod_unlens[:, 0]
+    y_mod_no_pm_sky_tmod = dp_tmod_unlens[:, 1]
 
     # Long time sampled model
     dp_tmod_unlens_longtime = p_mod_lens_tlon - p_mod_unlens_tlon
@@ -10080,9 +10444,14 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
 
     # Make the dense sampled model for the same plot for INPUT model
     if input_model != None:
-        dp_tmod_unlens_in = p_in_lens_tmod - p_mod_unlens_tmod
-        x_mod_no_pm_in = dp_tmod_unlens_in[:, 0]
-        y_mod_no_pm_in = dp_tmod_unlens_in[:, 1]
+        if dat_scan_angle is None:
+            dp_tmod_unlens_in = p_in_lens_tmod - p_mod_unlens_tmod
+            x_mod_no_pm_in = dp_tmod_unlens_in[:, 0]
+            y_mod_no_pm_in = dp_tmod_unlens_in[:, 1]
+        else:
+            dp_tdat_unlens_in = p_in_lens_tdat_scan - p_in_unlens_tdat_scan
+            x_mod_no_pm_in = dp_tdat_unlens_in[:, 0]
+            y_mod_no_pm_in = dp_tdat_unlens_in[:, 1]
 
     if (x_no_pm.ndim == 2 and x_no_pm.shape[0] == 1):
         x_no_pm = x_no_pm.reshape(len(x_no_pm[0]))
@@ -10106,20 +10475,34 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
                  yerr=dat_xe, fmt='k.', label='Data')
 
     # plot model
-    plt.plot(t_mod, x_mod_no_pm * 1e3, 'r-', label='Model')
+    if dat_scan_angle is None:
+        plt.plot(t_mod, x_mod_no_pm * 1e3, 'r-', label='Model')
+    else:
+        plt.plot(dat_t, x_mod_no_pm * 1e3, 'r-', label='Model')
 
     # Trace models
     for tt in range(N_traces):
-        pos_no_pm_tr = p_tr_lens_tmod[tt] - p_mod_unlens_tmod
-        plt.plot(t_mod, pos_no_pm_tr[:, 0] * 1e3,
+        if dat_scan_angle is None:
+            pos_no_pm_tr = p_tr_lens_tmod[tt] - p_mod_unlens_tmod
+            plt.plot(t_mod, pos_no_pm_tr[:, 0] * 1e3,
+                color='c', alpha=0.5, linewidth=1, zorder=-1)
+        else:
+            pos_no_pm_tr = p_tr_lens_tdat_scan[tt] - p_mod_unlens_tdat_scan
+            plt.plot(dat_t, pos_no_pm_tr[:, 0] * 1e3,
                 color='c', alpha=0.5, linewidth=1, zorder=-1)
 
     # Input model
     if input_model != None:
-        plt.plot(t_mod, x_mod_no_pm_in * 1e3, 'g-', label='Input')
+        if dat_scan_angle is None:
+            plt.plot(t_mod, x_mod_no_pm_in * 1e3, 'g-', label='Input')
+        else:
+            plt.plot(dat_t, x_mod_no_pm_in * 1e3, 'g-', label='Input')
         
     plt.xlabel('t - t0 (days)')
-    plt.ylabel(r'$\Delta \alpha^*$ - $\Delta \alpha^*_{unlensed}$ (mas)')
+    if dat_scan_angle is None:
+        plt.ylabel(r'$\Delta \alpha^*$ - $\Delta \alpha^*_{unlensed}$ (mas)')
+    else:
+        plt.ylabel(r'$\Delta w$ - $\Delta w_{unlensed}$ (mas)')
     plt.legend()
 
     ##### AST FIG 5: Setup Y - PM vs. t figure
@@ -10130,22 +10513,37 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
 
     # Data
     plt.errorbar(dat_t, y_no_pm * 1e3,
-                 yerr=dat_ye, fmt='k.', label='Data')
+                 yerr=dat_ye if use_dat_y else None,
+                 fmt='k.', label=data_label)
     # Model
-    plt.plot(t_mod, y_mod_no_pm * 1e3, 'r-', label='Model')
+    if dat_scan_angle is None:
+        plt.plot(t_mod, y_mod_no_pm * 1e3, 'r-', label='Model')
+    else:
+        plt.plot(dat_t, y_mod_no_pm * 1e3, 'r-', label='Model')
 
     # Trace models
     for tt in range(N_traces):
-        pos_no_pm_tr = p_tr_lens_tmod[tt] - p_mod_unlens_tmod
-        plt.plot(t_mod, pos_no_pm_tr[:, 1] * 1e3,
+        if dat_scan_angle is None:
+            pos_no_pm_tr = p_tr_lens_tmod[tt] - p_mod_unlens_tmod
+            plt.plot(t_mod, pos_no_pm_tr[:, 1] * 1e3,
+                color='c', alpha=0.5, linewidth=1, zorder=-1)
+        else:
+            pos_no_pm_tr = p_tr_lens_tdat_scan[tt] - p_mod_unlens_tdat_scan
+            plt.plot(dat_t, pos_no_pm_tr[:, 1] * 1e3,
                 color='c', alpha=0.5, linewidth=1, zorder=-1)
 
     # Input model
     if input_model != None:
-        plt.plot(t_mod, y_mod_no_pm_in * 1e3, 'g-', label='Input')
+        if dat_scan_angle is None:
+            plt.plot(t_mod, y_mod_no_pm_in * 1e3, 'g-', label='Input')
+        else:
+            plt.plot(dat_t, y_mod_no_pm_in * 1e3, 'g-', label='Input')
         
     plt.xlabel('t - t0 (days)')
-    plt.ylabel(r'$\Delta \delta$ - $\Delta \delta_{unlensed}$ (mas)')
+    if dat_scan_angle is None:
+        plt.ylabel(r'$\Delta \delta$ - $\Delta \delta_{unlensed}$ (mas)')
+    else:
+        plt.ylabel(r'$\Delta z$ - $\Delta z_{unlensed}$ (mas)')
     plt.legend()
 
     ##### AST FIG 6: Setup X - PM vs. Y - PM
@@ -10155,13 +10553,19 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
 
     # Data
-    plt.scatter(x_no_pm * 1e3, y_no_pm * 1e3, c=dat_t,
+    plt.scatter(x_no_pm_sky * 1e3, y_no_pm_sky * 1e3, c=dat_t,
                 cmap=cmap, norm=norm, s=5)
-    plt.errorbar(x_no_pm * 1e3, y_no_pm * 1e3,
-                 xerr=dat_xe, yerr=dat_ye,
-                 fmt='none', ecolor=smap.to_rgba(dat_t))
+    if dat_scan_angle is None:
+        plt.errorbar(x_no_pm_sky * 1e3, y_no_pm_sky * 1e3,
+                     xerr=dat_xe, yerr=dat_ye,
+                     fmt='none', ecolor=smap.to_rgba(dat_t))
+    else:
+        plot_scan_error_segments(plt.gca(), x_no_pm_sky * 1e3,
+                                 y_no_pm_sky * 1e3, dat_xe,
+                                 dat_ye if use_dat_y else None,
+                                 colors=smap.to_rgba(dat_t))
     # Model
-    plt.scatter(x_mod_no_pm * 1e3, y_mod_no_pm * 1e3, c=t_mod, cmap=cmap,
+    plt.scatter(x_mod_no_pm_sky_tmod * 1e3, y_mod_no_pm_sky_tmod * 1e3, c=t_mod, cmap=cmap,
                 norm=norm)
 
     # Trace models
@@ -10187,9 +10591,13 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
 
     # Data
-    plt.errorbar(dat_x, dat_y,
-                 xerr=dat_xe, yerr=dat_ye,
-                 fmt='k.', label='Data')
+    if dat_scan_angle is None:
+        plt.errorbar(dat_x, dat_y, xerr=dat_xe, yerr=dat_ye,
+                     fmt='k.', label='Data')
+    else:
+        plt.plot(dat_ra, dat_dec, 'k.', label=data_label)
+        plot_scan_error_segments(plt.gca(), dat_ra, dat_dec, dat_xe,
+                                 dat_ye if use_dat_y else None)
 
     # Model
     plt.plot(p_mod_lens_tlon[:, 0] * 1e3, p_mod_lens_tlon[:, 1] * 1e3, 'r-', label='Model')
@@ -10242,8 +10650,9 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
 
     # Data
-    plt.errorbar(dat_t, y_no_pm * 1e3,
-                 yerr=dat_ye, fmt='k.', label='Data')
+    plt.errorbar(dat_t, y_no_pm_sky * 1e3,
+                 yerr=dat_ye if use_dat_y else None,
+                 fmt='k.', label=data_label)
     
     # Model
     plt.plot(t_long, y_mod_no_pm_longtime * 1e3, 'r-', label='Model')
@@ -10258,7 +10667,15 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.ylabel(r'$\Delta \delta$ (mas) - $\Delta \delta_{unlensed}$')
     plt.legend()
 
-    # Astrometry on sky, proper motion removed, in Color-time    
+    if dat_scan_angle is None:
+        pass
+    else:
+        plt.close(fig_list[7])
+        plt.close(fig_list[8])
+        fig_list[7] = None
+        fig_list[8] = None
+
+    # Astrometry on sky, proper motion removed, in Color-time
     # Prep some colorbar stuff
     cmap = plt.cm.viridis
     norm = plt.Normalize(vmin=t_long.min(), vmax=t_long.max())
@@ -10272,11 +10689,17 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
 
     # Data
-    plt.scatter(x_no_pm * 1e3, y_no_pm * 1e3, c=dat_t,
+    plt.scatter(x_no_pm_sky * 1e3, y_no_pm_sky * 1e3, c=dat_t,
                 cmap=cmap, norm=norm, s=5)
-    plt.errorbar(x_no_pm * 1e3, y_no_pm * 1e3,
-                 xerr=dat_xe, yerr=dat_ye,
-                 fmt='none', ecolor=smap.to_rgba(dat_t))
+    if dat_scan_angle is None:
+        plt.errorbar(x_no_pm_sky * 1e3, y_no_pm_sky * 1e3,
+                     xerr=dat_xe, yerr=dat_ye,
+                     fmt='none', ecolor=smap.to_rgba(dat_t))
+    else:
+        plot_scan_error_segments(plt.gca(), x_no_pm_sky * 1e3,
+                                 y_no_pm_sky * 1e3, dat_xe,
+                                 dat_ye if use_dat_y else None,
+                                 colors=smap.to_rgba(dat_t))
     plt.colorbar()
 
     # model
@@ -10294,12 +10717,134 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.xlabel(r'$\Delta \alpha^*$ (mas) - $\Delta \alpha^*_{unlensed}$')
     plt.ylabel(r'$\Delta \delta$ (mas) - $\Delta \delta_{unlensed}$')
 
+    #####
+    # Proper motion subtracted, parallax kept (and lensing kept).
+    # Unlike the "remove_pm" / unlensed-subtracted panels above (which remove
+    # PM + parallax), subtract only the no-parallax unlensed trajectory.
+    #####
+    p_linear_tdat = model.get_astrometry_unlensed_noparallax(dat_t, filt_idx=filt_index)
+    if dat_scan_angle is None:
+        x_keep_par = data['xpos' + str(data_filt_index + 1)] - p_linear_tdat[:, 0]
+        y_keep_par = data['ypos' + str(data_filt_index + 1)] - p_linear_tdat[:, 1]
+    else:
+        p_linear_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+            p_linear_tdat[:, 0], p_linear_tdat[:, 1], dat_scan_angle)).T
+        x_keep_par = data['xpos' + str(data_filt_index + 1)] - p_linear_tdat_scan[:, 0]
+        if use_dat_y:
+            y_keep_par = data['ypos' + str(data_filt_index + 1)] - p_linear_tdat_scan[:, 1]
+        else:
+            y_keep_par = np.full_like(x_keep_par, np.nan)
+
+    if (x_keep_par.ndim == 2 and x_keep_par.shape[0] == 1):
+        x_keep_par = x_keep_par.reshape(len(x_keep_par[0]))
+        y_keep_par = y_keep_par.reshape(len(y_keep_par[0]))
+
+    if dat_scan_angle is None:
+        p_mod_keep_par_tmod = model.get_astrometry_pm_removed(t_mod, filt_idx=filt_index)
+        p_mod_keep_par_tdat_scan = None
+    else:
+        p_mod_keep_par_tmod = None
+        p_mod_keep_par_tdat = model.get_astrometry_pm_removed(dat_t, filt_idx=filt_index)
+        p_mod_keep_par_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+            p_mod_keep_par_tdat[:, 0], p_mod_keep_par_tdat[:, 1], dat_scan_angle)).T
+    if input_model is not None:
+        if dat_scan_angle is None:
+            p_in_keep_par_tmod = input_model.get_astrometry_pm_removed(t_mod, filt_idx=filt_index)
+            p_in_keep_par_tdat_scan = None
+        else:
+            p_in_keep_par_tmod = None
+            p_in_keep_par_tdat = input_model.get_astrometry_pm_removed(dat_t, filt_idx=filt_index)
+            p_in_keep_par_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+                p_in_keep_par_tdat[:, 0], p_in_keep_par_tdat[:, 1], dat_scan_angle)).T
+
+    p_tr_keep_par_tmod = []
+    p_tr_keep_par_tdat_scan = []
+    for tt in range(N_traces):
+        if dat_scan_angle is None:
+            trace_keep_par_tmod = trace_models[tt].get_astrometry_pm_removed(t_mod, filt_idx=filt_index)
+            p_tr_keep_par_tmod.append(trace_keep_par_tmod)
+            p_tr_keep_par_tdat_scan.append(None)
+        else:
+            p_tr_keep_par_tmod.append(None)
+            trace_keep_par_tdat = trace_models[tt].get_astrometry_pm_removed(dat_t, filt_idx=filt_index)
+            p_tr_keep_par_tdat_scan.append(np.array(fconv.convert_astrometry_to_scan_frame(
+                trace_keep_par_tdat[:, 0], trace_keep_par_tdat[:, 1], dat_scan_angle)).T)
+
+    # AST FIG 11: RA vs time -- PM removed, parallax kept
+    plt.close(n_phot_sets + 11)
+    fig = plt.figure(n_phot_sets + 11, figsize=(10, 10))  # PLOT 11
+    fig_list.append(fig)
+    plt.clf()
+
+    plt.errorbar(dat_t, x_keep_par * 1e3,
+                 yerr=dat_xe, fmt='k.', label='Data')
+    if dat_scan_angle is None:
+        plt.plot(t_mod, p_mod_keep_par_tmod[:, 0] * 1e3, 'r-', label='Model')
+    else:
+        plt.plot(dat_t, p_mod_keep_par_tdat_scan[:, 0] * 1e3, 'r-', label='Model')
+
+    for tt in range(N_traces):
+        if dat_scan_angle is None:
+            plt.plot(t_mod, p_tr_keep_par_tmod[tt][:, 0] * 1e3,
+                     color='c', alpha=0.5, linewidth=1, zorder=-1)
+        else:
+            plt.plot(dat_t, p_tr_keep_par_tdat_scan[tt][:, 0] * 1e3,
+                     color='c', alpha=0.5, linewidth=1, zorder=-1)
+
+    if input_model is not None:
+        if dat_scan_angle is None:
+            plt.plot(t_mod, p_in_keep_par_tmod[:, 0] * 1e3, 'g-', label='Input')
+        else:
+            plt.plot(dat_t, p_in_keep_par_tdat_scan[:, 0] * 1e3, 'g-', label='Input')
+
+    plt.xlabel('t - t0 (days)')
+    if dat_scan_angle is None:
+        plt.ylabel(r'$\Delta \alpha^*$ - linear PM (mas)')
+    else:
+        plt.ylabel(r'$\Delta w$ - linear PM (mas)')
+    plt.legend()
+
+    # AST FIG 12: Dec vs time -- PM removed, parallax kept
+    plt.close(n_phot_sets + 12)
+    fig = plt.figure(n_phot_sets + 12, figsize=(10, 10))  # PLOT 12
+    fig_list.append(fig)
+    plt.clf()
+
+    if use_dat_y:
+        plt.errorbar(dat_t, y_keep_par * 1e3,
+                     yerr=dat_ye, fmt='k.', label='Data')
+    if dat_scan_angle is None:
+        plt.plot(t_mod, p_mod_keep_par_tmod[:, 1] * 1e3, 'r-', label='Model')
+    else:
+        plt.plot(dat_t, p_mod_keep_par_tdat_scan[:, 1] * 1e3, 'r-', label='Model')
+
+    for tt in range(N_traces):
+        if dat_scan_angle is None:
+            plt.plot(t_mod, p_tr_keep_par_tmod[tt][:, 1] * 1e3,
+                     color='c', alpha=0.5, linewidth=1, zorder=-1)
+        else:
+            plt.plot(dat_t, p_tr_keep_par_tdat_scan[tt][:, 1] * 1e3,
+                     color='c', alpha=0.5, linewidth=1, zorder=-1)
+
+    if input_model is not None:
+        if dat_scan_angle is None:
+            plt.plot(t_mod, p_in_keep_par_tmod[:, 1] * 1e3, 'g-', label='Input')
+        else:
+            plt.plot(dat_t, p_in_keep_par_tdat_scan[:, 1] * 1e3, 'g-', label='Input')
+
+    plt.xlabel('t - t0 (days)')
+    if dat_scan_angle is None:
+        plt.ylabel(r'$\Delta \delta$ - linear PM (mas)')
+    else:
+        plt.ylabel(r'$\Delta z$ - linear PM (mas)')
+    plt.legend()
+
     return fig_list
 
 
 
 def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
-    """Astrometry on the sky in all available filters. 
+    """Astrometry on the sky in all available filters.
     """
     # Setup all the figures
     N_figures = 6
@@ -10315,7 +10860,7 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     #
     # Decide if we sample the models at a denser time, or just the
     # same times as the measurements.
-    t_dat = []  # Temporary to get all times. 
+    t_dat = []  # Temporary to get all times.
     for ff in range(fitter.n_ast_sets):
         t_dat = np.append(t_dat, data['t_ast' + str(ff + 1)].tolist())
     tdat_min = t_dat.min()
@@ -10347,6 +10892,10 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     p_mod_lens_tmod = []
     p_mod_unlens_tdat = []
     p_mod_unlens_tmod = []
+    scan_angles = []
+    p_dat_scan = []
+    p_mod_lens_tdat_scan = []
+    p_mod_unlens_tdat_scan = []
     p_mod_pm_tdat = []
     p_mod_pm_tmod = []
 
@@ -10355,28 +10904,71 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
         dd = str(ff_dat)
 
         # Data
-        t_dat.append( np.array(data['t_ast' + dd]) )
-        p_dat.append(  np.array([data['xpos' + dd],     data['ypos' + dd]]).T * 1e3 )
-        pe_dat.append( np.array([data['xpos_err' + dd], data['ypos_err' + dd]]).T * 1e3 )
+        t_dat_i = np.asarray(data['t_ast' + dd])
+        t_dat.append(t_dat_i)
+        x_dat = np.asarray(data['xpos' + dd]) * 1e3
+        x_err = np.asarray(data['xpos_err' + dd]) * 1e3
+        y_values = data.get('ypos' + dd)
+        y_errors = data.get('ypos_err' + dd)
+        scan_angle = data.get('scan_angle' + dd)
+        if scan_angle is None:
+            scan_angles.append(None)
+            y_dat = np.asarray(y_values) * 1e3
+            y_err = np.asarray(y_errors) * 1e3
+            p_dat.append(np.column_stack((x_dat, y_dat)))
+            pe_dat.append(np.column_stack((x_err, y_err)))
+            p_dat_scan.append(None)
+            p_mod_lens_tdat_scan.append(None)
+            p_mod_unlens_tdat_scan.append(None)
+        else:
+            scan_angle = np.asarray(scan_angle)
+            scan_angles.append(scan_angle)
+            if y_values is None:
+                y_dat = None
+                y_err = None
+            else:
+                y_dat = np.asarray(y_values) * 1e3
+                y_err = np.asarray(y_errors) * 1e3
+            pe_dat.append((x_err, y_err))
+            p_dat_scan.append((x_dat, y_dat))
+            p_dat.append(None)
 
         # Model lensed astrometry
         p_mod_lens_tdat.append( model.get_astrometry(t_dat[ff], filt_idx=ff_mod) * 1e3 )
         p_mod_lens_tmod.append( model.get_astrometry(t_mod, filt_idx=ff_mod) * 1e3 )
 
         # Model unlensed astrometry
-        if str(model.__class__).startswith('BS'):
-            # Binary sources have filter dependent unlensed astrometry.
-            p_mod_unlens_tdat.append( model.get_astrometry_unlensed(t_dat[ff], filt_idx=ff_mod) * 1e3 )
-            p_mod_unlens_tmod.append( model.get_astrometry_unlensed(t_mod, filt_idx=ff_mod) * 1e3 )
-        else:
-            p_mod_unlens_tdat.append(
-                model.get_astrometry_unlensed(t_dat[ff], filt_idx=ff_mod) * 1e3
-            )
-            p_mod_unlens_tmod.append(
-                model.get_astrometry_unlensed(t_mod, filt_idx=ff_mod) * 1e3
-            )
+        p_mod_unlens_tdat.append(
+            model.get_astrometry_unlensed(t_dat[ff], filt_idx=ff_mod) * 1e3
+        )
+        p_mod_unlens_tmod.append(
+            model.get_astrometry_unlensed(t_mod, filt_idx=ff_mod) * 1e3
+        )
 
-            
+        if scan_angle is None:
+            p_mod_lens_tdat_scan.append(None)
+            p_mod_unlens_tdat_scan.append(None)
+        else:
+            model_lens_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+                p_mod_lens_tdat[ff][:, 0], p_mod_lens_tdat[ff][:, 1],
+                scan_angle)).T
+            model_unlens_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+                p_mod_unlens_tdat[ff][:, 0], p_mod_unlens_tdat[ff][:, 1],
+                scan_angle)).T
+            if y_dat is None:
+                y_dat = model_lens_scan[:, 1]
+                p_dat_scan[-1] = (x_dat, y_dat)
+            p_dat[-1] = np.column_stack(_scan_frame_to_sky(
+                x_dat, y_dat, scan_angle))
+            p_mod_lens_tdat_scan.append(model_lens_scan)
+            p_mod_unlens_tdat_scan.append(model_unlens_scan)
+
+    if any(scan_angle is not None for scan_angle in scan_angles):
+        warnings.warn(
+            'Scan-angle datasets are shown in the sky-coordinate plots but '
+            'omitted from the multi-filter versus-time plots.',
+            UserWarning, stacklevel=2)
+
     # Setup colors for each astrometry filter.
     norm = plt.Normalize()
     # colors = plt.cm.jet(np.linspace(0, 1, fitter.n_ast_sets))
@@ -10389,16 +10981,24 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     
 
     #####
-    # Plot On-Sky Astrometry 
+    # Plot On-Sky Astrometry
     #####
     fig = fig_list[0]
     ax = fig.gca()
     for ff in range(fitter.n_ast_sets):
         # Data
-        ax.errorbar(p_dat[ff][:, 0], p_dat[ff][:, 1],
-                     xerr=pe_dat[ff][:, 0], yerr=pe_dat[ff][:, 1],
-                     color=colors[ff], marker=markers[ff], ls='none',
-                     label=f'Data {ff+1}')
+        if scan_angles[ff] is None:
+            ax.errorbar(p_dat[ff][:, 0], p_dat[ff][:, 1],
+                         xerr=pe_dat[ff][:, 0], yerr=pe_dat[ff][:, 1],
+                         color=colors[ff], marker=markers[ff], ls='none',
+                         label=f'Data {ff+1}')
+        else:
+            ax.plot(p_dat[ff][:, 0], p_dat[ff][:, 1], color=colors[ff],
+                    marker=markers[ff], ls='none', label=f'Data {ff+1}')
+            al_err, ac_err = pe_dat[ff]
+            _plot_scan_error_segments(
+                ax, p_dat[ff][:, 0], p_dat[ff][:, 1], al_err,
+                scan_angles[ff], ac_err=ac_err, colors=colors[ff])
 
         # Model - usually from fitter
         ax.plot(p_mod_lens_tmod[ff][:, 0], p_mod_lens_tmod[ff][:, 1],
@@ -10421,20 +11021,19 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     f2 = fig.add_axes([0.15, 0.1, 0.8, 0.2])
 
     for ff in range(fitter.n_ast_sets):
-        # Data
-        f1.errorbar(t_dat[ff], p_dat[ff][:, 0], yerr=pe_dat[ff][:, 0],
-                    linestyle='none', marker=markers[ff], color=colors[ff],
-                    label=f'Data {ff+1}')
-    
-        # Model
-        f1.plot(t_mod, p_mod_lens_tmod[ff][:, 0],
-                linestyle='-', marker=None, color=colors[ff],
-                label=f'Model {ff+1}')
-
-        # Residuals
-        f2.errorbar(t_dat[ff], p_dat[ff][:, 0] - p_mod_lens_tdat[ff][:,0],
-                    yerr=pe_dat[ff][:, 0],
-                    linestyle='none', marker=markers[ff], color=colors[ff])
+        if scan_angles[ff] is not None:
+            continue
+        data_x = p_dat[ff][:, 0]
+        err_x = pe_dat[ff][:, 0]
+        model_x = p_mod_lens_tdat[ff][:, 0]
+        model_x_dense = p_mod_lens_tmod[ff][:, 0]
+        f1.errorbar(t_dat[ff], data_x, yerr=err_x,
+                linestyle='none', marker=markers[ff], color=colors[ff],
+                label=f'Data {ff+1}')
+        f1.plot(t_mod, model_x_dense, linestyle='-', marker=None,
+            color=colors[ff], label=f'Model {ff+1}')
+        f2.errorbar(t_dat[ff], data_x - model_x, yerr=err_x,
+                linestyle='none', marker=markers[ff], color=colors[ff])
         
     
     f1.set_xlabel('t - t0 (days)')
@@ -10453,20 +11052,19 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     f2 = fig.add_axes([0.15, 0.1, 0.8, 0.2])
 
     for ff in range(fitter.n_ast_sets):
-        # Data
-        f1.errorbar(t_dat[ff], p_dat[ff][:, 1], yerr=pe_dat[ff][:, 1],
-                    linestyle='none', marker=markers[ff], color=colors[ff],
-                    label=f'Data {ff+1}')
-    
-        # Model
-        f1.plot(t_mod, p_mod_lens_tmod[ff][:, 1],
-                    linestyle='-', marker=None, color=colors[ff],
-                    label=f'Model {ff+1}')
-
-        # Residuals
-        f2.errorbar(t_dat[ff], p_dat[ff][:, 1] - p_mod_lens_tdat[ff][:,1],
-                    yerr=pe_dat[ff][:, 1],
-                    linestyle='none', marker=markers[ff], color=colors[ff])
+        if scan_angles[ff] is not None:
+            continue
+        data_y = p_dat[ff][:, 1]
+        err_y = pe_dat[ff][:, 1]
+        model_y = p_mod_lens_tdat[ff][:, 1]
+        model_y_dense = p_mod_lens_tmod[ff][:, 1]
+        f1.errorbar(t_dat[ff], data_y, yerr=err_y,
+                linestyle='none', marker=markers[ff], color=colors[ff],
+                label=f'Data {ff+1}')
+        f1.plot(t_mod, model_y_dense, linestyle='-', marker=None,
+            color=colors[ff], label=f'Model {ff+1}')
+        f2.errorbar(t_dat[ff], data_y - model_y, yerr=err_y,
+                linestyle='none', marker=markers[ff], color=colors[ff])
             
         
     f1.set_xlabel('t - t0 (days)')
@@ -10491,16 +11089,16 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     ax = fig.gca()
 
     for ff in range(fitter.n_ast_sets):
-        # Plot data
-        ax.errorbar(t_dat[ff], p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0],
-                     yerr=pe_dat[ff][:, 0],
-                     linestyle='none', marker=markers[ff], color=colors[ff],
-                     label=f'Data {ff+1}')
-
-        # plot model
-        ax.plot(t_mod, p_mod_lens_tmod[ff][:, 0] - p_mod_unlens_tmod[ff][:, 0],
-                 linestyle='-', marker=None, color=colors[ff],
-                 label=f'Model {ff+1}')
+        if scan_angles[ff] is not None:
+            continue
+        data_x = p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0]
+        err_x = pe_dat[ff][:, 0]
+        model_x = p_mod_lens_tmod[ff][:, 0] - p_mod_unlens_tmod[ff][:, 0]
+        ax.errorbar(t_dat[ff], data_x, yerr=err_x,
+                    linestyle='none', marker=markers[ff], color=colors[ff],
+                    label=f'Data {ff+1}')
+        ax.plot(t_mod, model_x, linestyle='-', marker=None,
+                color=colors[ff], label=f'Model {ff+1}')
 
     ax.set_xlabel('t - t0 (days)')
     ax.set_ylabel(r'$\Delta \alpha^*$ - $\Delta \alpha^*_{unlensed}$ (mas)')
@@ -10511,16 +11109,16 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     ax = fig.gca()
 
     for ff in range(fitter.n_ast_sets):
-        # Plot data
-        ax.errorbar(t_dat[ff], p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1],
-                     yerr=pe_dat[ff][:, 1],
-                     linestyle='none', marker=markers[ff], color=colors[ff],
-                     label=f'Data {ff+1}')
-
-        # plot model
-        ax.plot(t_mod, p_mod_lens_tmod[ff][:, 1] - p_mod_unlens_tmod[ff][:, 1],
-                 linestyle='-', marker=None, color=colors[ff],
-                 label=f'Model {ff+1}')
+        if scan_angles[ff] is not None:
+            continue
+        data_y = p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1]
+        err_y = pe_dat[ff][:, 1]
+        model_y = p_mod_lens_tmod[ff][:, 1] - p_mod_unlens_tmod[ff][:, 1]
+        ax.errorbar(t_dat[ff], data_y, yerr=err_y,
+                    linestyle='none', marker=markers[ff], color=colors[ff],
+                    label=f'Data {ff+1}')
+        ax.plot(t_mod, model_y, linestyle='-', marker=None,
+                color=colors[ff], label=f'Model {ff+1}')
 
     ax.set_xlabel('t - t0 (days)')
     ax.set_ylabel(r'$\Delta \delta$ - $\Delta \delta_{unlensed}$ (mas)')
@@ -10539,15 +11137,21 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
         smap.set_array([])
                 
         # Data
-        cc = ax.scatter(p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0],
-                   p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1],
+        data_x = p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0]
+        data_y = p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1]
+        cc = ax.scatter(data_x, data_y,
                    c=t_dat[ff], marker=markers[ff],
                    cmap=cmap, norm=norm, s=50,
                      label=f'Data {ff+1}')
-        ax.errorbar(p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0],
-                     p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1],                        
-                     xerr=pe_dat[ff][:, 0], yerr=pe_dat[ff][:, 1],
-                     fmt='none', ecolor=smap.to_rgba(t_dat[ff]), alpha=alphas[ff])
+        if scan_angles[ff] is None:
+            ax.errorbar(data_x, data_y, xerr=pe_dat[ff][:, 0],
+                        yerr=pe_dat[ff][:, 1], fmt='none',
+                        ecolor=smap.to_rgba(t_dat[ff]), alpha=alphas[ff])
+        else:
+            al_err, ac_err = pe_dat[ff]
+            _plot_scan_error_segments(
+                ax, data_x, data_y, al_err, scan_angles[ff], ac_err=ac_err,
+                colors=smap.to_rgba(t_dat[ff]))
         
         # Model
         points = np.array([p_mod_lens_tmod[ff][:, 0] - p_mod_unlens_tmod[ff][:, 0],
@@ -10573,195 +11177,223 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     return fig_list
 
 def plot_astrometry_on_sky(data, model, data_filt_index=0):
-    #### Get the data out.
-    dat_x = data['xpos' + str(data_filt_index + 1)] * 1e3
-    dat_y = data['ypos' + str(data_filt_index + 1)] * 1e3
-    dat_xe = data['xpos_err' + str(data_filt_index + 1)] * 1e3
-    dat_ye = data['ypos_err' + str(data_filt_index + 1)] * 1e3
-    dat_t = data['t_ast' + str(data_filt_index + 1)]
+    suff = str(data_filt_index + 1)
+    dat_t = data['t_ast' + suff]
+    dat_x = data['xpos' + suff] * 1e3
+    dat_xe = data['xpos_err' + suff] * 1e3
+    dat_y_raw = data.get('ypos' + suff)
+    dat_ye_raw = data.get('ypos_err' + suff)
+    scan_angle = data.get('scan_angle' + suff)
 
-    if (dat_xe.ndim == 2 and dat_xe.shape[0] == 1):
+    if (np.ndim(dat_xe) == 2 and dat_xe.shape[0] == 1):
         dat_t = dat_t.reshape(len(dat_t[0]))
         dat_x = dat_x.reshape(len(dat_x[0]))
-        dat_y = dat_y.reshape(len(dat_y[0]))
         dat_xe = dat_xe.reshape(len(dat_xe[0]))
-        dat_ye = dat_ye.reshape(len(dat_ye[0]))
+        if dat_y_raw is not None:
+            dat_y_raw = dat_y_raw.reshape(len(dat_y_raw[0]))
+            dat_ye_raw = dat_ye_raw.reshape(len(dat_ye_raw[0]))
 
     t_mod = np.arange(dat_t.min() - 300.0, dat_t.max() + 300.0, 5.0)
-
     lens_in = model.get_lens_astrometry(t_mod)
     pos_out = model.get_astrometry(t_mod, filt_idx=data_filt_index)
-    # pos_in
-    if str(model.__class__).startswith('BS'):
-        # Binary sources have filter dependent unlensed astrometry.
-        pos_in = model.get_astrometry_unlensed(dat_t, filt_idx=data_filt_index)
-    else:
-        pos_in = model.get_astrometry_unlensed(dat_t)
+    pos_in = model.get_astrometry_unlensed(t_mod, filt_idx=data_filt_index)
 
     plt.close(1)
     fig = plt.figure(1, figsize=(16, 4))
     plt.subplots_adjust(wspace=0.5, top=0.90)
-    ast_colors = ['maroon', 'navy', 'purple', 'steelblue']
+    ax_x = fig.add_subplot(131)
+    ax_y = fig.add_subplot(132)
+    ax_sky = fig.add_subplot(133)
 
-    # Plot the data: RA vs. time
-    plt.subplot(131)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        plt.errorbar(data['t_ast'+suff], data['xpos'+suff]*1e3,
-                     yerr=data['xpos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none', 
-                     label=data['ast_data'][ii])
+    if scan_angle is None:
+        dat_y = dat_y_raw * 1e3
+        dat_ye = dat_ye_raw * 1e3
+        ax_x.errorbar(dat_t, dat_x, yerr=dat_xe, marker='.', color='maroon',
+                      ls='none', label=data['ast_data'][data_filt_index])
+        ax_x.plot(t_mod, pos_out[:, 0] * 1e3, 'r-', label='Src-Lensed')
+        ax_x.plot(t_mod, pos_in[:, 0] * 1e3, 'r--', label='Src-Unlensed')
+        ax_x.plot(t_mod, lens_in[:, 0] * 1e3, 'k-.', label='Lens')
 
-    plt.plot(t_mod, pos_out[:, 0]*1e3, 'r-', label='Src-Lensed')
-    plt.plot(t_mod, pos_in[:, 0]*1e3, 'r--', label='Src-Unlensed')
-    plt.plot(t_mod, lens_in[:, 0]*1e3, 'k-.', label='Lens')
+        ax_y.errorbar(dat_t, dat_y, yerr=dat_ye, marker='.', color='maroon',
+                      ls='none')
+        ax_y.plot(t_mod, pos_out[:, 1] * 1e3, 'r-')
+        ax_y.plot(t_mod, pos_in[:, 1] * 1e3, 'r--')
+        ax_y.plot(t_mod, lens_in[:, 1] * 1e3, 'k-.')
+        ax_sky.errorbar(dat_x, dat_y, xerr=dat_xe, yerr=dat_ye,
+                        marker='.', color='maroon', ls='none')
+    else:
+        pos_lens_dat = model.get_astrometry(dat_t, filt_idx=data_filt_index)
+        pos_unlens_dat = model.get_astrometry_unlensed(
+            dat_t, filt_idx=data_filt_index)
+        lens_dat = model.get_lens_astrometry(dat_t)
+        model_w, model_z = fconv.convert_astrometry_to_scan_frame(
+            pos_lens_dat[:, 0] * 1e3, pos_lens_dat[:, 1] * 1e3, scan_angle)
+        unlens_w, unlens_z = fconv.convert_astrometry_to_scan_frame(
+            pos_unlens_dat[:, 0] * 1e3, pos_unlens_dat[:, 1] * 1e3, scan_angle)
+        lens_w, lens_z = fconv.convert_astrometry_to_scan_frame(
+            lens_dat[:, 0] * 1e3, lens_dat[:, 1] * 1e3, scan_angle)
 
-    plt.xlabel('Time (MJD)')
-    plt.ylabel(r'$\Delta \alpha$ (mas)')
-    # plt.ylim(228, 233)
+        ax_x.errorbar(dat_t, dat_x, yerr=dat_xe, marker='.', color='maroon',
+                      ls='none', label=data['ast_data'][data_filt_index])
+        ax_x.plot(dat_t, model_w, 'r-', label='Src-Lensed')
+        ax_x.plot(dat_t, unlens_w, 'r--', label='Src-Unlensed')
+        ax_x.plot(dat_t, lens_w, 'k-.', label='Lens')
 
+        if dat_y_raw is not None:
+            dat_y = dat_y_raw * 1e3
+            dat_ye = dat_ye_raw * 1e3
+            sky_y = dat_y
+            ax_y.errorbar(dat_t, dat_y, yerr=dat_ye, marker='.',
+                          color='maroon', ls='none')
+            ax_y.plot(dat_t, model_z, 'r-')
+            ax_y.plot(dat_t, unlens_z, 'r--')
+            ax_y.plot(dat_t, lens_z, 'k-.')
+        else:
+            sky_y = model_z
+            ax_y.set_visible(False)
+
+        sky_ra, sky_dec = _scan_frame_to_sky(dat_x, sky_y, scan_angle)
+        ax_sky.plot(sky_ra, sky_dec, marker='.', color='maroon', ls='none')
+        _plot_scan_error_segments(
+            ax_sky, sky_ra, sky_dec, dat_xe, scan_angle,
+            ac_err=(dat_ye if dat_y_raw is not None else None))
+
+    ax_sky.plot(pos_out[:, 0] * 1e3, pos_out[:, 1] * 1e3, 'r-')
+    ax_sky.plot(pos_in[:, 0] * 1e3, pos_in[:, 1] * 1e3, 'r--')
+    ax_sky.plot(lens_in[:, 0] * 1e3, lens_in[:, 1] * 1e3, 'k-.')
+
+    ax_x.set_xlabel('Time (MJD)')
+    ax_y.set_xlabel('Time (MJD)')
+    ax_sky.set_xlabel(r'$\Delta \alpha$ (mas)')
+    ax_sky.set_ylabel(r'$\Delta \delta$ (mas)')
+    ax_sky.invert_xaxis()
+    ax_sky.axis('equal')
+    if scan_angle is None:
+        ax_x.set_ylabel(r'$\Delta \alpha$ (mas)')
+        ax_y.set_ylabel(r'$\Delta \delta$ (mas)')
+    else:
+        ax_x.set_ylabel(r'$\Delta w$ (mas)')
+        if dat_y_raw is not None:
+            ax_y.set_ylabel(r'$\Delta z$ (mas)')
     fig.legend(loc='lower center', ncol=5, bbox_to_anchor=(0.55, 0.95))
-
-
-    # Plot the data: Dec vs. time
-    plt.subplot(132)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        plt.errorbar(data['t_ast'+suff], data['ypos'+suff]*1e3,
-                     yerr=data['ypos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none')
-
-    plt.plot(t_mod, pos_out[:, 1]*1e3, 'r-')
-    plt.plot(t_mod, pos_in[:, 1]*1e3, 'r--')
-    plt.plot(t_mod, lens_in[:, 1]*1e3, 'k-.')
-
-    plt.ylabel(r'$\Delta \delta$ (mas)')
-    plt.xlabel('Time (MJD)')
-
-
-    # Plot the data: Dec vs. time
-    plt.subplot(133)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        plt.errorbar(data['xpos'+suff]*1e3, data['ypos'+suff]*1e3,
-                     xerr=data['xpos_err'+suff]*1e3, yerr=data['ypos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none')
-
-
-    plt.plot(pos_out[:, 0]*1e3, pos_out[:, 1]*1e3, 'r-')
-    plt.plot(pos_in[:, 0]*1e3, pos_in[:, 1]*1e3, 'r--')
-    plt.plot(lens_in[:, 0]*1e3, lens_in[:, 1]*1e3, 'k-.')
-
-    plt.xlabel(r'$\Delta \alpha$ (mas)')
-    plt.ylabel(r'$\Delta \delta$ (mas)')
-    plt.gca().invert_xaxis()
-    plt.axis('equal')
-
     return fig
 
 
 def plot_astrometry_proper_motion_removed(data, model, data_filt_index=0):
     """Proper Motion Subtracted
     """
-    #### Get the data out.
-    dat_x = data['xpos' + str(data_filt_index + 1)] * 1e3
-    dat_y = data['ypos' + str(data_filt_index + 1)] * 1e3
-    dat_xe = data['xpos_err' + str(data_filt_index + 1)] * 1e3
-    dat_ye = data['ypos_err' + str(data_filt_index + 1)] * 1e3
-    dat_t = data['t_ast' + str(data_filt_index + 1)]
-
-    if (dat_xe.ndim == 2 and dat_xe.shape[0] == 1):
-        dat_t = dat_t.reshape(len(dat_t[0]))
-        dat_x = dat_x.reshape(len(dat_x[0]))
-        dat_y = dat_y.reshape(len(dat_y[0]))
-        dat_xe = dat_xe.reshape(len(dat_xe[0]))
-        dat_ye = dat_ye.reshape(len(dat_ye[0]))
+    suff = str(data_filt_index + 1)
+    dat_t = data['t_ast' + suff]
+    raw_x = np.asarray(data['xpos' + suff])
+    x_err = np.asarray(data['xpos_err' + suff]) * 1e3
+    y_values = data.get('ypos' + suff)
+    y_errors = data.get('ypos_err' + suff)
+    scan_angle = data.get('scan_angle' + suff)
 
     t_mod = np.arange(dat_t.min() - 300.0, dat_t.max() + 300.0, 5.0)
+    pm_mod = (model.muS[np.newaxis, :] * 1e-3
+              * (t_mod[:, np.newaxis] - model.t0) / 365.25)
 
-    lens_in = model.get_lens_astrometry(t_mod)
-    pos_out = model.get_astrometry(t_mod, filt_index=data_filt_index)
-    # pos_in
-    if str(model.__class__).startswith('BS'):
-        # Binary sources have filter dependent unlensed astrometry.
-        pos_in = model.get_astrometry_unlensed(dat_t, filt_idx=data_filt_index)
-    else:
-        pos_in = model.get_astrometry_unlensed(dat_t)
-    
-
-    pos_out -= model.muS[np.newaxis, :] * 1e-3 * (t_mod[:, np.newaxis] - model.t0) / 365.25
-    pos_in  -= model.muS[np.newaxis, :] * 1e-3 * (t_mod[:, np.newaxis] - model.t0) / 365.25
-    lens_in -= model.muS[np.newaxis, :] * 1e-3 * (t_mod[:, np.newaxis] - model.t0) / 365.25
-
+    lens_in = model.get_lens_astrometry(t_mod) - pm_mod
+    pos_out = model.get_astrometry(t_mod, filt_idx=data_filt_index) - pm_mod
+    pos_in = model.get_astrometry_unlensed(
+        t_mod, filt_idx=data_filt_index) - pm_mod
 
     plt.close('all')
-
     fig = plt.figure(figsize=(16, 4))
     plt.subplots_adjust(wspace=0.5, top=0.90)
-    ast_colors = ['maroon', 'navy', 'purple']
+    ax_x = fig.add_subplot(131)
+    ax_y = fig.add_subplot(132)
+    ax_sky = fig.add_subplot(133)
+    if scan_angle is None:
+        raw_y = np.asarray(y_values)
+        y_err = np.asarray(y_errors) * 1e3
+        pm_data = (model.muS[np.newaxis, :] * 1e-3
+                   * (dat_t[:, np.newaxis] - model.t0) / 365.25)
+        x_pm = raw_x - pm_data[:, 0]
+        y_pm = raw_y - pm_data[:, 1]
+        ax_x.errorbar(dat_t, x_pm * 1e3, yerr=x_err, marker='.',
+                      color='maroon', ls='none',
+                      label=data['ast_data'][data_filt_index])
+        ax_x.plot(t_mod, pos_out[:, 0] * 1e3, 'r-', label='Src-Lensed')
+        ax_x.plot(t_mod, pos_in[:, 0] * 1e3, ls='--', color='orange',
+                  label='Src-Unlensed')
+        ax_x.plot(t_mod, lens_in[:, 0] * 1e3, 'k-.', label='Lens')
 
-    # Plot the data: RA vs. time
-    plt.subplot(131)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        x = data['xpos'+suff] - (model.muS[0] * 1e-3 * (data['t_ast'+suff] - model.t0) / 365.25)
-        plt.errorbar(data['t_ast'+suff], x*1e3,
-                     yerr=data['xpos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], 
-                     ls='none', label=data['ast_data'][ii])
+        ax_y.errorbar(dat_t, y_pm * 1e3, yerr=y_err, marker='.',
+                      color='maroon', ls='none')
+        ax_y.plot(t_mod, pos_out[:, 1] * 1e3, 'r-')
+        ax_y.plot(t_mod, pos_in[:, 1] * 1e3, ls='--', color='orange')
+        ax_y.plot(t_mod, lens_in[:, 1] * 1e3, 'k-.')
+        ax_sky.errorbar(x_pm * 1e3, y_pm * 1e3, xerr=x_err, yerr=y_err,
+                        marker='.', color='maroon', ls='none')
+    else:
+        scan_angle = np.asarray(scan_angle)
+        pm_data = (model.muS[np.newaxis, :] * 1e-3
+                   * (dat_t[:, np.newaxis] - model.t0) / 365.25)
+        pm_x, pm_y = fconv.convert_astrometry_to_scan_frame(
+            pm_data[:, 0], pm_data[:, 1], scan_angle)
+        data_x = raw_x - pm_x
+        pos_lens_dat = model.get_astrometry(dat_t, filt_idx=data_filt_index)
+        pos_unlens_dat = model.get_astrometry_unlensed(
+            dat_t, filt_idx=data_filt_index)
+        lens_dat = model.get_lens_astrometry(dat_t)
+        pos_lens_dat = pos_lens_dat - pm_data
+        pos_unlens_dat = pos_unlens_dat - pm_data
+        lens_dat = lens_dat - pm_data
+        model_x, model_y = fconv.convert_astrometry_to_scan_frame(
+            pos_lens_dat[:, 0], pos_lens_dat[:, 1], scan_angle)
+        unlens_x, unlens_y = fconv.convert_astrometry_to_scan_frame(
+            pos_unlens_dat[:, 0], pos_unlens_dat[:, 1], scan_angle)
+        lens_x, lens_y = fconv.convert_astrometry_to_scan_frame(
+            lens_dat[:, 0], lens_dat[:, 1], scan_angle)
 
-    plt.plot(t_mod, pos_out[:, 0]*1e3, 'r-', label='Src-Lensed')
-    plt.plot(t_mod, pos_in[:, 0]*1e3, ls='--', color='orange', label='Src-Unlensed')
-    plt.plot(t_mod, lens_in[:, 0]*1e3, 'k-.', label='Lens')
+        ax_x.errorbar(dat_t, data_x * 1e3, yerr=x_err, marker='.',
+                      color='maroon', ls='none',
+                      label=data['ast_data'][data_filt_index])
+        ax_x.plot(dat_t, model_x * 1e3, 'r-', label='Src-Lensed')
+        ax_x.plot(dat_t, unlens_x * 1e3, ls='--', color='orange',
+                  label='Src-Unlensed')
+        ax_x.plot(dat_t, lens_x * 1e3, 'k-.', label='Lens')
 
-    plt.xlabel('Time (MJD)')
-    plt.ylabel(r'$\Delta \alpha$ - PM (mas)')
-    plt.ylim(x.min()*1e3-2, x.max()*1e3+2)
+        if y_values is not None:
+            y_err = np.asarray(y_errors) * 1e3
+            data_y = np.asarray(y_values) - pm_y
+            ax_y.errorbar(dat_t, data_y * 1e3, yerr=y_err, marker='.',
+                          color='maroon', ls='none')
+            ax_y.plot(dat_t, model_y * 1e3, 'r-')
+            ax_y.plot(dat_t, unlens_y * 1e3, ls='--', color='orange')
+            ax_y.plot(dat_t, lens_y * 1e3, 'k-.')
+            sky_y = data_y * 1e3
+        else:
+            sky_y = model_y * 1e3
+            ax_y.set_visible(False)
 
+        sky_ra, sky_dec = _scan_frame_to_sky(data_x * 1e3, sky_y, scan_angle)
+        ax_sky.plot(sky_ra, sky_dec, marker='.', color='maroon', ls='none')
+        _plot_scan_error_segments(
+            ax_sky, sky_ra, sky_dec, x_err, scan_angle,
+            ac_err=(y_err if y_values is not None else None))
+
+    ax_sky.plot(pos_out[:, 0] * 1e3, pos_out[:, 1] * 1e3, 'r-')
+    ax_sky.plot(pos_in[:, 0] * 1e3, pos_in[:, 1] * 1e3,
+                ls='--', color='orange')
+    ax_sky.plot(lens_in[:, 0] * 1e3, lens_in[:, 1] * 1e3, 'k-.')
+
+    ax_x.set_xlabel('Time (MJD)')
+    ax_y.set_xlabel('Time (MJD)')
+    ax_sky.set_xlabel(r'$\Delta \alpha$ - PM (mas)')
+    ax_sky.set_ylabel(r'$\Delta \delta$ - PM (mas)')
+    ax_sky.axis('equal')
+    ax_sky.invert_xaxis()
+    if scan_angle is None:
+        ax_x.set_ylabel(r'$\Delta \alpha$ - PM (mas)')
+        ax_y.set_ylabel(r'$\Delta \delta$ - PM (mas)')
+    else:
+        ax_x.set_ylabel(r'$\Delta w$ - PM (mas)')
+        if y_values is not None:
+            ax_y.set_ylabel(r'$\Delta z$ - PM (mas)')
     fig.legend(loc='lower center', ncol=5, bbox_to_anchor=(0.55, 0.95))
-
-
-
-    # Plot the data: Dec vs. time
-    plt.subplot(132)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        y = data['ypos'+suff] - (model.muS[1] * 1e-3 * (data['t_ast'+suff] - model.t0) / 365.25)
-        plt.errorbar(data['t_ast'+suff], y*1e3,
-                     yerr=data['ypos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none')
-
-    plt.plot(t_mod, pos_out[:, 1]*1e3, 'r-')
-    plt.plot(t_mod, pos_in[:, 1]*1e3, ls='--', color='orange')
-    plt.plot(t_mod, lens_in[:, 1]*1e3, 'k-.')
-
-    plt.ylabel(r'$\Delta \delta$ - PM (mas)')
-    plt.xlabel('Time (MJD)')
-    plt.ylim(y.min()*1e3-2, y.max()*1e3+2)
-
-
-    # Plot the data: Dec vs. time
-    plt.subplot(133)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        x = data['xpos'+suff] - (model.muS[0] * 1e-3 * (data['t_ast'+suff] - model.t0) / 365.25)
-        y = data['ypos'+suff] - (model.muS[1] * 1e-3 * (data['t_ast'+suff] - model.t0) / 365.25)
-
-        plt.errorbar(x*1e3, y*1e3,
-                     xerr=data['xpos_err'+suff]*1e3, yerr=data['ypos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none')
-
-    plt.plot(pos_out[:, 0]*1e3, pos_out[:, 1]*1e3, 'r-')
-    plt.plot(pos_in[:, 0]*1e3, pos_in[:, 1]*1e3, ls='--', color='orange')
-    plt.plot(lens_in[:, 0]*1e3, lens_in[:, 1]*1e3, 'k-.')
-
-    plt.xlabel(r'$\Delta \alpha$ - PM (mas)')
-    plt.ylabel(r'$\Delta \delta$ - PM (mas)')
-    plt.axis('equal')
-    plt.xlim(x.min()*1e3-1, x.max()*1e3+1)
-    plt.ylim(y.min()*1e3-1, y.max()*1e3+1)
-    plt.gca().invert_xaxis()
-
     return fig
 
 
@@ -11596,6 +12228,7 @@ def cornerplot_2truth(results, dims=None, span=None, quantiles=[0.025, 0.5, 0.97
 
     return (fig, axes)
 
+
 def contour2d_alpha(x, y, smooth=0.02, span=None, weights=None, sigma_levels=[1, 2, 3],
                     ax=None, color='gray', 
                     plot_density=True,
@@ -12416,4 +13049,4 @@ def cornerplot_custom(results_list, dims=None, quantiles=[0.025, 0.5, 0.975],
                             ax.axhline(truths[i], color=truth_color,
                                        **truth_kwargs)
     return (fig, axes)
-    
+
