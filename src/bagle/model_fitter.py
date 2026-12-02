@@ -3195,22 +3195,25 @@ class MicrolensSolver(Solver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
                 # Calculate the lnL for just a single filter.
                 # If no photometry
                 if len(self.map_phot_idx_to_ast_idx) == 0:
-                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=nn)
+                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=nn, scan_angle=scan_angle)
                 # If photometry
                 else:
-                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=self.map_phot_idx_to_ast_idx[nn])
+                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=self.map_phot_idx_to_ast_idx[nn],
+                                                                scan_angle=scan_angle)
                 lnL_ast_nn = lnL_ast_nn.sum()
 
                 # Calculate the chi2 and constants for just a single filter.
                 lnL_const_ast_nn = -0.5 * np.log(2.0 * math.pi * xerr ** 2)
-                lnL_const_ast_nn += -0.5 * np.log(2.0 * math.pi * yerr ** 2)
+                if yerr is not None:
+                    lnL_const_ast_nn += -0.5 * np.log(2.0 * math.pi * yerr ** 2)
                 lnL_const_ast_nn = lnL_const_ast_nn.sum()
                 chi2_ast_nn = (lnL_ast_nn - lnL_const_ast_nn) / -0.5
                 # Save to our lists
@@ -3311,9 +3314,10 @@ class MicrolensSolver(Solver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
                 # NOTE: WILL BREAK FOR LUMINOUS LENS. [Is this still true? I'm not sure why it would happen.]
                 if len(self.map_phot_idx_to_ast_idx) == 0:
@@ -3322,7 +3326,8 @@ class MicrolensSolver(Solver):
                     pos_out = pspl.get_astrometry(t_ast, filt_idx=self.map_phot_idx_to_ast_idx[nn])
 
                 chi2_ast_nn = (x - pos_out[:,0])**2/xerr**2
-                chi2_ast_nn += (y - pos_out[:,1])**2/yerr**2
+                if y is not None:
+                    chi2_ast_nn += (y - pos_out[:,1])**2/yerr**2
 
                 chi2_ast_filts.append(np.nansum(chi2_ast_nn))
         else:
@@ -3499,13 +3504,16 @@ class MicrolensSolver(Solver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x_obs = self.data['xpos' + str(nn + 1)]
-                y_obs = self.data['ypos' + str(nn + 1)]
+                y_obs = self.data.get('ypos' + str(nn + 1))
                 x_err_obs = self.data['xpos_err' + str(nn + 1)]
-                y_err_obs = self.data['ypos_err' + str(nn + 1)]
+                y_err_obs = self.data.get('ypos_err' + str(nn + 1))
 
                 pos_model = pspl.get_astrometry(t_ast, filt_idx=nn)
                 chi_x = (x_obs - pos_model[:, 0]) / x_err_obs
-                chi_y = (y_obs - pos_model[:, 1]) / y_err_obs
+                if y is not None:
+                    chi_y = (y_obs - pos_model[:, 1]) / y_err_obs
+                else:
+                    chi_y = None
 
                 # Save to our lists
                 chi_x_list.append(chi_x)
@@ -3813,9 +3821,9 @@ class MicrolensSolverWeighted(MicrolensSolver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
 
                 # Calculate the lnL for just a single filter.
                 # If no photometry
@@ -3927,9 +3935,9 @@ class MicrolensSolverWeighted(MicrolensSolver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
 
                 # NOTE: WILL BREAK FOR LUMINOUS LENS. [Is this still true? I'm not sure why it would happen.]
                 if len(self.map_phot_idx_to_ast_idx) == 0:
@@ -3938,7 +3946,8 @@ class MicrolensSolverWeighted(MicrolensSolver):
                     pos_out = pspl.get_astrometry(t_ast, filt_idx=self.map_phot_idx_to_ast_idx[nn])
 
                 chi2_ast_nn = (x - pos_out[:,0])**2/xerr**2
-                chi2_ast_nn += (y - pos_out[:,1])**2/yerr**2
+                if y is not None:
+                    chi2_ast_nn += (y - pos_out[:,1])**2/yerr**2
 
                 chi2_ast_filts.append(np.nansum(chi2_ast_nn))
         else:

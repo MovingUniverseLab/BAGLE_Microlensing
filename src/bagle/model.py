@@ -1197,7 +1197,7 @@ class PSPL(ABC):
         """
         pos_model = self.get_astrometry(t, filt_idx=filt_idx)
         
-        if scan_angle is None:
+        if y_obs is not None:
             chi2_x = ((x_obs - pos_model[:, 0]) / x_err_obs) ** 2
             chi2_y = ((y_obs - pos_model[:, 1]) / y_err_obs) ** 2
         else:
