@@ -219,6 +219,8 @@ chi^2 per data set and a parameter table::
   plot_models.make_event_summary(fitter.get_model(best), data,
                                  'fits/pspl_summary.html')
 
+See :doc:`plotting` for all the plotting options.
+
 
 Supported models
 ----------------

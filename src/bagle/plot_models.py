@@ -3991,10 +3991,10 @@ def plot_event_parameters(mod, data=None, title=None):
     n_filt = max([len(v) for _n, v, _u in filter_rows], default=0)
 
     def style_table(table):
-        # Light grid, bold header.
+        # Light grid, bold header. The table fills its axes exactly
+        # (bbox below); the figure height sets the row height.
         table.auto_set_font_size(False)
         table.set_fontsize(9)
-        table.scale(1.0, 1.25)
         for (r, _c), cell in table.get_celld().items():
             cell.set_edgecolor('0.85')
             if r == 0:
@@ -4003,6 +4003,7 @@ def plot_event_parameters(mod, data=None, title=None):
 
     with plt.rc_context(_EVENT_STYLE):
         n_g, n_f = len(global_rows) + 1, (len(filter_rows) + 1 if filter_rows else 0)
+        # 0.24 inch per table row, plus room for the title and the gap.
         height = 0.9 + 0.24 * (n_g + n_f)
         fig = plt.figure(figsize=(max(5.0, 2.6 + 1.2 * n_filt), height))
         gs = fig.add_gridspec(2 if filter_rows else 1, 1,
@@ -4016,7 +4017,7 @@ def plot_event_parameters(mod, data=None, title=None):
                   for sec, _n, _v, _u in global_rows]
         table = ax.table(cellText=[[n, u, v] for _s, n, v, u in global_rows],
                          colLabels=['parameter', 'unit', 'value'],
-                         cellColours=colors, loc='upper center',
+                         cellColours=colors, bbox=[0.0, 0.0, 1.0, 1.0],
                          cellLoc='left', colLoc='left')
         style_table(table)
         ax.set_title(title or type(mod).__name__, pad=4)
@@ -4029,7 +4030,8 @@ def plot_event_parameters(mod, data=None, title=None):
                      for n, v, u in filter_rows]
             table = axf.table(cellText=cells,
                               colLabels=['parameter', 'unit'] + filters[:n_filt],
-                              loc='upper center', cellLoc='left', colLoc='left')
+                              bbox=[0.0, 0.0, 1.0, 1.0], cellLoc='left',
+                              colLoc='left')
             style_table(table)
 
     return fig

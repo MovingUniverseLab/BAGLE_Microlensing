@@ -22,6 +22,9 @@ Plotting and documentation
   and ``make_event_summary``, a single self-contained HTML page per event.
   The ``model_fitter`` plotters are unchanged.
 * New documentation page :doc:`fitting_jax` on running the JAX solvers.
+* New documentation page :doc:`plotting` on the model-and-data plots.
+* Fix: ``plot_event_parameters`` cut off the last rows of the global
+  table when it was long (they were hidden under the per-filter table).
 * Fix: the JAX fitter's ``calc_chi2`` (used by ``summarize_results``)
   raised ``NameError`` for any fit with astrometry since the Gaia port.
 
