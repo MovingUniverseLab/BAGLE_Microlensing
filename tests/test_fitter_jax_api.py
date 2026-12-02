@@ -47,6 +47,7 @@ _DEFERRED_FUNCS = frozenset({
     "make_xS0_gen",
     "make_xS0_norm_gen",
     "make_muS_EN_gen",
+    "make_muS_EN_gen_from_pm",
     "make_muS_EN_norm_gen",
     "make_piS",
     "weighted_quantile",
