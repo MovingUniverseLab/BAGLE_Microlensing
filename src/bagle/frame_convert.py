@@ -2717,7 +2717,6 @@ def convert_u0_t0_psbl(t0_in, u0_x_in, u0_y_in, tE, theta_E,
 
     return u0_x_out, u0_y_out, t0_out
 
-
 def keplerian_point_offset(orb, t, coords):
     """
     Offset of a binary-lens reference point from the lens CoM at time t.
@@ -2946,3 +2945,23 @@ def convert_u0_amp_t0_bsbl_orbit(t0_in, u0_amp_in, tE, thetaE_hat, orbL, orbS,
     u0_amp_out = np.dot(u_out, u0_hat_pos)
 
     return t0_out, u0_amp_out
+
+def convert_astrometry_to_scan_frame(x, y, scan_angle,
+                                     inverse=False):
+    """
+    Convert RA/Dec frame astrometry to alternative frame based on
+    a scan angle.
+    
+    Parameters
+    ----------
+    x, y : array_like
+        Astrometry time series data in delta RA/Dec (arcsec)
+    scan_angle: array_like
+        Scan angle (theta as defined by Gaia) time series
+    """
+    scan_angle_rad = np.deg2rad(scan_angle)
+    if inverse: scan_angle_rad *= -1
+    w = x*np.sin(scan_angle_rad) + y*np.cos(scan_angle_rad)
+    z = -x*np.cos(scan_angle_rad) + y*np.sin(scan_angle_rad)
+    return w,z
+

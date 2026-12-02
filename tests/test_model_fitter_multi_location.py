@@ -89,6 +89,113 @@ def _solver(data, cls):
     )
 
 
+def test_extended_plot_times_clip_limited_observers(monkeypatch):
+    monkeypatch.setitem(model_fitter.t_lim_obsLocation, 'Gaia', (56648.0, 57000.0))
+    t_mod = np.arange(56700.0, 56710.0)
+
+    gaia_times = model_fitter._observer_limited_plot_times(
+        t_mod, 1000, 'Gaia')
+    assert gaia_times[0] == 56651.0
+    assert gaia_times[-1] == 56996.0
+
+    earth_times = model_fitter._observer_limited_plot_times(
+        t_mod, 1000, 'earth')
+    assert earth_times[0] == 55700.0
+    assert earth_times[-1] == 57708.0
+
+    phot_times = model_fitter._observer_limited_plot_times(
+        t_mod, 1000, 'Gaia', step=0.1)
+    assert phot_times[0] == 56651.0
+    assert phot_times[-1] < 56997.0
+    assert np.isclose(np.diff(phot_times).mean(), 0.1)
+
+
+def test_photometry_plot_clips_dense_model_times(monkeypatch):
+    monkeypatch.setitem(model_fitter.t_lim_obsLocation, 'Gaia', (56648.0, 56700.0))
+    requested_times = []
+
+    def get_photometry(times, filt_index):
+        times = np.asarray(times, dtype=float)
+        requested_times.append(times.copy())
+        return np.full(times.shape, 18.0)
+
+    fake_model = SimpleNamespace(
+        obsLocation=['Gaia'],
+        get_photometry=get_photometry,
+    )
+    data = {
+        't_phot1': np.array([56655.0, 56660.0, 56665.0]),
+        'mag1': np.array([18.1, 18.0, 17.9]),
+        'mag_err1': np.full(3, 0.01),
+    }
+
+    fig = model_fitter.plot_photometry(data, fake_model)
+    assert requested_times[0][0] == 56651.0
+    assert requested_times[0][-1] < 56697.0
+    assert np.isclose(np.diff(requested_times[0]).mean(), 0.1)
+    model_fitter.plt.close(fig)
+
+
+@pytest.mark.parametrize('ac_data', [None, [0.002, np.nan, 0.004]],
+             ids=['missing-ac', 'partial-ac'])
+def test_gaia_on_sky_plot_uses_model_ac_only_without_measurements(
+    monkeypatch, ac_data):
+    monkeypatch.setitem(model_fitter.t_lim_obsLocation, 'Gaia', (56648.0, 57000.0))
+
+    class _Model:
+        obsLocation = ['Gaia']
+
+        @staticmethod
+        def get_astrometry(times, filt_idx=0):
+            times = np.atleast_1d(np.asarray(times, dtype=float))
+            offset = times - 56700.0
+            return np.column_stack((0.001 + offset * 1e-5,
+                                    0.002 + offset * 2e-5))
+
+        @staticmethod
+        def get_astrometry_unlensed(times, filt_idx=0):
+            times = np.atleast_1d(np.asarray(times, dtype=float))
+            offset = times - 56700.0
+            return np.column_stack((0.0005 + offset * 1e-5,
+                                    0.001 + offset * 2e-5))
+
+        get_astrometry_unlensed_noparallax = get_astrometry_unlensed
+        get_astrometry_pm_removed = get_astrometry_unlensed
+
+    times = np.array([56700.0, 56710.0, 56720.0])
+    data = {
+        't_ast1': times,
+        'xpos1': np.array([0.001, 0.0011, 0.0012]),
+        'xpos_err1': np.full(times.size, 0.0001),
+        'ypos1': None if ac_data is None else np.asarray(ac_data),
+        'ypos_err1': None if ac_data is None else np.full(times.size, 0.0001),
+        'scan_angle1': np.array([10.0, 45.0, 80.0]),
+    }
+
+    fig_list = model_fitter.plot_astrometry(
+        data, _Model(), dense_time=False, n_phot_sets=0, N_traces=0)
+    sky_points = np.column_stack((
+        fig_list[0].axes[0].lines[0].get_xdata(),
+        fig_list[0].axes[0].lines[0].get_ydata(),
+    ))
+    pm_removed_points = np.ma.filled(
+        fig_list[5].axes[0].collections[0].get_offsets(), np.nan)
+
+    n_finite_sky_points = np.isfinite(sky_points).all(axis=1).sum()
+    n_finite_pm_removed_points = np.isfinite(pm_removed_points).all(axis=1).sum()
+    if ac_data is None:
+        assert n_finite_sky_points == times.size
+        assert n_finite_pm_removed_points == times.size
+        assert fig_list[0].axes[0].lines[0].get_label() == 'Data (model AC)'
+    else:
+        assert n_finite_sky_points == 2
+        assert n_finite_pm_removed_points == 2
+        assert fig_list[0].axes[0].lines[0].get_label() == 'Data'
+    for fig in fig_list:
+        if fig is not None:
+            model_fitter.plt.close(fig)
+
+
 def test_n1_cube_matches_old_order_after_xs0_rename():
     """One joint filter is the historical cube with xS0 renamed."""
     data = make_data(['ogle'], ['ogle'])
