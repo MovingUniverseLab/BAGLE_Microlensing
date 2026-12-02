@@ -486,9 +486,11 @@ def run_fsbl():
         x = np.linspace(-half, half, zeta.size)
 
         # Reference: VBMicrolensing at tight tolerance. Its centroid
-        # occasionally fails (|X| ~ 1e9 thetaE); such epochs are masked.
+        # occasionally fails (|X| ~ 1e9 thetaE, or exactly 0 at Tol <~ 1e-10);
+        # such epochs are masked.
         mag_ref, cen_ref = vbm_fsbl(zeta, s, q, rho)
-        bad = np.linalg.norm(cen_ref - np.c_[zeta.real, zeta.imag], axis=1) > 2.0
+        bad = ((np.linalg.norm(cen_ref - np.c_[zeta.real, zeta.imag], axis=1)
+                > 2.0) | np.all(cen_ref == 0.0, axis=1))
         cen_ref[bad] = np.nan
         mags, cens = fsbl_codes(zeta, s, q, rho, lens)
 

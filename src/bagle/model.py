@@ -26466,9 +26466,10 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
 class FSPL(PSPL):
     """Finite-Source, Point-Lens models."""
 
-    # Gauss-Legendre nodes per sub-interval of the limb-darkening radial
-    # integral; see bagle.fspl_contour.ld_images_amps.
-    ld_n_nodes = 8
+    # Limb-darkening remainder disks per side of the limb-crossing kink
+    # (2 * ld_n_nodes + 1 limb sums per epoch); see
+    # bagle.fspl_contour.green_ld_images_amps.
+    ld_n_nodes = fspl_contour.LD_N_REM
 
     def limb_gamma(self, filt_idx=0):
         """
@@ -26489,9 +26490,9 @@ class FSPL(PSPL):
         """
         return 0.0
 
-    def fspl_disk_images_amps(self, zeta_c, rho, disk_images_amps, filt_idx=0):
+    def fspl_disk_images_amps(self, zeta_c, rho, n_nodes, filt_idx=0):
         """
-        Uniform or limb-darkened FSPL images from a uniform-disk sampler.
+        Uniform or limb-darkened FSPL images from the limb-integral kernel.
 
         Parameters
         ----------
@@ -26499,8 +26500,8 @@ class FSPL(PSPL):
             Source centres relative to the lens (Einstein radii).
         rho : float
             Source radius in Einstein radii.
-        disk_images_amps : callable
-            ``(zeta_rows, rho_rows) -> (images, amps)`` for uniform disks.
+        n_nodes : int
+            Limb nodes of each uniform-disk integral.
         filt_idx : int, optional
             Index of the filter or data set (selects ``gamma``).
 
@@ -26516,11 +26517,11 @@ class FSPL(PSPL):
 
         # Uniform source: one disk per epoch.
         if gamma == 0:
-            return disk_images_amps(zeta_c, rho)
+            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
 
         # Linear limb darkening: brightness-weighted sum over nested disks.
-        return fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk_images_amps,
-                                           n_ld=self.ld_n_nodes)
+        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+                                                 n_rem=self.ld_n_nodes)
 
     def get_all_arrays_CI(self, t, filt_idx=0):
         """
@@ -26565,13 +26566,9 @@ class FSPL(PSPL):
         # Uniform disks integrated on n_outline fixed limb nodes.
         n_nodes = fspl_contour.limb_node_count(getattr(self, 'n_outline', None))
 
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.green_limb_images_amps(zeta_rows, rho_rows,
-                                                       n_nodes)
-
         # Lens-relative images (Einstein radii) and branch magnifications.
         images, amps = self.fspl_disk_images_amps(
-            zeta_c, self.source_radius_thetaE_units(), disk_images_amps,
+            zeta_c, self.source_radius_thetaE_units(), n_nodes,
             filt_idx=filt_idx)
 
         return self.fspl_images_to_sky(images, t, filt_idx=filt_idx), amps
@@ -28412,8 +28409,10 @@ class BFSPL(PSPL):
     flux-weighted sum of the two sources.
     """
 
-    # Gauss-Legendre nodes per LD sub-interval; see ld_images_amps.
-    ld_n_nodes = 8
+    # Limb-darkening remainder disks per side of the limb-crossing kink
+    # (2 * ld_n_nodes + 1 limb sums per epoch); see
+    # bagle.fspl_contour.green_ld_images_amps.
+    ld_n_nodes = fspl_contour.LD_N_REM
 
     def limb_gamma_pri(self, filt_idx=0):
         """
@@ -28491,7 +28490,7 @@ class BFSPL(PSPL):
 
         return rad
 
-    def _bfspl_disk_images_amps(self, zeta_c, rho, gamma, disk_images_amps):
+    def _bfspl_disk_images_amps(self, zeta_c, rho, gamma, n_nodes):
         """
         Uniform or limb-darkened FSPL images for one binary source.
 
@@ -28503,8 +28502,8 @@ class BFSPL(PSPL):
             Source radius in Einstein radii.
         gamma : float
             Linear limb-darkening coefficient (0 = uniform).
-        disk_images_amps : callable
-            ``(zeta_rows, rho_rows) -> (images, amps)`` for uniform disks.
+        n_nodes : int
+            Limb nodes of each uniform-disk integral.
 
         Returns
         -------
@@ -28513,11 +28512,13 @@ class BFSPL(PSPL):
         amps : ndarray, shape (N_times, 2)
             Image magnifications ``[+, -]`` (branch split).
         """
+        # Uniform source: one disk per epoch.
         if gamma == 0:
-            return disk_images_amps(zeta_c, rho)
+            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
 
-        return fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk_images_amps,
-                                           n_ld=self.ld_n_nodes)
+        # Linear limb darkening: brightness-weighted sum over nested disks.
+        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+                                                 n_rem=self.ld_n_nodes)
 
     def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline):
         """
@@ -28541,13 +28542,8 @@ class BFSPL(PSPL):
         amps : ndarray, shape (N_times, 2)
             Image magnifications ``[+, -]`` (branch split).
         """
-        # Uniform disks through the limb-integral kernel.
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.green_limb_images_amps(zeta_rows, rho_rows,
-                                                       n_outline)
-
-        return self._bfspl_disk_images_amps(zeta_c, rho, gamma,
-                                            disk_images_amps)
+        # Uniform or limb-darkened disks through the limb-integral kernel.
+        return self._bfspl_disk_images_amps(zeta_c, rho, gamma, n_outline)
 
     def get_all_arrays(self, t, filt_idx=0):
         """

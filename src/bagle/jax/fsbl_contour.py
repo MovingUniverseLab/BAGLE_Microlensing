@@ -53,8 +53,12 @@ _EPS = 1e-15
 _ROOT_TOL = 1e-10
 _N_IMG = 5
 
-# Smallest |J| at which a segment end still gets parabolic corrections.
-_J_PARABOLIC = 1e-3
+# Parabolic corrections grow like 1/J^3 near the critical curve. They are
+# tapered smoothly by J^4 / (J^4 + J_P^4) at each segment end, with
+# J_P = _J_PARABOLIC (same as the host). A hard cut at |J| = 1e-3 dropped
+# the correction for every highly magnified image (A >~ 1000) and cost
+# percent-level errors there; a cut is also invisible to autodiff.
+_J_PARABOLIC = 1e-6
 
 
 # Stand-in position for empty image slots (far from both lenses, J ~ 1).
@@ -64,6 +68,23 @@ _Z_FAR = 1.0e3 + 0.0j
 _N_INIT = 64
 _N_PASS = 16
 _N_ADD = 8
+
+# Limb seeding before refinement (docs/dev/finite_source_kernels.md,
+# "limb crossings and singular points"). Up to _N_CROSS limb-caustic
+# crossings per disk are located (caustic polyline, refined with _N_NEWTON
+# Newton steps on a cubic Hermite caustic segment) and get _N_GRADE nodes
+# per side at geometric offsets
+# h r^k (h the uniform step, r = _GRADE_RATIO): a created image pair
+# separates like sqrt(theta - theta_c), so the chord across the crossing
+# needs samples very close to theta_c. Each of the two singular source-plane
+# points zeta_k* (where an image sits on lens k) gets _N_SING samples
+# uniform in the angle seen from it, which resolves the image swing when the
+# limb passes near it (the lens-inside-source regime).
+_N_CROSS = 6
+_N_GRADE = 6
+_GRADE_RATIO = 1.0 / 6.0
+_N_NEWTON = 4
+_N_SING = 12
 
 # Parity of each canonical slot: two positive, then three negative.
 # NumPy (not jnp) so importing this module inside a trace leaks nothing.
@@ -409,8 +430,8 @@ def _segment_terms(z0, z1, dz0, dz1, wp0, wp1, step, parabolic):
         Curvature wedge at the ends.
     step : jnp.ndarray, float
         Limb-angle step, broadcastable to ``z0``.
-    parabolic : jnp.ndarray, bool
-        Use the parabolic corrections where True.
+    parabolic : jnp.ndarray, float or bool
+        Weight of the parabolic corrections (0 to 1).
 
     Returns
     -------
@@ -431,7 +452,7 @@ def _segment_terms(z0, z1, dz0, dz1, wp0, wp1, step, parabolic):
     mom_y = -sy * sy * dx / 8.0
 
     # Parabolic corrections; factor 1/2 on x'^2 y' for the moments.
-    h3 = jnp.where(parabolic, step ** 3 / 24.0, 0.0)
+    h3 = parabolic * step ** 3 / 24.0
     f_x0 = 0.5 * xd0 * xd0 * yd0 + x0 * wp0
     f_x1 = 0.5 * xd1 * xd1 * yd1 + x1 * wp1
     f_y0 = 0.5 * yd0 * yd0 * xd0 - y0 * wp0
@@ -534,12 +555,13 @@ def _segment_sums(step, sample_a, sample_b):
     z_b, vb, dz_b, wp_b, jac_b = [take(a) for a in sample_b]
 
     # Matched continuum segments, signed by slot parity. The parabolic
-    # terms grow like 1/J^3, so they are dropped for any end within
-    # _J_PARABOLIC of the critical curve (the value and its gradient
-    # otherwise spike when a fixed-budget sample lands near J = 0).
+    # terms grow like 1/J^3, so they are tapered smoothly to zero at the
+    # critical curve (the value and its gradient otherwise spike when a
+    # fixed-budget sample lands near J = 0).
     both = valid & vb
-    parabolic = (both & (jnp.abs(jac) > _J_PARABOLIC)
-                 & (jnp.abs(jac_b) > _J_PARABOLIC))
+    j4, j4_b = jac ** 4, jac_b ** 4
+    parabolic = jnp.where(both, j4 / (j4 + _J_PARABOLIC ** 4)
+                          * j4_b / (j4_b + _J_PARABOLIC ** 4), 0.0)
     a, mx, my = _segment_terms(z, z_b, dz, dz_b, wedge, wp_b, step_c,
                                parabolic)
     sign = jnp.where(both, _SLOT_SIGN[None, :], 0.0)
@@ -604,7 +626,7 @@ def _segment_sums(step, sample_a, sample_b):
         return a, mx, my, dth
 
     zero = jnp.zeros_like(step)
-    parab_off = jnp.zeros(step.shape, dtype=bool)
+    parab_off = jnp.zeros(step.shape)
 
     # Creation (3 -> 5): chord from the new negative to the new positive.
     ok_c, pos_c, neg_c = chord_pair(vb & ~valid, z_b, dz_b, wp_b)
@@ -665,8 +687,236 @@ def _contour_sums(theta, z, valid, dz, wedge, jac):
     return jnp.sum(area), jnp.sum(mom_x), jnp.sum(mom_y), seg_err
 
 
-def _disk_moments_one(zeta_c, rho, z1, z2, m1, m2, n_init, n_pass, n_add,
-                      root_tol):
+def _singular_points(z1, z2, m1, m2):
+    """
+    Source-plane points at which an image sits on a lens.
+
+    Near lens ``k`` the lens equation is ``zeta ~ zeta_k* - m_k / conj(z -
+    z_k)`` with ``zeta_k* = z_k - sum_{j != k} m_j / conj(z_k - z_j)``. When
+    the source limb passes near ``zeta_k*`` the image close to lens ``k``
+    swings around it quickly (for a point lens, ``zeta*`` is the lens
+    itself and the image sweeps the Einstein ring).
+
+    Parameters
+    ----------
+    z1, z2 : complex
+        Lens positions.
+    m1, m2 : float
+        Lens mass fractions.
+
+    Returns
+    -------
+    zeta_star : jnp.ndarray, complex, shape (2,)
+        ``[zeta_1*, zeta_2*]``.
+    """
+    return jnp.stack([z1 - m2 / jnp.conj(z1 - z2), z2 - m1 / jnp.conj(z2 - z1)])
+
+
+def _lens_angle_theta(zeta_c, rho, zeta_s, n):
+    """
+    Limb angles uniform in the direction seen from a source-plane point.
+
+    Inside the limb, ``n`` rays at uniform angles from ``zeta_s`` each meet
+    the limb once. Outside, ``n / 2`` rays uniform within the tangent cone
+    each meet it twice. These are the lens-centred limb angles of Lee et
+    al. (2009), on which the image near a lens moves at a uniform rate.
+
+    Parameters
+    ----------
+    zeta_c : complex
+        Source centre.
+    rho : float
+        Source radius.
+    zeta_s : complex
+        Point the angles are measured from.
+    n : int
+        Number of limb angles (even, static).
+
+    Returns
+    -------
+    theta : jnp.ndarray, float, shape (n,)
+        Limb angles about ``zeta_c`` in ``[0, 2 pi)``.
+    """
+    w = zeta_s - zeta_c
+    w_abs = jnp.abs(w)
+
+    # Inside: one limb point per ray, r = -Re(w e^-i phi) + sqrt(rho^2 -
+    # Im(w e^-i phi)^2).
+    phi = 2.0 * jnp.pi * (jnp.arange(n) + 0.5) / n
+    e = jnp.exp(1j * phi)
+    b = jnp.real(w * jnp.conj(e))
+    disc = jnp.maximum(rho ** 2 - jnp.imag(w * jnp.conj(e)) ** 2, 0.0)
+    theta_in = jnp.angle(w + (-b + jnp.sqrt(disc)) * e)
+
+    # Outside: rays within the tangent cone about the direction to zeta_c,
+    # both intersections of each ray.
+    half = jnp.arcsin(jnp.clip(rho / jnp.maximum(w_abs, _EPS), 0.0, 1.0))
+    frac = 2.0 * (jnp.arange(n // 2) + 0.5) / (n // 2) - 1.0
+    phi = jnp.angle(-w) + half * frac
+    e = jnp.exp(1j * phi)
+    b = jnp.real(w * jnp.conj(e))
+    disc = jnp.maximum(rho ** 2 - jnp.imag(w * jnp.conj(e)) ** 2, 0.0)
+    near = w + (-b - jnp.sqrt(disc)) * e
+    far = w + (-b + jnp.sqrt(disc)) * e
+    theta_out = jnp.angle(jnp.concatenate([near, far]))
+
+    theta = jnp.where(w_abs < rho, theta_in, theta_out)
+
+    return jnp.mod(theta, 2.0 * jnp.pi)
+
+
+def _caustic_crossings(zeta_c, rho, caustic, n_cross, n_newton):
+    """
+    Limb angles where the source limb crosses a caustic (no gradient).
+
+    The limb circle is intersected with the sampled caustic polyline. Each
+    crossing is refined on the cubic Hermite segment built from the caustic
+    points and tangents at the two phase samples, with Newton steps on
+    ``|H(t) - zeta_c|^2 = rho^2``. No lens-equation solves are needed.
+
+    Parameters
+    ----------
+    zeta_c : complex
+        Source centre.
+    rho : float
+        Source radius.
+    caustic : tuple of jnp.ndarray, complex, each shape (n_phi, 4)
+        ``(cz, cz_next, cd, cd_next)``: caustic points, the matched points at
+        the next phase sample, and the tangents ``d zeta / d phi`` times the
+        phase step at both ends (see :func:`_caustic_polyline`).
+    n_cross, n_newton : int
+        Crossing slots and Newton steps (static).
+
+    Returns
+    -------
+    theta_c : jnp.ndarray, float, shape (n_cross,)
+        Crossing angles in ``[0, 2 pi)``.
+    valid : jnp.ndarray, bool, shape (n_cross,)
+        True for real crossings (unused slots are False).
+    """
+    cz, cz_next, cd, cd_next = (a.ravel() for a in caustic)
+
+    # Signed distance of each caustic vertex from the limb circle.
+    f0 = jnp.abs(cz - zeta_c) - rho
+    f1 = jnp.abs(cz_next - zeta_c) - rho
+    hit = f0 * f1 < 0.0
+
+    # Up to n_cross crossing segments (hits first).
+    _, idx = jax.lax.top_k(hit.astype(jnp.float64), n_cross)
+    valid = hit[idx]
+    p0, p1, d0, d1 = cz[idx], cz_next[idx], cd[idx], cd_next[idx]
+
+    # Start from linear interpolation along the polyline segment.
+    t = jnp.clip(f0[idx] / jnp.where(valid, f0[idx] - f1[idx], 1.0), 0.0, 1.0)
+
+    # Newton on g(t) = |H(t) - zeta_c|^2 - rho^2 with the cubic Hermite
+    # segment H (tangents already scaled by the phase step).
+    for _ in range(n_newton):
+        t2, t3 = t * t, t * t * t
+        h = ((2 * t3 - 3 * t2 + 1) * p0 + (t3 - 2 * t2 + t) * d0
+             + (-2 * t3 + 3 * t2) * p1 + (t3 - t2) * d1)
+        dh = ((6 * t2 - 6 * t) * p0 + (3 * t2 - 4 * t + 1) * d0
+              + (-6 * t2 + 6 * t) * p1 + (3 * t2 - 2 * t) * d1)
+        r = h - zeta_c
+        g = jnp.abs(r) ** 2 - rho ** 2
+        dg = 2.0 * jnp.real(jnp.conj(r) * dh)
+        t = jnp.clip(t - g / jnp.where(jnp.abs(dg) > 0, dg, 1.0), 0.0, 1.0)
+
+    # Crossing point on the segment, as a limb angle.
+    t2, t3 = t * t, t * t * t
+    h = ((2 * t3 - 3 * t2 + 1) * p0 + (t3 - 2 * t2 + t) * d0
+         + (-2 * t3 + 3 * t2) * p1 + (t3 - t2) * d1)
+    theta_c = jnp.angle(h - zeta_c)
+
+    return jnp.mod(theta_c, 2.0 * jnp.pi), valid
+
+
+def _seed_angles(zeta_c, rho, z1, z2, m1, m2, caustic, n_init):
+    """
+    Starting limb angles: uniform, crossing-graded and lens-centred.
+
+    Parameters
+    ----------
+    zeta_c : complex
+        Source centre.
+    rho : float
+        Source radius.
+    z1, z2 : complex
+        Lens positions.
+    m1, m2 : float
+        Lens mass fractions.
+    caustic : tuple of jnp.ndarray, complex, each shape (n_phi, 4)
+        Caustic polyline and tangents (see :func:`_caustic_crossings`).
+    n_init : int
+        Uniform samples (static).
+
+    Returns
+    -------
+    theta : jnp.ndarray, float, shape (n_seed,)
+        Sorted limb angles, ``n_seed = n_init + 2 _N_CROSS _N_GRADE + 2
+        _N_SING`` (no gradient).
+    """
+    sg = jax.lax.stop_gradient
+    zeta_c, rho = sg(zeta_c), sg(rho)
+    z1, z2, m1, m2 = sg(z1), sg(z2), sg(m1), sg(m2)
+    h = 2.0 * jnp.pi / n_init
+
+    # Uniform base.
+    base = h * jnp.arange(n_init)
+
+    # Geometric nodes on both sides of each crossing. Unused slots spread
+    # their nodes around evenly spaced centres off the uniform grid.
+    theta_c, valid = _caustic_crossings(zeta_c, rho, caustic, _N_CROSS,
+                                        _N_NEWTON)
+    spare = 2.0 * jnp.pi * (jnp.arange(_N_CROSS) + 0.5) / _N_CROSS + 0.5 * h
+    centre = jnp.where(valid, theta_c, spare)
+    offs = h * _GRADE_RATIO ** jnp.arange(1, _N_GRADE + 1)
+    graded = jnp.concatenate([centre[:, None] + offs[None, :],
+                              centre[:, None] - offs[None, :]], axis=1)
+
+    # Lens-centred angles about both singular points.
+    zs = _singular_points(z1, z2, m1, m2)
+    sing = jnp.concatenate([_lens_angle_theta(zeta_c, rho, zs[k], _N_SING)
+                            for k in range(2)])
+
+    theta = jnp.concatenate([base, graded.ravel(), sing])
+
+    return sg(jnp.sort(jnp.mod(theta, 2.0 * jnp.pi)))
+
+
+def _caustic_polyline(z1, z2, m1, m2, n_phi):
+    """
+    Caustic points and their matched neighbours, for crossing detection.
+
+    Parameters
+    ----------
+    z1, z2 : jnp.ndarray, complex, shape (N_geom,)
+        Lens positions.
+    m1, m2 : jnp.ndarray, float, shape (N_geom,)
+        Lens mass fractions.
+    n_phi : int
+        Critical-curve phase samples (static).
+
+    Returns
+    -------
+    caustic : tuple of jnp.ndarray, complex, each shape (N_geom, n_phi, 4)
+        ``(cz, cz_next, cd, cd_next)``: caustic points, the matched points
+        at the next phase sample, and the tangents ``d zeta / d phi`` at both
+        ends multiplied by the phase step ``2 pi / n_phi``.
+    """
+    sg = jax.lax.stop_gradient
+    cz, zdot, nxt = _caustic_samples(sg(z1), sg(z2), sg(m1), sg(m2), n_phi)
+
+    # Matched values at the next phase sample.
+    nxt_of = lambda a: jnp.take_along_axis(jnp.roll(a, -1, axis=1), nxt, axis=2)
+    dphi = 2.0 * jnp.pi / n_phi
+
+    return tuple(sg(a) for a in (cz, nxt_of(cz), zdot * dphi,
+                                 nxt_of(zdot) * dphi))
+
+
+def _disk_moments_one(zeta_c, rho, z1, z2, m1, m2, caustic, n_init, n_pass,
+                      n_add, root_tol):
     """
     Signed image area and moments of one uniform disk (refined limb).
 
@@ -680,8 +930,12 @@ def _disk_moments_one(zeta_c, rho, z1, z2, m1, m2, n_init, n_pass, n_add,
         Lens positions.
     m1, m2 : float
         Lens mass fractions.
+    caustic : tuple of jnp.ndarray, complex, each shape (n_phi, 4)
+        Caustic polyline of this lens geometry (crossing detection; see
+        :func:`_caustic_polyline`).
     n_init : int
-        Initial uniform limb samples (static).
+        Initial uniform limb samples (static); the seed adds crossing-graded
+        and lens-centred samples (:func:`_seed_angles`).
     n_pass : int
         Refinement passes (static).
     n_add : int
@@ -698,9 +952,10 @@ def _disk_moments_one(zeta_c, rho, z1, z2, m1, m2, n_init, n_pass, n_add,
     sample = partial(_limb_samples, zeta_c, rho, z1=z1, z2=z2, m1=m1, m2=m2,
                      root_tol=root_tol)
 
-    # Uniform starting limb; the pool stays sorted in theta, and seg_err[i]
-    # is the error of the segment from sample i to sample i + 1.
-    theta = 2.0 * jnp.pi * jnp.arange(n_init) / n_init
+    # Seeded starting limb (uniform + crossing-graded + lens-centred); the
+    # pool stays sorted in theta, and seg_err[i] is the error of the segment
+    # from sample i to sample i + 1.
+    theta = _seed_angles(zeta_c, rho, z1, z2, m1, m2, caustic, n_init)
     pool, roots = sample(theta)
     _, _, _, seg_err = _contour_sums(theta, *pool)
 
@@ -738,10 +993,10 @@ def _disk_moments_one(zeta_c, rho, z1, z2, m1, m2, n_init, n_pass, n_add,
 
 
 @partial(jax.jit, static_argnames=("n_init", "n_pass", "n_add",
-                                   "batch_size"))
+                                   "batch_size", "n_phi"))
 def fsbl_disk_moments(zeta_c, rho, z1, z2, m1, m2, n_init=_N_INIT,
                       n_pass=_N_PASS, n_add=_N_ADD, root_tol=_ROOT_TOL,
-                      batch_size=1024):
+                      batch_size=1024, caustic=None, n_phi=_N_PHI):
     """
     Signed image area and first moments of uniform disks (binary lens).
 
@@ -767,6 +1022,15 @@ def fsbl_disk_moments(zeta_c, rho, z1, z2, m1, m2, n_init=_N_INIT,
     batch_size : int, optional
         Disks evaluated together per ``lax.map`` step (bounds memory;
         JIT static).
+    caustic : tuple or None, optional
+        ``(polyline, geom_idx)``: the caustic polylines of
+        :func:`_caustic_polyline` (four arrays of shape
+        ``(N_geom, n_phi, 4)``) and the index of each row's lens geometry,
+        shape ``(N_rows,)``. ``None`` computes one
+        caustic per row (correct but costly; callers with a static lens
+        should pass one shared caustic).
+    n_phi : int, optional
+        Critical-curve phase samples when ``caustic`` is None (JIT static).
 
     Returns
     -------
@@ -784,11 +1048,25 @@ def fsbl_disk_moments(zeta_c, rho, z1, z2, m1, m2, n_init=_N_INIT,
     rows = (zeta_c, bc(rho, jnp.float64), bc(z1, jnp.complex128),
             bc(z2, jnp.complex128), bc(m1, jnp.float64), bc(m2, jnp.float64))
 
+    # Caustic polylines for crossing detection, indexed by row.
+    if caustic is None:
+        polyline = _caustic_polyline(rows[2], rows[3], rows[4], rows[5],
+                                     int(n_phi))
+        geom_idx = jnp.arange(n_rows)
+    else:
+        polyline, geom_idx = caustic
+        geom_idx = jnp.broadcast_to(jnp.asarray(geom_idx), (n_rows,))
+
     one = partial(_disk_moments_one, n_init=int(n_init), n_pass=int(n_pass),
                   n_add=int(n_add), root_tol=root_tol)
 
-    # Batched map over disks (vmap within a batch).
-    return jax.lax.map(lambda r: one(*r), rows,
+    # Batched map over disks (vmap within a batch); each row gathers its
+    # lens geometry's caustic.
+    def one_row(r):
+        *geom, g = r
+        return one(*geom, tuple(a[g] for a in polyline))
+
+    return jax.lax.map(one_row, rows + (geom_idx,),
                        batch_size=min(int(batch_size), n_rows))
 
 
@@ -1255,15 +1533,27 @@ def fsbl_magnification_centroid(zeta_c, rho, z1, z2, m1, m2, gamma=None,
 
     # Lens inputs as given (scalar = static caustic), then one per epoch.
     lens_in = (z1, z2, m1, m2)
+    geom = [jnp.atleast_1d(jnp.asarray(a)) for a in lens_in]
+    n_geom = max(a.shape[0] for a in geom)
     bc = lambda a, dt: jnp.broadcast_to(jnp.asarray(a, dtype=dt), (n_times,))
     z1, z2 = bc(z1, jnp.complex128), bc(z2, jnp.complex128)
     m1, m2 = bc(m1, jnp.float64), bc(m2, jnp.float64)
+
+    # One caustic polyline per lens geometry (one for a static lens), used
+    # to seed the limb at caustic crossings.
+    bg = lambda a, dt: jnp.broadcast_to(a.astype(dt), (n_geom,))
+    polyline = _caustic_polyline(
+        bg(geom[0], jnp.complex128), bg(geom[1], jnp.complex128),
+        bg(geom[2], jnp.float64), bg(geom[3], jnp.float64), int(n_phi))
+    epoch_geom = (jnp.zeros(n_times, dtype=jnp.int32) if n_geom == 1
+                  else jnp.arange(n_times, dtype=jnp.int32))
     kw = dict(n_init=n_init, n_pass=n_pass, n_add=n_add, root_tol=root_tol,
               batch_size=batch_size)
 
     # Uniform source: one disk per epoch.
     if gamma is None:
-        mom = fsbl_disk_moments(zeta_c, rho, z1, z2, m1, m2, **kw)
+        mom = fsbl_disk_moments(zeta_c, rho, z1, z2, m1, m2,
+                                caustic=(polyline, epoch_geom), **kw)
         mag = mom[:, 0] / (jnp.pi * rho ** 2)
         return mag, mom[:, 1:] / mom[:, :1]
 
@@ -1279,7 +1569,8 @@ def fsbl_magnification_centroid(zeta_c, rho, z1, z2, m1, m2, gamma=None,
     # All (epoch, radius) disks in one call, epoch-major.
     rep = lambda a: jnp.repeat(a, n_disk)
     mom = fsbl_disk_moments(rep(zeta_c), radii.reshape(-1), rep(z1), rep(z2),
-                            rep(m1), rep(m2), **kw)
+                            rep(m1), rep(m2),
+                            caustic=(polyline, rep(epoch_geom)), **kw)
     mom = mom.reshape(n_times, n_disk, 3)
 
     # Brightness-weighted sums of the signed areas and moments.

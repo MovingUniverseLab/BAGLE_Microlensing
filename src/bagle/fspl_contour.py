@@ -54,6 +54,13 @@ AM1_FLOOR = 1e-6
 # Floor on |z|^2 for a limb node that lands exactly on the lens.
 R2_FLOOR = 1e-30
 
+# Linear limb darkening (docs/dev/finite_source_kernels.md, Phase 6): nodes
+# per side of the limb-crossing kink for the expensive limb-sum remainder
+# (2 * LD_N_REM disks per epoch), and graded nodes per side for the cheap
+# closed-form (elliptic-integral) parts.
+LD_N_REM = 4
+LD_N_DENSE = 12
+
 
 def point_lens_images(zeta):
     """
@@ -529,23 +536,16 @@ def ellip_ke_agm(k, n_iter=10):
     return K, E, D
 
 
-def limb_disk_moments(zeta_c, rho, n_nodes):
+def disk_closed_moments(zeta_c, rho):
     """
-    Magnified flux and image moments of uniform disks by a limb integral.
+    Closed-form (elliptic-integral) parts of the uniform-disk moments.
 
-    For a uniform disk ``D`` of radius ``rho`` centred at ``zeta_c`` (lens at
-    the origin), returns
-
-    * ``flux = pi rho^2 A``, the integral of the point-lens magnification;
-    * ``mom_sum = N``, the integral of ``(A_+ x_+ + A_- x_-)``;
-    * ``mom_diff = M``, the integral of ``(A_+ x_+ - A_- x_-)``.
-
-    The radial part of each integral is done analytically (Lee et al. 2009,
-    2010), leaving a periodic integral around the limb. Its leading small-r
-    terms are integrated exactly with complete elliptic integrals; the
-    smooth remainder is summed with the trapezoid rule on ``n_nodes`` fixed
-    nodes. ``M`` is closed form (Gauss's law in two dimensions). See
-    ``docs/dev/finite_source_kernels.md`` (section 2).
+    The radial antiderivatives of the point-lens magnification and first
+    moment start with ``r`` and ``(3/4) r^2``. Their limb integrals are
+    done exactly with complete elliptic integrals (``I0`` and ``J``), and
+    ``M`` is closed form (Gauss's law in two dimensions). These parts carry
+    the logarithmic kink of the disk integrals where the limb crosses the
+    lens; the rest (:func:`disk_remainder_moments`) is smooth.
 
     Parameters
     ----------
@@ -553,17 +553,15 @@ def limb_disk_moments(zeta_c, rho, n_nodes):
         Disk centres relative to the lens (Einstein radii).
     rho : float or ndarray, shape (N_rows,)
         Disk radii (Einstein radii).
-    n_nodes : int
-        Number of limb nodes.
 
     Returns
     -------
-    flux : ndarray, float, shape (N_rows,)
-        Magnified flux in area units, ``pi rho^2 A``.
-    mom_sum : ndarray, complex, shape (N_rows,)
-        Total first moment ``N`` (East + i North).
+    flux_c : ndarray, float, shape (N_rows,)
+        ``I0``, the integral of ``1 / u`` over the disk.
+    mom_c : ndarray, complex, shape (N_rows,)
+        ``(3/2) J e_hat``, the closed-form part of ``N``.
     mom_diff : ndarray, complex, shape (N_rows,)
-        Difference of the image moments ``M`` (East + i North).
+        ``M``, the difference of the image moments (exact).
     """
     # Lens-to-centre distance d. At d = 0 the direction is undefined; d_safe
     # is only used where d > 0.
@@ -600,6 +598,34 @@ def limb_disk_moments(zeta_c, rho, n_nodes):
     gauss = np.where(inside, np.pi, np.pi * rho ** 2 / d_safe ** 2)
     mom_diff = (np.pi * rho ** 2 + gauss) * zeta_c
 
+    return I0, 1.5 * J_over_d * zeta_c, mom_diff
+
+
+def disk_remainder_moments(zeta_c, rho, n_nodes):
+    """
+    Smooth limb-sum parts of the uniform-disk flux and first moment.
+
+    After the closed-form parts (:func:`disk_closed_moments`) are removed,
+    the radial antiderivatives ``G - r`` and ``H - (3/4) r^2`` are smooth
+    and periodic around the limb, so the trapezoid rule on ``n_nodes``
+    fixed nodes converges exponentially.
+
+    Parameters
+    ----------
+    zeta_c : ndarray, complex, shape (N_rows,)
+        Disk centres relative to the lens (Einstein radii).
+    rho : float or ndarray, shape (N_rows,)
+        Disk radii (Einstein radii).
+    n_nodes : int
+        Number of limb nodes.
+
+    Returns
+    -------
+    flux_r : ndarray, float, shape (N_rows,)
+        Remainder of the magnified flux ``pi rho^2 A - I0``.
+    mom_r : ndarray, complex, shape (N_rows,)
+        Remainder of the total first moment ``N - (3/2) J e_hat``.
+    """
     # Fixed limb nodes phi_j = 2 pi (j + 1/2) / n about the disk centre.
     phi = 2.0 * np.pi * (np.arange(n_nodes) + 0.5) / n_nodes
     e_iphi = np.exp(1j * phi)[None, :]
@@ -623,14 +649,56 @@ def limb_disk_moments(zeta_c, rho, n_nodes):
     G_rem = r2 * r / (2.0 * (S + 2.0))
     H_rem = r2 * r2 * (4.0 * S + 7.0) / (12.0 * (S + 2.0) ** 2)
 
-    # Trapezoid sums (exponentially accurate for smooth periodic integrands)
-    # plus the closed-form parts: pi rho^2 A = I0 + sum, N = (3/2) J e_hat + sum.
+    # Trapezoid sums (exponentially accurate for smooth periodic integrands).
     h = 2.0 * np.pi / n_nodes
-    flux = I0 + h * np.sum(G_rem * dtheta, axis=1)
-    mom_sum = (1.5 * J_over_d * zeta_c
-               + h * np.sum(H_rem * (z / r) * dtheta, axis=1))
+    flux_r = h * np.sum(G_rem * dtheta, axis=1)
+    mom_r = h * np.sum(H_rem * (z / r) * dtheta, axis=1)
 
-    return flux, mom_sum, mom_diff
+    return flux_r, mom_r
+
+
+def limb_disk_moments(zeta_c, rho, n_nodes):
+    """
+    Magnified flux and image moments of uniform disks by a limb integral.
+
+    For a uniform disk ``D`` of radius ``rho`` centred at ``zeta_c`` (lens at
+    the origin), returns
+
+    * ``flux = pi rho^2 A``, the integral of the point-lens magnification;
+    * ``mom_sum = N``, the integral of ``(A_+ x_+ + A_- x_-)``;
+    * ``mom_diff = M``, the integral of ``(A_+ x_+ - A_- x_-)``.
+
+    The radial part of each integral is done analytically (Lee et al. 2009,
+    2010), leaving a periodic integral around the limb. Its leading small-r
+    terms are integrated exactly with complete elliptic integrals
+    (:func:`disk_closed_moments`); the smooth remainder is summed with the
+    trapezoid rule on ``n_nodes`` fixed nodes
+    (:func:`disk_remainder_moments`). ``M`` is closed form (Gauss's law in
+    two dimensions). See ``docs/dev/finite_source_kernels.md`` (section 2).
+
+    Parameters
+    ----------
+    zeta_c : ndarray, complex, shape (N_rows,)
+        Disk centres relative to the lens (Einstein radii).
+    rho : float or ndarray, shape (N_rows,)
+        Disk radii (Einstein radii).
+    n_nodes : int
+        Number of limb nodes.
+
+    Returns
+    -------
+    flux : ndarray, float, shape (N_rows,)
+        Magnified flux in area units, ``pi rho^2 A``.
+    mom_sum : ndarray, complex, shape (N_rows,)
+        Total first moment ``N`` (East + i North).
+    mom_diff : ndarray, complex, shape (N_rows,)
+        Difference of the image moments ``M`` (East + i North).
+    """
+    # Closed-form parts, then the smooth limb sums.
+    flux_c, mom_c, mom_diff = disk_closed_moments(zeta_c, rho)
+    flux_r, mom_r = disk_remainder_moments(zeta_c, rho, n_nodes)
+
+    return flux_c + flux_r, mom_c + mom_r, mom_diff
 
 
 def branch_images_amps(flux, mom_sum, mom_diff, zeta_c, rho):
@@ -856,6 +924,151 @@ def ld_radius_nodes(u_amp, rho, n_ld=8):
 
     return (np.concatenate([s_lo, s_up], axis=1),
             np.concatenate([w_lo, w_up], axis=1))
+
+
+def ld_remainder_nodes(u_amp, rho, n_rem=LD_N_REM):
+    """
+    Limb-darkening nodes in ``s`` for the smooth remainder of the disk sums.
+
+    Integrates ``int_0^1 g(s) ds`` for a function ``g(s)`` of ``s^2`` (a
+    disk of radius ``rho sqrt(1 - s^2)``) whose only non-smooth point is the
+    weak kink where the disk edge crosses the lens,
+    ``s* = sqrt(1 - u^2 / rho^2)`` (lens inside the source):
+
+    * lens inside: Gauss-Legendre with ``n_rem`` nodes on each of
+      ``[0, s*]`` and ``[s*, 1]``;
+    * lens outside: ``g`` is smooth and even in ``s``, so Gauss-Jacobi in
+      ``t = s^2`` (weight ``t^(-1/2)``) with ``2 n_rem`` nodes, which is
+      exact for polynomials in ``t`` of degree ``4 n_rem - 1``.
+
+    Parameters
+    ----------
+    u_amp : ndarray, shape (N_times,)
+        Source-lens separation (Einstein radii).
+    rho : float or ndarray, shape (N_times,)
+        Source radius (Einstein radii).
+    n_rem : int, optional
+        Nodes per side of the kink.
+
+    Returns
+    -------
+    s : ndarray, shape (N_times, 2 * n_rem)
+        Nodes in ``s``.
+    w : ndarray, shape (N_times, 2 * n_rem)
+        Weights (sum to 1 per epoch).
+    """
+    from scipy.special import roots_jacobi
+
+    u_amp = np.atleast_1d(np.asarray(u_amp, dtype=float))
+    rho = np.broadcast_to(np.asarray(rho, dtype=float), u_amp.shape)
+
+    # Gauss-Legendre on [0, 1].
+    x, w = np.polynomial.legendre.leggauss(int(n_rem))
+    tau = 0.5 * (x + 1.0)
+    w_tau = 0.5 * w
+
+    # Lens inside: split at the kink s* (no grading; the kink is weak).
+    inside = u_amp < rho
+    s_star = np.sqrt(1.0 - np.where(inside, (u_amp / rho) ** 2, 0.0))[:, None]
+    s_in = np.concatenate([s_star * tau, s_star + (1.0 - s_star) * tau], axis=1)
+    w_in = np.concatenate([s_star * w_tau, (1.0 - s_star) * w_tau], axis=1)
+
+    # Lens outside: int_0^1 g(s) ds = (1/2) int_0^1 g(sqrt t) t^(-1/2) dt.
+    # roots_jacobi gives weight (1 - x)^0 (1 + x)^(-1/2) on [-1, 1]; with
+    # t = (1 + x) / 2 the weights scale by 2^(-1/2).
+    xj, wj = roots_jacobi(2 * int(n_rem), 0.0, -0.5)
+    s_out = np.sqrt(0.5 * (xj + 1.0))[None, :]
+    w_out = (0.5 * wj / np.sqrt(2.0))[None, :]
+
+    s_nodes = np.where(inside[:, None], s_in, s_out)
+    w_nodes = np.where(inside[:, None], w_in, w_out)
+
+    return s_nodes, w_nodes
+
+
+def green_ld_images_amps(zeta_c, rho, gamma, n_nodes=DEFAULT_N_NODES,
+                         n_rem=LD_N_REM, n_dense=LD_N_DENSE):
+    """
+    Linear (Gamma-law) limb-darkened FSPL images by split radial quadrature.
+
+    The limb-darkened flux and moments are the uniform-disk values
+    integrated over nested disks (Wang 2026, Eq. 7),
+    ``(1 - Gamma) F(rho) + (3/2) Gamma int_0^1 F(rho sqrt(1 - s^2)) ds``.
+    Each disk value is split as in :func:`limb_disk_moments`:
+
+    * the closed-form parts (:func:`disk_closed_moments`), which carry the
+      logarithmic kink where the disk edge crosses the lens, cost one
+      arithmetic-geometric mean each, so they use ``n_dense`` graded nodes
+      per side of the kink (:func:`ld_radius_nodes`);
+    * the smooth limb-sum remainders (:func:`disk_remainder_moments`) cost
+      ``n_nodes`` limb nodes each, so they use only ``2 n_rem`` disks
+      (:func:`ld_remainder_nodes`).
+
+    With the defaults this is ``2 n_rem + 1 = 9`` limb sums per epoch
+    (against 17 for :func:`ld_images_amps` with ``n_ld = 8``). For
+    ``Gamma = 1`` the magnification is accurate to ~2e-7 for
+    ``rho <= 0.1``, 2e-6 at ``rho = 0.3`` and 6e-6 at ``rho = 0.5`` (linear
+    in Gamma; ``docs/dev/finite_source_kernels.md``, Phase 6). Raise
+    ``n_rem`` for larger sources.
+
+    Parameters
+    ----------
+    zeta_c : ndarray, complex, shape (N_times,)
+        Source centre relative to the lens (Einstein radii).
+    rho : float
+        Source radius in Einstein radii.
+    gamma : float
+        Linear limb-darkening coefficient (Gamma convention).
+    n_nodes : int, optional
+        Limb nodes of each disk's remainder sum.
+    n_rem : int, optional
+        Remainder disks per side of the kink.
+    n_dense : int, optional
+        Closed-form nodes per side of the kink.
+
+    Returns
+    -------
+    images : ndarray, shape (N_times, 2, 2)
+        Brightness-weighted plus / minus image centroids relative to the
+        lens (Einstein radii).
+    amps : ndarray, shape (N_times, 2)
+        Branch-split image magnifications ``[+, -]``; their sum is the total
+        magnification.
+    """
+    n_times = zeta_c.size
+    u_amp = np.abs(zeta_c)
+
+    # Full disk (weight 1 - Gamma).
+    flux_c, mom_c, mom_d = disk_closed_moments(zeta_c, rho)
+    flux_r, mom_r = disk_remainder_moments(zeta_c, np.full(n_times, rho),
+                                           n_nodes)
+    flux = (1.0 - gamma) * (flux_c + flux_r)
+    mom_sum = (1.0 - gamma) * (mom_c + mom_r)
+    mom_diff = (1.0 - gamma) * mom_d
+
+    # Closed-form parts on the dense graded nodes. Radii rho sqrt(1 - s^2)
+    # floored at 1e-12 rho (zero-weight nodes at s = 1 when u = 0).
+    s_c, w_c = ld_radius_nodes(u_amp, rho, n_dense)
+    r_c = rho * np.sqrt(np.maximum(1.0 - s_c ** 2, 1e-24))
+    zeta_rows = np.repeat(zeta_c, s_c.shape[1])
+    fc_k, mc_k, md_k = (a.reshape(n_times, -1)
+                        for a in disk_closed_moments(zeta_rows, r_c.ravel()))
+    flux = flux + 1.5 * gamma * np.sum(w_c * fc_k, axis=1)
+    mom_sum = mom_sum + 1.5 * gamma * np.sum(w_c * mc_k, axis=1)
+    mom_diff = mom_diff + 1.5 * gamma * np.sum(w_c * md_k, axis=1)
+
+    # Smooth remainders on the few remainder nodes.
+    s_r, w_r = ld_remainder_nodes(u_amp, rho, n_rem)
+    r_r = rho * np.sqrt(np.maximum(1.0 - s_r ** 2, 1e-24))
+    zeta_rows = np.repeat(zeta_c, s_r.shape[1])
+    fr_k, mr_k = (a.reshape(n_times, -1) for a in
+                  disk_remainder_moments(zeta_rows, r_r.ravel(), n_nodes))
+    flux = flux + 1.5 * gamma * np.sum(w_r * fr_k, axis=1)
+    mom_sum = mom_sum + 1.5 * gamma * np.sum(w_r * mr_k, axis=1)
+
+    # Branch split of the brightness-weighted moments (A_+ - A_- = 1 still
+    # holds for a normalised surface brightness).
+    return branch_images_amps(flux, mom_sum, mom_diff, zeta_c, rho)
 
 
 def ld_images_amps(zeta_c, rho, gamma, disk_images_amps, n_ld=8,

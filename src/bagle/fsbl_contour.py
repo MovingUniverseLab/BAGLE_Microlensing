@@ -31,11 +31,26 @@ _EPS = 1e-15
 _ROOT_TOL = 1e-10
 _N_IMG = 5
 
+# Parabolic corrections grow like 1/J^3 near the critical curve. They are
+# tapered smoothly by J^4 / (J^4 + J_P^4) at each segment end (continuous
+# and differentiable, unlike a cut), with J_P = _J_PARABOLIC.
+_J_PARABOLIC = 1e-6
+
 # Limb darkening: Gauss-Legendre nodes per radial interval, caustic-tangency
 # split points per epoch, and critical-curve phase samples.
 _N_LD = 8
 _N_BRK = 2
 _N_PHI = 512
+
+# Limb seeding before refinement (same values as bagle.jax.fsbl_contour; see
+# docs/dev/finite_source_kernels.md): crossing slots, geometric nodes per
+# side of a crossing and their ratio, Newton steps on the Hermite caustic
+# segment, and lens-centred samples per singular point.
+_N_CROSS = 6
+_N_GRADE = 6
+_GRADE_RATIO = 1.0 / 6.0
+_N_NEWTON = 4
+_N_SING = 12
 
 
 def lens_positions_cm(s, q):
@@ -605,6 +620,25 @@ def binary_images(w, z1, z2, m1, m2, root_tol=_ROOT_TOL, n_polish=2):
     return z_out, parity, n_phys
 
 
+def _parabolic_taper(jac):
+    """
+    Weight of the parabolic correction at a segment end.
+
+    Parameters
+    ----------
+    jac : float or ndarray
+        Jacobian determinant at the image.
+
+    Returns
+    -------
+    weight : float or ndarray
+        ``J^4 / (J^4 + J_P^4)``: 1 away from the critical curve, 0 on it.
+    """
+    j4 = np.asarray(jac, dtype=float) ** 4
+
+    return j4 / (j4 + _J_PARABOLIC ** 4)
+
+
 def _segment_area_moments(z0, z1, dz0, dz1, wp0, wp1, step, parabolic):
     """
     Trapezoid + parabolic area and moment contribution of one segment.
@@ -619,8 +653,8 @@ def _segment_area_moments(z0, z1, dz0, dz1, wp0, wp1, step, parabolic):
         Curvature wedge at the ends.
     step : float or ndarray
         Limb-angle step.
-    parabolic : bool or ndarray of bool
-        Use parabolic corrections where True.
+    parabolic : float, bool or ndarray
+        Weight of the parabolic corrections (0 to 1; True = 1).
 
     Returns
     -------
@@ -642,7 +676,7 @@ def _segment_area_moments(z0, z1, dz0, dz1, wp0, wp1, step, parabolic):
     mom_y = -(sy * sy * dx) / 8.0
 
     # Parabolic corrections; factor 1/2 on x'^2 y' for O(dtheta^4) moments.
-    h3 = np.where(parabolic, step ** 3 / 24.0, 0.0)
+    h3 = np.asarray(parabolic, dtype=float) * step ** 3 / 24.0
     f_a0, f_a1 = wp0, wp1
     f_x0 = 0.5 * xd0 * xd0 * yd0 + x0 * wp0
     f_x1 = 0.5 * xd1 * xd1 * yd1 + x1 * wp1
@@ -894,9 +928,9 @@ def _integrate_epoch(theta, z_img, parity, dz, wedge, jac, rho):
                 continue
             matched_a.append(ia)
             matched_b.append(ib)
-            # Fall back to trapezoid-only near critical curves.
-            parabolic = (np.abs(jac[i, ia]) > 1e-6
-                         and np.abs(jac[j, ib]) > 1e-6)
+            # Parabolic weight, tapered to 0 at the critical curve.
+            parabolic = (_parabolic_taper(jac[i, ia])
+                         * _parabolic_taper(jac[j, ib]))
             a, mx, my = _segment_area_moments(
                 z_a[ia], z_b[ib], dz[i, ia], dz[j, ib],
                 wedge[i, ia], wedge[j, ib], step, parabolic)
@@ -1010,6 +1044,211 @@ def uniform_limb_images_amps(zeta_c, rho, s, q, n_outline=64,
     return images, amps
 
 
+def singular_points(z1, z2, m1, m2):
+    """
+    Source-plane points at which an image sits on a lens.
+
+    ``zeta_k* = z_k - sum_{j != k} m_j / conj(z_k - z_j)``: when the source
+    limb passes near ``zeta_k*`` the image close to lens ``k`` swings around
+    it quickly (for a point lens, ``zeta*`` is the lens itself).
+
+    Parameters
+    ----------
+    z1, z2 : complex
+        Lens positions.
+    m1, m2 : float
+        Lens mass fractions.
+
+    Returns
+    -------
+    zeta_star : ndarray, complex, shape (2,)
+        ``[zeta_1*, zeta_2*]``.
+    """
+    return np.array([z1 - m2 / np.conj(z1 - z2), z2 - m1 / np.conj(z2 - z1)])
+
+
+def lens_angle_theta(zeta_c, rho, zeta_s, n):
+    """
+    Limb angles uniform in the direction seen from a source-plane point.
+
+    Inside the limb, ``n`` rays at uniform angles from ``zeta_s`` each meet
+    the limb once; outside, ``n / 2`` rays uniform within the tangent cone
+    each meet it twice (lens-centred angles of Lee et al. 2009).
+
+    Parameters
+    ----------
+    zeta_c : complex
+        Source centre.
+    rho : float
+        Source radius.
+    zeta_s : complex
+        Point the angles are measured from.
+    n : int
+        Number of limb angles (even).
+
+    Returns
+    -------
+    theta : ndarray, float, shape (n,)
+        Limb angles about ``zeta_c`` in ``[0, 2 pi)``.
+    """
+    w = zeta_s - zeta_c
+    w_abs = abs(w)
+
+    if w_abs < rho:
+        # One limb point per ray.
+        phi = 2.0 * np.pi * (np.arange(n) + 0.5) / n
+        e = np.exp(1j * phi)
+        b = np.real(w * np.conj(e))
+        disc = np.maximum(rho ** 2 - np.imag(w * np.conj(e)) ** 2, 0.0)
+        pts = w + (-b + np.sqrt(disc)) * e
+    else:
+        # Rays within the tangent cone, both intersections.
+        half = np.arcsin(min(rho / max(w_abs, _EPS), 1.0))
+        frac = 2.0 * (np.arange(n // 2) + 0.5) / (n // 2) - 1.0
+        e = np.exp(1j * (np.angle(-w) + half * frac))
+        b = np.real(w * np.conj(e))
+        disc = np.maximum(rho ** 2 - np.imag(w * np.conj(e)) ** 2, 0.0)
+        pts = np.concatenate([w + (-b - np.sqrt(disc)) * e,
+                              w + (-b + np.sqrt(disc)) * e])
+
+    return np.mod(np.angle(pts), 2.0 * np.pi)
+
+
+def caustic_polyline(z1, z2, m1, m2, n_phi=_N_PHI):
+    """
+    Caustic polyline with matched neighbours and scaled tangents.
+
+    Parameters
+    ----------
+    z1, z2 : complex or array_like, shape (N_geom,)
+        Lens positions.
+    m1, m2 : float or array_like, shape (N_geom,)
+        Lens mass fractions.
+    n_phi : int, optional
+        Critical-curve phase samples.
+
+    Returns
+    -------
+    caustic : tuple of ndarray, complex, each shape (N_geom, n_phi, 4)
+        ``(cz, cz_next, cd, cd_next)``: caustic points, the matched points
+        at the next phase sample, and the tangents ``d zeta / d phi`` at
+        both ends times the phase step.
+    """
+    cz, zdot, nxt = caustic_samples(z1, z2, m1, m2, n_phi)
+
+    # Matched values at the next phase sample.
+    def nxt_of(a):
+        return np.take_along_axis(np.roll(a, -1, axis=1), nxt, axis=2)
+
+    dphi = 2.0 * np.pi / n_phi
+
+    return cz, nxt_of(cz), zdot * dphi, nxt_of(zdot) * dphi
+
+
+def caustic_crossings(zeta_c, rho, caustic, n_cross=_N_CROSS,
+                      n_newton=_N_NEWTON):
+    """
+    Limb angles where the source limb crosses a caustic.
+
+    The limb circle is intersected with the caustic polyline; each crossing
+    is refined by Newton steps on the cubic Hermite caustic segment (no
+    lens-equation solves). Twin of
+    :func:`bagle.jax.fsbl_contour._caustic_crossings`.
+
+    Parameters
+    ----------
+    zeta_c : complex
+        Source centre.
+    rho : float
+        Source radius.
+    caustic : tuple of ndarray, complex, each shape (n_phi, 4)
+        One geometry's polyline from :func:`caustic_polyline`.
+    n_cross : int, optional
+        Maximum number of crossings returned.
+    n_newton : int, optional
+        Newton steps.
+
+    Returns
+    -------
+    theta_c : ndarray, float, shape (n_found,)
+        Crossing angles in ``[0, 2 pi)`` (at most ``n_cross``).
+    """
+    cz, cz_next, cd, cd_next = (np.ravel(a) for a in caustic)
+
+    # Signed distance of each caustic vertex from the limb circle.
+    with np.errstate(invalid='ignore'):
+        f0 = np.abs(cz - zeta_c) - rho
+        f1 = np.abs(cz_next - zeta_c) - rho
+        hit = np.flatnonzero(f0 * f1 < 0.0)[:n_cross]
+    p0, p1, d0, d1 = cz[hit], cz_next[hit], cd[hit], cd_next[hit]
+
+    # Linear start, then Newton on |H(t) - zeta_c|^2 = rho^2.
+    t = np.clip(f0[hit] / (f0[hit] - f1[hit]), 0.0, 1.0)
+    for _ in range(n_newton):
+        t2, t3 = t * t, t * t * t
+        h = ((2 * t3 - 3 * t2 + 1) * p0 + (t3 - 2 * t2 + t) * d0
+             + (-2 * t3 + 3 * t2) * p1 + (t3 - t2) * d1)
+        dh = ((6 * t2 - 6 * t) * p0 + (3 * t2 - 4 * t + 1) * d0
+              + (-6 * t2 + 6 * t) * p1 + (3 * t2 - 2 * t) * d1)
+        r = h - zeta_c
+        g = np.abs(r) ** 2 - rho ** 2
+        dg = 2.0 * np.real(np.conj(r) * dh)
+        t = np.clip(t - g / np.where(np.abs(dg) > 0, dg, 1.0), 0.0, 1.0)
+
+    # Crossing point on the segment, as a limb angle.
+    t2, t3 = t * t, t * t * t
+    h = ((2 * t3 - 3 * t2 + 1) * p0 + (t3 - 2 * t2 + t) * d0
+         + (-2 * t3 + 3 * t2) * p1 + (t3 - t2) * d1)
+
+    return np.mod(np.angle(h - zeta_c), 2.0 * np.pi)
+
+
+def seed_limb_angles(zeta_c, rho, z1, z2, m1, m2, caustic, n_init=64):
+    """
+    Starting limb angles: uniform, crossing-graded and lens-centred.
+
+    A created image pair separates like ``sqrt(theta - theta_c)``, so each
+    caustic crossing gets ``_N_GRADE`` nodes per side at offsets
+    ``h r^k`` (``h`` the uniform step); each singular point
+    (:func:`singular_points`) gets ``_N_SING`` lens-centred angles. Twin of
+    :func:`bagle.jax.fsbl_contour._seed_angles` (which fills unused crossing
+    slots with spare nodes to keep static shapes).
+
+    Parameters
+    ----------
+    zeta_c : complex
+        Source centre.
+    rho : float
+        Source radius.
+    z1, z2 : complex
+        Lens positions.
+    m1, m2 : float
+        Lens mass fractions.
+    caustic : tuple of ndarray, complex, each shape (n_phi, 4)
+        One geometry's polyline from :func:`caustic_polyline`.
+    n_init : int, optional
+        Uniform samples.
+
+    Returns
+    -------
+    theta : ndarray, float
+        Sorted, unique limb angles in ``[0, 2 pi)``.
+    """
+    h = 2.0 * np.pi / n_init
+    parts = [h * np.arange(n_init)]
+
+    # Geometric nodes on both sides of each crossing.
+    offs = h * _GRADE_RATIO ** np.arange(1, _N_GRADE + 1)
+    for t in caustic_crossings(zeta_c, rho, caustic):
+        parts += [t + offs, t - offs]
+
+    # Lens-centred angles about both singular points.
+    for zs in singular_points(z1, z2, m1, m2):
+        parts.append(lens_angle_theta(zeta_c, rho, zs, _N_SING))
+
+    return np.unique(np.mod(np.concatenate(parts), 2.0 * np.pi))
+
+
 def adaptive_limb_images_amps(zeta_c, rho, s, q, n_init=64, tol=1e-4,
                               max_pts=1024, max_iter=40, z1=None, z2=None,
                               m1=None, m2=None, root_tol=_ROOT_TOL,
@@ -1017,9 +1256,11 @@ def adaptive_limb_images_amps(zeta_c, rho, s, q, n_init=64, tol=1e-4,
     """
     FSBL magnification and centroid with error-controlled limb sampling.
 
-    Starts from ``n_init`` equally spaced limb points and bisects segments
-    whose error estimate exceeds an equal share of ``tol * |area|``, until
-    each epoch meets the budget, reaches ``max_pts``, or ``max_iter``.
+    Starts from ``n_init`` equally spaced limb points plus nodes graded
+    toward each limb-caustic crossing and lens-centred nodes about the
+    singular points (:func:`seed_limb_angles`), then bisects segments whose
+    error estimate exceeds an equal share of ``tol * |area|``, until each
+    epoch meets the budget, reaches ``max_pts``, or ``max_iter``.
 
     Parameters
     ----------
@@ -1078,10 +1319,23 @@ def adaptive_limb_images_amps(zeta_c, rho, s, q, n_init=64, tol=1e-4,
     # Final limb angles of each epoch (only kept for return_theta).
     thetas = []
 
+    # Caustic polylines for crossing detection: one for a static lens,
+    # otherwise one per epoch.
+    static = (np.all(z1 == z1[0]) and np.all(z2 == z2[0])
+              and np.all(m1 == m1[0]) and np.all(m2 == m2[0]))
+    if static:
+        caus = caustic_polyline(z1[:1], z2[:1], m1[:1], m2[:1])
+    else:
+        caus = caustic_polyline(z1, z2, m1, m2)
+
     for i in range(n_times):
-        theta = 2.0 * np.pi * np.arange(n_init) / n_init
         z1_i, z2_i = complex(z1[i]), complex(z2[i])
         m1_i, m2_i = float(m1[i]), float(m2[i])
+
+        # Seeded starting limb (uniform + crossing-graded + lens-centred).
+        g = 0 if static else i
+        theta = seed_limb_angles(zeta_c[i], rho[i], z1_i, z2_i, m1_i, m2_i,
+                                 tuple(a[g] for a in caus), n_init)
         for n_iter in range(max_iter + 1):
             z_img, parity, dz, wedge, jac, _ = _limb_sample_images(
                 zeta_c[i], rho[i], theta, z1_i, z2_i, m1_i, m2_i, root_tol)

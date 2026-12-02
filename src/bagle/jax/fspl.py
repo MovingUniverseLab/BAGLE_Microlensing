@@ -25,6 +25,8 @@ from bagle.fspl_contour import (
     AM1_FLOOR,
     K_MAX,
     K_SERIES,
+    LD_N_DENSE,
+    LD_N_REM,
     R2_FLOOR,
     limb_node_count,
 )
@@ -81,12 +83,11 @@ def _ellip_ke_agm(k, n_iter=10):
     return K, E, D
 
 
-def _disk_moments(zeta_c, rho, n_nodes):
+def _disk_closed_moments(zeta_c, rho):
     """
-    Magnified flux and image moments of uniform disks by a limb integral.
+    Closed-form (elliptic-integral) parts of the uniform-disk moments.
 
-    JAX twin of :func:`bagle.fspl_contour.limb_disk_moments`; see there and
-    ``docs/dev/finite_source_kernels.md`` (section 2) for the method.
+    JAX twin of :func:`bagle.fspl_contour.disk_closed_moments`.
 
     Parameters
     ----------
@@ -94,17 +95,15 @@ def _disk_moments(zeta_c, rho, n_nodes):
         Disk centres relative to the lens (Einstein radii).
     rho : jnp.ndarray, float, shape (N_rows,)
         Disk radii (Einstein radii).
-    n_nodes : int
-        Number of limb nodes (static).
 
     Returns
     -------
-    flux : jnp.ndarray, float, shape (N_rows,)
-        Magnified flux in area units, ``pi rho^2 A``.
-    mom_sum : jnp.ndarray, complex, shape (N_rows,)
-        Total first moment ``N``.
+    flux_c : jnp.ndarray, float, shape (N_rows,)
+        ``I0``, the integral of ``1 / u`` over the disk.
+    mom_c : jnp.ndarray, complex, shape (N_rows,)
+        ``(3/2) J e_hat``, the closed-form part of ``N``.
     mom_diff : jnp.ndarray, complex, shape (N_rows,)
-        Difference of the image moments ``M``.
+        ``M``, the difference of the image moments (exact).
     """
     # Lens-to-centre distance d with a gradient-safe value at d = 0: the
     # double where keeps sqrt away from 0 in both branches.
@@ -139,6 +138,31 @@ def _disk_moments(zeta_c, rho, n_nodes):
     gauss = jnp.where(inside, jnp.pi, jnp.pi * rho ** 2 / d_safe ** 2)
     mom_diff = (jnp.pi * rho ** 2 + gauss) * zeta_c
 
+    return I0, 1.5 * J_over_d * zeta_c, mom_diff
+
+
+def _disk_remainder_moments(zeta_c, rho, n_nodes):
+    """
+    Smooth limb-sum parts of the uniform-disk flux and first moment.
+
+    JAX twin of :func:`bagle.fspl_contour.disk_remainder_moments`.
+
+    Parameters
+    ----------
+    zeta_c : jnp.ndarray, complex, shape (N_rows,)
+        Disk centres relative to the lens (Einstein radii).
+    rho : jnp.ndarray, float, shape (N_rows,)
+        Disk radii (Einstein radii).
+    n_nodes : int
+        Number of limb nodes (static).
+
+    Returns
+    -------
+    flux_r : jnp.ndarray, float, shape (N_rows,)
+        Remainder of the magnified flux ``pi rho^2 A - I0``.
+    mom_r : jnp.ndarray, complex, shape (N_rows,)
+        Remainder of the total first moment ``N - (3/2) J e_hat``.
+    """
     # Fixed limb nodes phi_j = 2 pi (j + 1/2) / n about the disk centre.
     phi = 2.0 * jnp.pi * (jnp.arange(n_nodes) + 0.5) / n_nodes
     e_iphi = jnp.exp(1j * phi)[None, :]
@@ -157,13 +181,44 @@ def _disk_moments(zeta_c, rho, n_nodes):
     G_rem = r2 * r / (2.0 * (S + 2.0))
     H_rem = r2 * r2 * (4.0 * S + 7.0) / (12.0 * (S + 2.0) ** 2)
 
-    # Trapezoid sums plus the closed-form parts.
+    # Trapezoid sums.
     h = 2.0 * jnp.pi / n_nodes
-    flux = I0 + h * jnp.sum(G_rem * dtheta, axis=1)
-    mom_sum = (1.5 * J_over_d * zeta_c
-               + h * jnp.sum(H_rem * (z / r) * dtheta, axis=1))
+    flux_r = h * jnp.sum(G_rem * dtheta, axis=1)
+    mom_r = h * jnp.sum(H_rem * (z / r) * dtheta, axis=1)
 
-    return flux, mom_sum, mom_diff
+    return flux_r, mom_r
+
+
+def _disk_moments(zeta_c, rho, n_nodes):
+    """
+    Magnified flux and image moments of uniform disks by a limb integral.
+
+    JAX twin of :func:`bagle.fspl_contour.limb_disk_moments`; see there and
+    ``docs/dev/finite_source_kernels.md`` (section 2) for the method.
+
+    Parameters
+    ----------
+    zeta_c : jnp.ndarray, complex, shape (N_rows,)
+        Disk centres relative to the lens (Einstein radii).
+    rho : jnp.ndarray, float, shape (N_rows,)
+        Disk radii (Einstein radii).
+    n_nodes : int
+        Number of limb nodes (static).
+
+    Returns
+    -------
+    flux : jnp.ndarray, float, shape (N_rows,)
+        Magnified flux in area units, ``pi rho^2 A``.
+    mom_sum : jnp.ndarray, complex, shape (N_rows,)
+        Total first moment ``N``.
+    mom_diff : jnp.ndarray, complex, shape (N_rows,)
+        Difference of the image moments ``M``.
+    """
+    # Closed-form parts, then the smooth limb sums.
+    flux_c, mom_c, mom_diff = _disk_closed_moments(zeta_c, rho)
+    flux_r, mom_r = _disk_remainder_moments(zeta_c, rho, n_nodes)
+
+    return flux_c + flux_r, mom_c + mom_r, mom_diff
 
 
 def _disk_images_amps(zeta_c, rho, n_nodes):
@@ -190,8 +245,36 @@ def _disk_images_amps(zeta_c, rho, n_nodes):
     amps : jnp.ndarray, shape (N_rows, 2)
         Image magnifications ``[+, -]``, both non-negative.
     """
-    # Disk integrals pi rho^2 A, N and M.
+    # Disk integrals pi rho^2 A, N and M, then the branch split.
     flux, mom_sum, mom_diff = _disk_moments(zeta_c, rho, n_nodes)
+
+    return _branch_images_amps(flux, mom_sum, mom_diff, zeta_c, rho)
+
+
+def _branch_images_amps(flux, mom_sum, mom_diff, zeta_c, rho):
+    """
+    Branch-split image positions and magnifications from disk moments.
+
+    JAX twin of :func:`bagle.fspl_contour.branch_images_amps`.
+
+    Parameters
+    ----------
+    flux : jnp.ndarray, float, shape (N_rows,)
+        Magnified flux ``pi rho^2 A`` (uniform or brightness-weighted).
+    mom_sum, mom_diff : jnp.ndarray, complex, shape (N_rows,)
+        Moments ``N`` and ``M``.
+    zeta_c : jnp.ndarray, complex, shape (N_rows,)
+        Disk centres relative to the lens (Einstein radii).
+    rho : jnp.ndarray, float, shape (N_rows,) or scalar
+        Disk radii (Einstein radii).
+
+    Returns
+    -------
+    images : jnp.ndarray, shape (N_rows, 2, 2)
+        Image positions ``[+, -]`` x ``[E, N]`` relative to the lens.
+    amps : jnp.ndarray, shape (N_rows, 2)
+        Image magnifications ``[+, -]``, both non-negative.
+    """
     area = jnp.pi * rho ** 2
     A = flux / area
 
@@ -260,8 +343,116 @@ def _ld_radius_nodes(u_amp, rho, n_ld):
             jnp.concatenate([w_lo, w_up], axis=1))
 
 
+def _ld_remainder_nodes(u_amp, rho, n_rem):
+    """
+    Limb-darkening nodes in ``s`` for the smooth remainder of the disk sums.
+
+    JAX port of :func:`bagle.fspl_contour.ld_remainder_nodes` (same nodes):
+    Gauss-Legendre on each side of the kink with the lens inside the source,
+    Gauss-Jacobi in ``t = s^2`` with it outside.
+
+    Parameters
+    ----------
+    u_amp : jnp.ndarray, shape (N_times,)
+        Source-lens separation (Einstein radii).
+    rho : jnp.ndarray, scalar
+        Source radius (Einstein radii).
+    n_rem : int
+        Nodes per side of the kink (static).
+
+    Returns
+    -------
+    s, w : jnp.ndarray, shape (N_times, 2 * n_rem)
+        Nodes in ``s`` and weights (sum to 1).
+    """
+    from scipy.special import roots_jacobi
+
+    # Gauss-Legendre on [0, 1] (trace-time constants).
+    x, w = np.polynomial.legendre.leggauss(int(n_rem))
+    tau = jnp.asarray(0.5 * (x + 1.0))
+    w_tau = jnp.asarray(0.5 * w)
+
+    # Lens inside: split at the kink s* (no grading; the kink is weak).
+    inside = u_amp < rho
+    s_star = jnp.sqrt(1.0 - jnp.where(inside, (u_amp / rho) ** 2, 0.0))[:, None]
+    s_in = jnp.concatenate([s_star * tau, s_star + (1.0 - s_star) * tau], axis=1)
+    w_in = jnp.concatenate([s_star * w_tau, (1.0 - s_star) * w_tau], axis=1)
+
+    # Lens outside: Gauss-Jacobi in t = s^2 with weight t^(-1/2).
+    xj, wj = roots_jacobi(2 * int(n_rem), 0.0, -0.5)
+    s_out = jnp.asarray(np.sqrt(0.5 * (xj + 1.0)))[None, :]
+    w_out = jnp.asarray(0.5 * wj / np.sqrt(2.0))[None, :]
+
+    s_nodes = jnp.where(inside[:, None], s_in, s_out)
+    w_nodes = jnp.where(inside[:, None], w_in, w_out)
+
+    return s_nodes, w_nodes
+
+
+def _ld_disk_moments(zeta_c, rho, gamma, n_nodes, n_rem):
+    """
+    Brightness-weighted (linear limb darkening) disk moments.
+
+    JAX twin of the sums in :func:`bagle.fspl_contour.green_ld_images_amps`:
+    the closed-form parts on ``LD_N_DENSE`` graded nodes per side of the
+    kink, the smooth limb-sum remainders on ``2 n_rem`` disks.
+
+    Parameters
+    ----------
+    zeta_c : jnp.ndarray, complex, shape (N_times,)
+        Source centres relative to the lens (Einstein radii).
+    rho : jnp.ndarray, scalar
+        Source radius (Einstein radii).
+    gamma : jnp.ndarray, shape (N_times, 1)
+        Linear limb-darkening coefficient per epoch (traced).
+    n_nodes : int
+        Limb nodes of each remainder sum (static).
+    n_rem : int
+        Remainder disks per side of the kink (static).
+
+    Returns
+    -------
+    flux, mom_sum, mom_diff : jnp.ndarray, shape (N_times,)
+        Brightness-weighted ``pi rho^2 A``, ``N`` and ``M``.
+    """
+    n_times = zeta_c.shape[0]
+    rho_t = jnp.broadcast_to(rho, (n_times,))
+    g = gamma[:, 0]
+
+    # Gradient-safe |zeta_c| (sqrt kept away from 0 in both branches).
+    d2 = zeta_c.real ** 2 + zeta_c.imag ** 2
+    nonzero = d2 > 0.0
+    u_amp = jnp.where(nonzero, jnp.sqrt(jnp.where(nonzero, d2, 1.0)), 0.0)
+
+    # Full disk (weight 1 - Gamma).
+    flux_c, mom_c, mom_d = _disk_closed_moments(zeta_c, rho_t)
+    flux_r, mom_r = _disk_remainder_moments(zeta_c, rho_t, n_nodes)
+    flux = (1.0 - g) * (flux_c + flux_r)
+    mom_sum = (1.0 - g) * (mom_c + mom_r)
+    mom_diff = (1.0 - g) * mom_d
+
+    # Closed-form parts on dense graded nodes; radii floored at 1e-12 rho.
+    s_c, w_c = _ld_radius_nodes(u_amp, rho, LD_N_DENSE)
+    r_c = rho * jnp.sqrt(jnp.maximum(1.0 - s_c ** 2, 1e-24))
+    fc_k, mc_k, md_k = (a.reshape(n_times, -1) for a in _disk_closed_moments(
+        jnp.repeat(zeta_c, s_c.shape[1]), r_c.reshape(-1)))
+    flux = flux + 1.5 * g * jnp.sum(w_c * fc_k, axis=1)
+    mom_sum = mom_sum + 1.5 * g * jnp.sum(w_c * mc_k, axis=1)
+    mom_diff = mom_diff + 1.5 * g * jnp.sum(w_c * md_k, axis=1)
+
+    # Smooth remainders on the few remainder disks.
+    s_r, w_r = _ld_remainder_nodes(u_amp, rho, n_rem)
+    r_r = rho * jnp.sqrt(jnp.maximum(1.0 - s_r ** 2, 1e-24))
+    fr_k, mr_k = (a.reshape(n_times, -1) for a in _disk_remainder_moments(
+        jnp.repeat(zeta_c, s_r.shape[1]), r_r.reshape(-1), n_nodes))
+    flux = flux + 1.5 * g * jnp.sum(w_r * fr_k, axis=1)
+    mom_sum = mom_sum + 1.5 * g * jnp.sum(w_r * mr_k, axis=1)
+
+    return flux, mom_sum, mom_diff
+
+
 @partial(jax.jit, static_argnames=("n_outline", "n_ld"))
-def fspl_images_amps(u, rho, n_outline, gamma=None, n_ld=8):
+def fspl_images_amps(u, rho, n_outline, gamma=None, n_ld=LD_N_REM):
     """
     FSPL branch-split image positions and magnifications (JAX kernel).
 
@@ -277,10 +468,11 @@ def fspl_images_amps(u, rho, n_outline, gamma=None, n_ld=8):
     gamma : float or None, optional
         Linear limb-darkening coefficient (Gamma convention). ``None`` is a
         uniform source (one disk per epoch); otherwise the images and
-        amplifications are brightness-weighted sums over ``2 n_ld + 1``
-        nested disks, as in :func:`bagle.fspl_contour.ld_images_amps`.
+        amplifications are brightness-weighted sums over nested disks, as
+        in :func:`bagle.fspl_contour.green_ld_images_amps` (``2 n_ld + 1``
+        limb sums per epoch).
     n_ld : int, optional
-        Gauss-Legendre nodes per radial sub-interval (JIT static).
+        Remainder disks per side of the limb-crossing kink (JIT static).
 
     Returns
     -------
@@ -302,33 +494,19 @@ def fspl_images_amps(u, rho, n_outline, gamma=None, n_ld=8):
         return _disk_images_amps(zeta_c, jnp.broadcast_to(rho, (n_times,)),
                                  n_outline)
 
-    # Disk radii and brightness weights per epoch (full disk first).
+    # Linear limb darkening: brightness-weighted moments over nested disks
+    # (closed-form parts dense, limb-sum remainders on 2 n_ld disks), then
+    # the branch split.
     gamma = jnp.broadcast_to(jnp.asarray(gamma, dtype=jnp.float64),
                              (n_times,))[:, None]
-    s, w_s = _ld_radius_nodes(jnp.abs(zeta_c), rho, n_ld)
-    # Inner radii rho sqrt(1 - s^2), floored at 1e-12 rho: with the lens at
-    # the disk centre the upper nodes sit at s = 1 (zero radius, zero weight).
-    inner = rho * jnp.sqrt(jnp.maximum(1.0 - s ** 2, 1e-24))
-    radii = jnp.concatenate([jnp.broadcast_to(rho, (n_times, 1)), inner], axis=1)
-    weights = jnp.concatenate([1.0 - gamma, 1.5 * gamma * w_s], axis=1)
-    n_disk = radii.shape[1]
+    flux, mom_sum, mom_diff = _ld_disk_moments(zeta_c, rho, gamma, n_outline,
+                                               n_ld)
 
-    # All (epoch, radius) disks in one static-shape call.
-    img, amp = _disk_images_amps(jnp.repeat(zeta_c, n_disk), radii.reshape(-1),
-                                 n_outline)
-    img = img.reshape(n_times, n_disk, 2, 2)
-    amp = amp.reshape(n_times, n_disk, 2)
-
-    # Magnified flux (area units) and first moments, summed over disks.
-    flux = jnp.pi * radii[:, :, None] ** 2 * amp
-    flux_ld = jnp.sum(weights[:, :, None] * flux, axis=1)
-    mom_ld = jnp.sum((weights[:, :, None] * flux)[:, :, :, None] * img, axis=1)
-
-    return mom_ld / flux_ld[:, :, None], flux_ld / (jnp.pi * rho ** 2)
+    return _branch_images_amps(flux, mom_sum, mom_diff, zeta_c, rho)
 
 
 @partial(jax.jit, static_argnames=("n_outline", "n_ld"))
-def fspl_magnification_centroid(u, rho, n_outline, gamma=None, n_ld=8):
+def fspl_magnification_centroid(u, rho, n_outline, gamma=None, n_ld=LD_N_REM):
     """
     FSPL total magnification and flux-weighted centroid (Einstein radii).
 
@@ -344,7 +522,7 @@ def fspl_magnification_centroid(u, rho, n_outline, gamma=None, n_ld=8):
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
-        Radial Gauss-Legendre nodes per sub-interval (JIT static).
+        Limb-darkening remainder disks per side of the kink (JIT static).
 
     Returns
     -------
@@ -365,7 +543,7 @@ def fspl_magnification_centroid(u, rho, n_outline, gamma=None, n_ld=8):
     return mag, centroid
 
 
-def fspl_magnification(u, rho, n_outline, gamma=None, n_ld=8):
+def fspl_magnification(u, rho, n_outline, gamma=None, n_ld=LD_N_REM):
     """
     FSPL total magnification from separation vectors.
 
@@ -381,7 +559,7 @@ def fspl_magnification(u, rho, n_outline, gamma=None, n_ld=8):
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
-        Radial Gauss-Legendre nodes per sub-interval.
+        Limb-darkening remainder disks per side of the kink.
 
     Returns
     -------
@@ -396,7 +574,7 @@ def fspl_magnification(u, rho, n_outline, gamma=None, n_ld=8):
 
 def fspl_magnification_from_trajectory(
     t, t0, tE, u0, thetaE_hat, rho, n_outline,
-    parallax_vectors=None, piE_E=None, piE_N=None, gamma=None, n_ld=8,
+    parallax_vectors=None, piE_E=None, piE_N=None, gamma=None, n_ld=LD_N_REM,
 ):
     """
     FSPL magnification along a PSPL trajectory (uses ``pspl_u``).
@@ -422,7 +600,7 @@ def fspl_magnification_from_trajectory(
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
-        Radial Gauss-Legendre nodes per sub-interval.
+        Limb-darkening remainder disks per side of the kink.
 
     Returns
     -------
@@ -674,7 +852,7 @@ def fspl_centroid_shift_from_model(model, t, filt_idx, pvec):
 
 def fspl_photometry(
     t, t0, tE, u0, thetaE_hat, rho, n_outline, mag_src, b_sff=None,
-    parallax_vectors=None, piE_E=None, piE_N=None, gamma=None, n_ld=8,
+    parallax_vectors=None, piE_E=None, piE_N=None, gamma=None, n_ld=LD_N_REM,
 ):
     """
     Unresolved FSPL magnitudes along a PSPL trajectory.
@@ -704,7 +882,7 @@ def fspl_photometry(
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
-        Radial Gauss-Legendre nodes per sub-interval.
+        Limb-darkening remainder disks per side of the kink.
 
     Returns
     -------
@@ -727,7 +905,7 @@ def fspl_photometry(
 def fspl_log_likely_photometry(
     t, t0, tE, u0, thetaE_hat, rho, n_outline, mag_src, b_sff,
     mag_obs, mag_err, parallax_vectors=None, piE_E=None, piE_N=None,
-    gp_params=None, fixed_jitter=True, gamma=None, n_ld=8,
+    gp_params=None, fixed_jitter=True, gamma=None, n_ld=LD_N_REM,
 ):
     """
     FSPL photometric Gaussian log-likelihood (traced).
@@ -747,7 +925,7 @@ def fspl_log_likely_photometry(
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
-        Radial Gauss-Legendre nodes per sub-interval.
+        Limb-darkening remainder disks per side of the kink.
 
     Returns
     -------
@@ -776,7 +954,7 @@ def fspl_log_likely_photometry(
 def fspl_astrometry(
     t, t0, xS0, xL0, muS, muL, thetaE_amp, rho, n_outline, mag_src, b_sff,
     parallax_vectors=None, piS=None, piL=None, pi_ref=None, gamma=None,
-    n_ld=8,
+    n_ld=LD_N_REM,
 ):
     """
     FSPL flux-weighted unresolved sky centroid (arcsec).
@@ -806,7 +984,7 @@ def fspl_astrometry(
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
-        Radial Gauss-Legendre nodes per sub-interval.
+        Limb-darkening remainder disks per side of the kink.
 
     Returns
     -------
@@ -856,7 +1034,7 @@ def fspl_astrometry(
 def fspl_log_likely_astrometry(
     t, t0, xS0, xL0, muS, muL, thetaE_amp, rho, n_outline, mag_src, b_sff,
     x_obs, y_obs, x_err, y_err, parallax_vectors=None, piS=None, piL=None,
-    pi_ref=None, gamma=None, n_ld=8,
+    pi_ref=None, gamma=None, n_ld=LD_N_REM,
 ):
     """
     FSPL absolute-astrometry Gaussian log-likelihood (traced).
@@ -872,7 +1050,7 @@ def fspl_log_likely_astrometry(
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
-        Radial Gauss-Legendre nodes per sub-interval.
+        Limb-darkening remainder disks per side of the kink.
 
     Returns
     -------

@@ -5,6 +5,41 @@ Changelog
 Unreleased
 ==========
 
+FSBL contour accuracy at caustic crossings and with the lens inside the source
+------------------------------------------------------------------------------
+
+* The traced FSBL contour dropped the parabolic correction for every image
+  with ``|J| < 1e-3`` (all highly magnified images), which cost up to a few
+  percent at high magnification. Both the traced and the host integrators
+  now taper it smoothly to zero at the critical curve (``J_P = 1e-6``).
+* The limb is seeded before refinement with nodes graded toward each
+  limb-caustic crossing (found on the caustic polyline) and with
+  lens-centred nodes about the points where an image sits on a lens.
+  Worst-case FSBL magnification errors on caustic tracks with the lens
+  inside the source drop from 6-7% to ~2e-4; the traced contour costs
+  about 35% more per epoch (288 limb samples instead of 192).
+
+FSPL limb darkening: split radial quadrature
+--------------------------------------------
+
+* Limb-darkened FSPL and BFSPL (``model.py`` and ``model_jax``) integrate
+  the closed-form elliptic parts of the nested disks densely and the
+  smooth limb sums on 8 disks (``fspl_contour.green_ld_images_amps``; the
+  JAX kernel uses the same rule): 9 limb sums per epoch instead of 17,
+  ~3.5x faster in JAX, magnification accurate to ~2e-7 for rho <= 0.1.
+  ``ld_n_nodes`` now counts limb-sum disks per side of the kink (default
+  4).
+
+Removed legacy JAX FSBL kernels
+-------------------------------
+
+* Removed the unreleased JAX FSBL kernels in ``bagle.jax.fsbl``
+  (``fsbl_magnification``, ``fsbl_magnification_from_u``,
+  ``fsbl_magnification_adaptive``, ``magnification_one_static``,
+  ``magnification_one_adaptive``, ``images_on_source_limb_static`` /
+  ``_adaptive`` and their helpers) and ``bagle.jax.linear_sum_assignment``.
+  All traced FSBL paths use ``bagle.jax.fsbl_contour``.
+
 FSBL likelihoods: hexadecapole tier plus top-K contour
 ------------------------------------------------------
 

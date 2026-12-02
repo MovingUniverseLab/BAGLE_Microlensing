@@ -672,9 +672,9 @@ Source was read at these commits; nothing was run:
 
 ### Phase 6 — Limb-darkening speed (size: S, optional)
 
-- [ ] Prototype the [Wang (2026)](#ref-wang26) integration by parts for FSPL (Phase 1 kernel) and for the FSBL contour tier.
-- [ ] **Adopt it** if it reaches $\le10^{-6}$ with $\le4$ disks and stays differentiable in $\Gamma$.
-- [ ] **Make $\Gamma$ a traced argument** everywhere, not a static one.
+- [x] Prototype the [Wang (2026)](#ref-wang26) integration by parts for FSPL. *(BAGLE already used the same decomposition; the gain is in the radial quadrature — see the implementation log.)*
+- [x] **Adopted for FSPL** (9 limb sums per epoch instead of 17, ≤ 2e-7 for $\rho\le0.1$). The FSBL contour tier still uses the 25-disk caustic-split rule.
+- [x] **$\Gamma$ is a traced argument** in the FSPL kernel (enters linearly).
 
 ### Phase 7 — External comparison figures (size: M, after Phases 1–5)
 
@@ -704,8 +704,8 @@ Source was read at these commits; nothing was run:
 
 ### Phase 8 — Cleanup and documentation (size: S)
 
-- [ ] Remove the legacy kernels in `bagle/jax/fsbl.py` (`fsbl_magnification`, `fsbl_magnification_adaptive`, `magnification_one_static`, `images_on_source_limb_*`) and their tests in `tests/test_fsbl_kernel.py`, after a deprecation release.
-- [ ] Update `finite_source_jax_plan.md` to point here; update `docs/changelog.rst` and `docs/Gen_Use.rst`.
+- [x] Remove the legacy kernels in `bagle/jax/fsbl.py` (`fsbl_magnification`, `fsbl_magnification_adaptive`, `magnification_one_static`, `images_on_source_limb_*`) and their tests in `tests/test_fsbl_kernel.py`. *(Done 2026-12-01 without a deprecation release, since the JAX kernels were never released; `bagle/jax/linear_sum_assignment.py` removed too; the remaining `test_fsbl_kernel.py` tests now exercise `fsbl_magnification_centroid`.)*
+- [x] Update `finite_source_jax_plan.md` to point here; update `docs/changelog.rst`. *(`Gen_Use.rst` is an autodoc list; user-facing text went into `docs/FSPL.rst` and a "Finite-source models" section of `docs/fitting.rst` instead.)*
 - [ ] Update the status and decision log of this note.
 
 ### Status
@@ -719,12 +719,13 @@ Source was read at these commits; nothing was run:
 | Per-image convention | **decided: branch split** |
 | Phase 1 — FSPL kernel and branch split | implemented (2026-11-27) |
 | Phase 2 — binary-lens roots (PSBL and FSBL) | implemented (2026-11-27) |
-| Phase 3 — FSBL gradients at caustic crossings | budget scan done; larger budget reverted for speed (2026-12-01); gradient fix deferred |
+| Phase 3 — FSBL gradients at caustic crossings | stopped here (decision 2026-12-02): smooth parabolic taper and crossing seeds cut the median error 4×; a limb-identity `custom_jvp` for crossing epochs is the documented next step |
 | Phase 4 — FSBL tiers | implemented: kernels, likelihood plumbing, fitter $K$ estimate and post-fit overflow check (2026-11-30); host twin not done |
 | Phase 5 — FSBL resolved outputs | implemented (2026-11-27) |
-| Phase 6 — limb-darkening speed (optional) | not started |
+| Phase 6 — limb-darkening speed (optional) | FSPL done (2026-12-01, 3.5× faster); FSBL contour tier scanned, current rule kept |
+| Lens inside the source / caustic-crossing accuracy | done (2026-12-01): ~300× smaller worst-case FSBL error for +35% contour cost |
 | Phase 7 — external comparisons | done (2026-12-01): FSPL, FSBL, gradients, timing, resolved images |
-| Phase 8 — cleanup | changelog updated; legacy kernels kept until a deprecation release |
+| Phase 8 — cleanup | done (2026-12-01): legacy JAX FSBL kernels removed, docs updated |
 
 ### Implementation log (2026-11-27 to 2026-11-29)
 
@@ -849,6 +850,31 @@ What the comparison shows:
 ![FSBL cost per epoch](finite_source_kernels/f10_timing.png)
 ![Resolved image outlines](finite_source_kernels/f11_fsbl_resolved.png)
 
+**Phase 6 (2026-12-01).** [Wang (2026)](#ref-wang26) writes the linear-law magnification as $(1-\Gamma)A_0(\rho)+\tfrac32\Gamma\int_0^1 A_0(\rho\sqrt{1-\mu^2})(1-\mu^2)\,d\mu$ — the nested-disk form BAGLE already used — and gains speed from adaptive Simpson in $\mu$. For static shapes BAGLE now splits each disk value into the parts of §2 instead:
+- the closed-form elliptic parts ($I_0$, $J$, $\mathbf M$; `fspl_contour.disk_closed_moments`) carry the logarithmic kink where the disk edge crosses the lens, but cost one AGM each (11 ns against 377 ns for a 50-node limb sum), so they get 12 graded Gauss–Legendre nodes per side of the kink;
+- the limb-sum remainders (`disk_remainder_moments`) are smooth, so they get only $2n_{\rm rem}=8$ disks: Gauss–Legendre on each side of the kink with the lens inside, and Gauss–Jacobi in $t=\mu^2$ (weight $t^{-1/2}$) outside, where the integrand is an even analytic function of $\mu$.
+
+`fspl_contour.green_ld_images_amps` (NumPy) and `jax.fspl._ld_disk_moments` (JAX) implement it; models default to `ld_n_nodes = LD_N_REM = 4`. Against a 129-disk reference with $\Gamma=1$: magnification $\le2\times10^{-7}$ for $\rho\le0.1$, $2\times10^{-6}$ at $\rho=0.3$, $6\times10^{-6}$ at $\rho=0.5$; centroid $\le10^{-7}\rho$ for $\rho\le0.1$. JAX cost 3.95 → 1.12 µs per epoch (4× the uniform source). Two observations from the scan: quadratic grading of smooth integrands hurts (it raises the polynomial degree), and graded nodes are only needed where there is a kink.
+
+*FSBL contour tier (not adopted).* The 25-disk rule (3 intervals split at caustic-tangency radii × 8 smoothstep-graded nodes) was scanned against a 73-disk reference on the central, resonant and planetary tracks ($\Gamma=0.6$, 40 epochs each). Ungraded nodes cut the *median* error from ~1e-3 to 1e-11 at 10 disks (grading spoils the smooth epochs, as for FSPL), but the *maximum*, at epochs where a disk edge is tangent to a caustic, converges slowly whatever the grading or the number of split slots: at 13–21 disks it is 2e-4–8e-4 (central), 5e-5–1e-4 (resonant), 1e-6–6e-5 (planetary), against 5.4e-4, 1.8e-5 and 2e-7 for the current 25 disks. The current rule stays; a cheaper one needs a better treatment of the tangency singularity (or Wang's adaptive splitting).
+
+**Limb crossings and singular points (2026-12-01).** The FSBL failures where the lens lies inside the source (2–7% in the Phase 7 table) had two causes, both found by running the host and JAX integrators on identical limb samples:
+1. **Parabolic cut.** The JAX integrator dropped the parabolic correction whenever $|J|<10^{-3}$ at a segment end (the host used $10^{-6}$). At $\mathcal A\gtrsim100$ the main images have $|J|\sim10^{-2}$–$10^{-3}$, so the correction was lost exactly where it matters: 2–8% errors on identical samples, 1e-4 after the fix. Both integrators now taper it smoothly, $w=J^4/(J^4+J_P^4)$ with $J_P=10^{-6}$, at each segment end.
+2. **Creation chords and image swings.** A created image pair separates like $\sqrt{\theta-\theta_c}$ with a large coefficient near cusps and grazing crossings (gap ≈ $5\sqrt{\Delta\theta}\,\theta_E$ in the worst case), so the first sample after a crossing was far from the critical point and the creation chord was wrong by an amount that jumped with sample placement (uniform sampling gave −91%, +2%, −45%, −1% for 256…16384 samples). When the limb passes near a singular point $\zeta_k^*=z_k-\sum_{j\ne k}m_j/\overline{(z_k-z_j)}$ the image near lens $k$ swings around it. The limb is now **seeded** before refinement (`_seed_angles` / `seed_limb_angles`): the uniform $n_{\rm init}$ samples; up to 6 limb–caustic crossings, located on the caustic polyline and refined by Newton steps on the cubic Hermite caustic segment (no lens-equation solves; agrees with image-count bisection to $10^{-8}$ rad), each with 6 nodes per side at offsets $h\,6^{-k}$; and 12 limb angles uniform in the direction seen from each $\zeta_k^*$ (Lee et al. lens-centred angles).
+
+JAX contour, 300 epochs per track, maximum (median) relative magnification error against VBMicrolensing at Tol $10^{-10}$:
+
+| Track | Before | After |
+|---|---|---|
+| central $q=10^{-3}$, $\rho=0.005$ | 6.1e-2 (9.4e-7) | 1.7e-4 (2.0e-7) |
+| planetary $q=10^{-3}$ | 6.9e-5 (2.6e-8) | 1.9e-7 (1.4e-8) |
+| resonant $q=0.3$ | 2.1e-6 (2.6e-8) | 4.6e-7 (1.4e-8) |
+| central $q=10^{-6}$, $\rho=0.001$ | 7.0e-2 (9.0e-8) | 2.2e-4 (6.4e-8) |
+
+Cost: 192 → 288 limb samples per disk (64 uniform + 72 crossing + 24 lens-centred + 128 refinement); 571 → 771 µs per contour epoch (+35%); compile time unchanged. The caustic polyline is computed once for a static lens (once per epoch for orbiting lenses) and shared by all disks of an epoch. The host integrator (`adaptive_limb_images_amps`) uses the same seeds; with its default `max_pts = 1024` the $q=10^{-6}$ track still reaches 1.6e-2 at a few epochs (≤ 9e-4 with `max_pts = 4096`).
+
+**Phase 3, gradients (2026-12-01).** With the fixes above, $\partial\mathcal A/\partial y$ on the central $q=10^{-3}$ track has median relative error 2.6e-3 (was 1.1e-2) and 90th percentile 1.1e-1 (was 2.1e-1). At a few crossing epochs the frozen-mesh derivative is still far off, and **gets worse with more samples** (AD 3630 vs true 615; −9.3e6 vs 2806 at 1024 refinement samples), while finite differences of BAGLE's own value agree with VBMicrolensing to 1e-3. The cause is the derivative at fixed limb angles near a moving creation point (image velocities diverge there and the pair's large terms only cancel in principle). The fix is to replace AD for source position and radius by the exact limb identity (§5.5), $\partial(\pi\rho^2\mathcal A)/\partial\zeta_c=\rho\oint A_{\rm ps}e^{i\varphi}d\varphi$, with the $|\theta-\theta_c|^{-1/2}$ singularity of $A_{\rm ps}$ integrated analytically (product integration on the crossing-graded nodes). A host prototype gives 1e-4–2.5e-3 at ~1100 samples and 2e-3–4e-2 at ~300 samples on the hard epochs (plain trapezoid: 1e-3–5e-2 at 4000). Lens-position derivatives map onto it by translation and rotation invariance; separation and mass-ratio derivatives were already accurate. Not implemented (decision 2026-12-02); the prototype is described here for a future change.
+
 ---
 
 ## 9. Risks and open questions
@@ -878,6 +904,10 @@ What the comparison shows:
 | 2026-11-27 | Phase 4: $K$ estimated automatically when the fitter is built; a model's `k_contour` overrides it. |
 | 2026-11-27 | Phase 7: microlux, microJAX, MulensModel and pyLIMA may be installed into `py314`. |
 | 2026-11-29 | Phase 3 tier-2 schedule set to (192, 24, 32); untiered default unchanged at (64, 16, 8). |
+| 2026-12-01 | Phase 8: legacy JAX FSBL kernels removed without deprecation (never released). |
+| 2026-12-01 | Phase 6 adopted for FSPL (split radial rule, `LD_N_REM = 4`). |
+| 2026-12-02 | Phase 3 left at the taper + seeding improvements; the limb-identity `custom_jvp` is not implemented. |
+| 2026-12-01 | FSBL contour: smooth parabolic taper ($J_P=10^{-6}$) and seeded limb (crossings + singular points), +35% contour cost. |
 | 2026-12-01 | Tier-2 schedule reverted to (64, 16, 8): speed preferred over the ~10× gradient gain at caustic epochs. Full Phase 3 gradient fix (microlux-style) deferred. |
 | 2026-11-29 | $K$ lives on the fitter (`data['k_contour']`: int, `'full'` or `'auto'`), not on the model classes. |
 

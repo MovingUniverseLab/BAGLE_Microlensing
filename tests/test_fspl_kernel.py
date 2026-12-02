@@ -369,14 +369,12 @@ def test_numpy_jax_parity(gamma):
     img_j, amp_j = fspl_jax.fspl_images_amps(jnp.asarray(u), rho, N_NODES,
                                              gamma=gamma)
 
-    # NumPy kernel (with the same nested-disk sum for limb darkening).
-    def disk(z, r):
-        return fspl_contour.green_limb_images_amps(z, r, N_NODES)
-
+    # NumPy kernel (with the same nested-disk rule for limb darkening).
     if gamma is None:
-        img_n, amp_n = disk(zeta_c, rho)
+        img_n, amp_n = fspl_contour.green_limb_images_amps(zeta_c, rho, N_NODES)
     else:
-        img_n, amp_n = fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk)
+        img_n, amp_n = fspl_contour.green_ld_images_amps(zeta_c, rho, gamma,
+                                                         N_NODES)
 
     np.testing.assert_allclose(np.asarray(amp_j), amp_n, rtol=1e-12, atol=0)
     np.testing.assert_allclose(np.asarray(img_j), img_n, rtol=0, atol=1e-11)
@@ -384,30 +382,57 @@ def test_numpy_jax_parity(gamma):
     return None
 
 
-def test_limb_darkening_converged():
+@pytest.mark.parametrize("rho, tol_mag, tol_cen", [
+    (0.001, 3e-7, 2e-7), (0.01, 3e-7, 2e-7), (0.1, 1.5e-6, 2e-7),
+    (0.3, 5e-6, 1e-6), (0.5, 1e-5, 2e-6)])
+def test_limb_darkening_split_rule(rho, tol_mag, tol_cen):
     """
-    Default radial nodes (n_ld = 8) agree with n_ld = 64 to ~1e-6.
+    The split radial rule (Phase 6) matches a dense nested-disk reference.
 
-    The remaining error is the radial quadrature of the nested disks, not
-    the disk kernel.
+    Reference: :func:`ld_images_amps` with 64 graded Gauss-Legendre nodes
+    per side of the kink (129 disks). The default rule uses 9 limb sums per
+    epoch. Gamma = 1 is the worst case (the error is linear in Gamma).
     """
-    rho = 0.05
-    zeta_c = np.linspace(0.0, 3.0, 151) * rho * np.exp(1j * ANGLE)
+    gamma = 1.0
+    x = np.concatenate([[0.0], np.geomspace(1e-4, 20.0, 120),
+                        1 + np.geomspace(1e-7, 1e-1, 8),
+                        1 - np.geomspace(1e-7, 1e-1, 8)])
+    zeta_c = x * rho * np.exp(1j * ANGLE)
 
     def disk(z, r):
         return fspl_contour.green_limb_images_amps(z, r, N_NODES)
 
-    img8, amp8 = fspl_contour.ld_images_amps(zeta_c, rho, 0.5, disk, n_ld=8)
-    img64, amp64 = fspl_contour.ld_images_amps(zeta_c, rho, 0.5, disk, n_ld=64)
-    mag8, mag64 = amp8.sum(1), amp64.sum(1)
-    cen8 = (img8 * amp8[:, :, None]).sum(1) / mag8[:, None]
-    cen64 = (img64 * amp64[:, :, None]).sum(1) / mag64[:, None]
+    img_r, amp_r = fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk,
+                                               n_ld=64)
+    img, amp = fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, N_NODES)
 
-    assert np.max(np.abs(mag8 / mag64 - 1)) < 2e-6
-    assert np.max(np.linalg.norm(cen8 - cen64, axis=1)) < 1e-6 * rho
+    # Totals: magnification and centroid.
+    mag, mag_r = amp.sum(1), amp_r.sum(1)
+    cen = (img * amp[:, :, None]).sum(1) / mag[:, None]
+    cen_r = (img_r * amp_r[:, :, None]).sum(1) / mag_r[:, None]
+    assert np.max(np.abs(mag / mag_r - 1)) < tol_mag
+    assert np.max(np.linalg.norm(cen - cen_r, axis=1)) < tol_cen * rho
 
     # Limb darkening keeps the branch identity A_+ - A_- = 1.
-    np.testing.assert_allclose(amp8[:, 0] - amp8[:, 1], 1.0, atol=1e-12)
+    np.testing.assert_allclose(amp[:, 0] - amp[:, 1], 1.0, atol=1e-12)
+
+    return None
+
+
+def test_limb_darkening_closed_remainder_split():
+    """The closed-form plus remainder parts reproduce limb_disk_moments."""
+    rho = 0.05
+    zeta_c = np.linspace(0.0, 3.0, 61) * rho * np.exp(1j * ANGLE)
+    radii = np.full(zeta_c.size, rho)
+
+    flux, mom_sum, mom_diff = fspl_contour.limb_disk_moments(zeta_c, radii,
+                                                             N_NODES)
+    flux_c, mom_c, mom_d = fspl_contour.disk_closed_moments(zeta_c, radii)
+    flux_r, mom_r = fspl_contour.disk_remainder_moments(zeta_c, radii, N_NODES)
+
+    np.testing.assert_allclose(flux_c + flux_r, flux, rtol=1e-15)
+    np.testing.assert_allclose(mom_c + mom_r, mom_sum, rtol=1e-15)
+    np.testing.assert_array_equal(mom_d, mom_diff)
 
     return None
 

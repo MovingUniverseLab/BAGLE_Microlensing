@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
+from bagle.fspl_contour import LD_N_REM
 from bagle.jax.fsbl import (
     fsbl_sky_images,
     fsbl_sky_tracks,
@@ -141,7 +142,7 @@ def _phot_log_likelihood(t, mag_model, mag_obs, mag_err, gp_params=None,
 
 def bfspl_images_amps(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri, rho_sec,
                       n_outline, gamma_pri=None, gamma_sec=None,
-                      parallax_vectors=None, piE_E=None, piE_N=None, n_ld=8):
+                      parallax_vectors=None, piE_E=None, piE_N=None, n_ld=LD_N_REM):
     """
     Lens-relative images and amplifications of both finite sources.
 
@@ -167,7 +168,7 @@ def bfspl_images_amps(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri, rho_sec,
     piE_E, piE_N : float, optional
         Microlensing parallax components.
     n_ld : int, optional
-        Radial Gauss-Legendre nodes per sub-interval.
+        Limb-darkening remainder disks per side of the kink.
 
     Returns
     -------
@@ -193,7 +194,7 @@ def bfspl_images_amps(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri, rho_sec,
 def bfspl_photometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri, rho_sec,
                      n_outline, mag_pri, mag_sec, b_sff, gamma_pri=None,
                      gamma_sec=None, parallax_vectors=None, piE_E=None,
-                     piE_N=None, n_ld=8):
+                     piE_N=None, n_ld=LD_N_REM):
     """
     Unresolved BFSPL magnitudes (traced).
 
@@ -229,7 +230,7 @@ def bfspl_astrometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, xL0, muL,
                      thetaE_amp, rho_pri, rho_sec, n_outline, mag_pri, mag_sec,
                      b_sff, gamma_pri=None, gamma_sec=None,
                      parallax_vectors=None, piE_E=None, piE_N=None, piL=None,
-                     n_ld=8):
+                     n_ld=LD_N_REM):
     """
     Unresolved BFSPL sky centroid (arcsec, traced).
 
@@ -299,7 +300,7 @@ def bfspl_log_likely_photometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri,
                                 mag_obs, mag_err, gamma_pri=None,
                                 gamma_sec=None, parallax_vectors=None,
                                 piE_E=None, piE_N=None, gp_params=None,
-                                fixed_jitter=True, n_ld=8):
+                                fixed_jitter=True, n_ld=LD_N_REM):
     """
     BFSPL photometric log-likelihood (traced).
 
@@ -333,7 +334,7 @@ def bfspl_log_likely_astrometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, xL0,
                                 mag_pri, mag_sec, b_sff, x_obs, y_obs, x_err,
                                 y_err, gamma_pri=None, gamma_sec=None,
                                 parallax_vectors=None, piE_E=None, piE_N=None,
-                                piL=None, n_ld=8):
+                                piL=None, n_ld=LD_N_REM):
     """
     BFSPL astrometric log-likelihood (traced).
 
