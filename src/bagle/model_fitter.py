@@ -138,6 +138,39 @@ def _observer_limited_plot_times(t_mod, baseline, obs_location, step=1):
 
 
 
+
+def _model_astrometry_in_data_frame(pos_model, y_obs, scan_angle):
+    """
+    Model astrometry in the frame of the astrometric data.
+
+    Two-dimensional data (``y_obs`` given) are East / North offsets. Gaia
+    one-dimensional data (no ``y_obs``) are along-scan positions, so the
+    model is rotated into the scan frame first
+    (:func:`bagle.frame_convert.convert_astrometry_to_scan_frame`).
+
+    Parameters
+    ----------
+    pos_model : ndarray, shape (N, 2)
+        Model East / North positions (arcsec).
+    y_obs : ndarray or None
+        Observed North positions; None for along-scan-only data.
+    scan_angle : ndarray or None
+        Gaia scan angle (degrees) per epoch, for along-scan data.
+
+    Returns
+    -------
+    x_mod, y_mod : ndarray, shape (N,)
+        Model positions to compare with ``x_obs`` and ``y_obs``.
+    """
+    # East / North data, or 1-D data without a scan angle.
+    if y_obs is not None or scan_angle is None:
+        return pos_model[:, 0], pos_model[:, 1]
+
+    # Along-scan (w) and across-scan (z) model positions.
+    return fconv.convert_astrometry_to_scan_frame(pos_model[:, 0],
+                                                  pos_model[:, 1], scan_angle)
+
+
 class MicrolensSolver(Solver):
     """
     A PyMultiNest solver to find the optimal parameters, given data and
@@ -3351,9 +3384,12 @@ class MicrolensSolver(Solver):
                 else:
                     pos_out = pspl.get_astrometry(t_ast, filt_idx=self.map_phot_idx_to_ast_idx[nn])
 
-                chi2_ast_nn = (x - pos_out[:,0])**2/xerr**2
+                # Model in the data frame (along-scan for 1-D Gaia data).
+                x_mod, y_mod = _model_astrometry_in_data_frame(pos_out, y,
+                                                               scan_angle)
+                chi2_ast_nn = (x - x_mod)**2/xerr**2
                 if y is not None:
-                    chi2_ast_nn += (y - pos_out[:,1])**2/yerr**2
+                    chi2_ast_nn += (y - y_mod)**2/yerr**2
 
                 chi2_ast_filts.append(np.nansum(chi2_ast_nn))
         else:
@@ -3395,6 +3431,11 @@ class MicrolensSolver(Solver):
 
         else:
             chi2_phot_filts = [0]
+        # Totals over the data sets.
+        chi2_phot = np.sum(chi2_phot_filts)
+        chi2_ast = np.sum(chi2_ast_filts)
+        chi2 = chi2_phot + chi2_ast
+
         if verbose:
             fmt = '{0:13s} = {1:f} '
             if pspl.photometryFlag:
@@ -3405,10 +3446,6 @@ class MicrolensSolver(Solver):
                 for ff in range(self.n_ast_sets):
                     print(fmt.format('chi2_ast' + str(ff + 1), chi2_ast_filts[ff]))
 
-            chi2_phot = np.sum(chi2_phot_filts)
-            chi2_ast = np.sum(chi2_ast_filts)
-            chi2 = chi2_phot + chi2_ast
-                
             print(fmt.format('chi2_phot', chi2_phot))
             print(fmt.format('chi2_ast', chi2_ast))
             print(fmt.format('chi2', chi2))
@@ -3533,11 +3570,15 @@ class MicrolensSolver(Solver):
                 y_obs = self.data.get('ypos' + str(nn + 1))
                 x_err_obs = self.data['xpos_err' + str(nn + 1)]
                 y_err_obs = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
+                # Model in the data frame (along-scan for 1-D Gaia data).
                 pos_model = pspl.get_astrometry(t_ast, filt_idx=nn)
-                chi_x = (x_obs - pos_model[:, 0]) / x_err_obs
-                if y is not None:
-                    chi_y = (y_obs - pos_model[:, 1]) / y_err_obs
+                x_mod, y_mod = _model_astrometry_in_data_frame(
+                    pos_model, y_obs, scan_angle)
+                chi_x = (x_obs - x_mod) / x_err_obs
+                if y_obs is not None:
+                    chi_y = (y_obs - y_mod) / y_err_obs
                 else:
                     chi_y = None
 
@@ -3964,6 +4005,7 @@ class MicrolensSolverWeighted(MicrolensSolver):
                 y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
                 yerr = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
                 # NOTE: WILL BREAK FOR LUMINOUS LENS. [Is this still true? I'm not sure why it would happen.]
                 if len(self.map_phot_idx_to_ast_idx) == 0:
@@ -3971,9 +4013,12 @@ class MicrolensSolverWeighted(MicrolensSolver):
                 else:
                     pos_out = pspl.get_astrometry(t_ast, filt_idx=self.map_phot_idx_to_ast_idx[nn])
 
-                chi2_ast_nn = (x - pos_out[:,0])**2/xerr**2
+                # Model in the data frame (along-scan for 1-D Gaia data).
+                x_mod, y_mod = _model_astrometry_in_data_frame(pos_out, y,
+                                                               scan_angle)
+                chi2_ast_nn = (x - x_mod)**2/xerr**2
                 if y is not None:
-                    chi2_ast_nn += (y - pos_out[:,1])**2/yerr**2
+                    chi2_ast_nn += (y - y_mod)**2/yerr**2
 
                 chi2_ast_filts.append(np.nansum(chi2_ast_nn))
         else:
@@ -4015,6 +4060,11 @@ class MicrolensSolverWeighted(MicrolensSolver):
 
         else:
             chi2_phot_filts = [0]
+        # Totals over the data sets (unweighted).
+        chi2_phot = np.sum(chi2_phot_filts)
+        chi2_ast = np.sum(chi2_ast_filts)
+        chi2 = chi2_phot + chi2_ast
+
         if verbose:
             fmt = '{0:13s} = {1:f} '
             if pspl.photometryFlag:
@@ -4025,10 +4075,6 @@ class MicrolensSolverWeighted(MicrolensSolver):
                 for ff in range(self.n_ast_sets):
                     print(fmt.format('chi2_ast' + str(ff + 1) + ' (unweigted)', chi2_ast_filts[ff]))
 
-            chi2_phot = np.sum(chi2_phot_filts)
-            chi2_ast = np.sum(chi2_ast_filts)
-            chi2 = chi2_phot + chi2_ast
-                
             print(fmt.format('chi2_phot (unweighted)', chi2_phot))
             print(fmt.format('chi2_ast (unweighted)', chi2_ast))
             print(fmt.format('chi2 (unweighted)', chi2))

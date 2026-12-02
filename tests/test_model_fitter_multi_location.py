@@ -1103,3 +1103,47 @@ def test_observer_ranges_are_lazy_and_cached(monkeypatch):
     assert calls == ['JWST']
 
     return None
+
+
+def test_gaia_1d_chi2_and_residuals_use_scan_frame():
+    """
+    Along-scan (1-D) astrometry made from the model has zero chi^2 and zero
+    residuals in calc_chi2_manual, get_residual and the likelihood.
+    """
+    from bagle import frame_convert
+
+    cls = model.PSPL_PhotAstrom_noPar_Param1
+    data = make_data(['ogle'], ['ogle'])
+    fitter = _solver(data, cls)
+
+    # Parameters at the prior medians, and the model they define.
+    names = fitter.fitter_param_names
+    params = {n: fitter.priors[n].ppf(0.5) for n in names}
+    params['t0'] = 57000.0
+    mod = fitter.get_model(params)
+
+    # Noise-free along-scan positions; no across-scan (ypos) data.
+    t_ast = data['t_ast1']
+    scan = np.linspace(10.0, 170.0, t_ast.size)
+    pos = mod.get_astrometry(t_ast, filt_idx=0)
+    w, _z = frame_convert.convert_astrometry_to_scan_frame(pos[:, 0],
+                                                           pos[:, 1], scan)
+    data_1d = dict(data)
+    data_1d['xpos1'] = w
+    data_1d['scan_angle1'] = scan
+    data_1d.pop('ypos1')
+    data_1d.pop('ypos_err1')
+    fitter_1d = _solver(data_1d, cls)
+
+    # Astrometric chi^2 and residuals vanish only in the scan frame: the
+    # total chi^2 is the photometric part alone.
+    mag = mod.get_photometry(data['t_phot1'], 0)
+    chi2_phot = np.sum(((data['mag1'] - mag) / data['mag_err1']) ** 2)
+    chi2 = fitter_1d.calc_chi2_manual(params)
+    assert np.isclose(chi2, chi2_phot, rtol=1e-10)
+
+    chi_x, chi_y, _chi_m = fitter_1d.get_residual(params)
+    np.testing.assert_allclose(chi_x[0], 0.0, atol=1e-9)
+    assert chi_y[0] is None
+
+    return None
