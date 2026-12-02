@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import jax.numpy as jnp
 
+from bagle.fspl_contour import LD_N_REM
 from bagle.jax.fsbl import (
     fsbl_sky_images,
     fsbl_sky_tracks,
@@ -141,7 +142,7 @@ def _phot_log_likelihood(t, mag_model, mag_obs, mag_err, gp_params=None,
 
 def bfspl_images_amps(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri, rho_sec,
                       n_outline, gamma_pri=None, gamma_sec=None,
-                      parallax_vectors=None, piE_E=None, piE_N=None, n_ld=8):
+                      parallax_vectors=None, piE_E=None, piE_N=None, n_ld=LD_N_REM):
     """
     Lens-relative images and amplifications of both finite sources.
 
@@ -167,7 +168,7 @@ def bfspl_images_amps(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri, rho_sec,
     piE_E, piE_N : float, optional
         Microlensing parallax components.
     n_ld : int, optional
-        Radial Gauss-Legendre nodes per sub-interval.
+        Limb-darkening remainder disks per side of the kink.
 
     Returns
     -------
@@ -193,7 +194,7 @@ def bfspl_images_amps(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri, rho_sec,
 def bfspl_photometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri, rho_sec,
                      n_outline, mag_pri, mag_sec, b_sff, gamma_pri=None,
                      gamma_sec=None, parallax_vectors=None, piE_E=None,
-                     piE_N=None, n_ld=8):
+                     piE_N=None, n_ld=LD_N_REM):
     """
     Unresolved BFSPL magnitudes (traced).
 
@@ -229,7 +230,7 @@ def bfspl_astrometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, xL0, muL,
                      thetaE_amp, rho_pri, rho_sec, n_outline, mag_pri, mag_sec,
                      b_sff, gamma_pri=None, gamma_sec=None,
                      parallax_vectors=None, piE_E=None, piE_N=None, piL=None,
-                     n_ld=8):
+                     n_ld=LD_N_REM):
     """
     Unresolved BFSPL sky centroid (arcsec, traced).
 
@@ -299,7 +300,7 @@ def bfspl_log_likely_photometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, rho_pri,
                                 mag_obs, mag_err, gamma_pri=None,
                                 gamma_sec=None, parallax_vectors=None,
                                 piE_E=None, piE_N=None, gp_params=None,
-                                fixed_jitter=True, n_ld=8):
+                                fixed_jitter=True, n_ld=LD_N_REM):
     """
     BFSPL photometric log-likelihood (traced).
 
@@ -333,7 +334,7 @@ def bfspl_log_likely_astrometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, xL0,
                                 mag_pri, mag_sec, b_sff, x_obs, y_obs, x_err,
                                 y_err, gamma_pri=None, gamma_sec=None,
                                 parallax_vectors=None, piE_E=None, piE_N=None,
-                                piL=None, n_ld=8):
+                                piL=None, n_ld=LD_N_REM):
     """
     BFSPL astrometric log-likelihood (traced).
 
@@ -367,7 +368,7 @@ def bfspl_log_likely_astrometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, xL0,
 
 def bfsbl_sky_model(xS_pri, xS_sec, xL1, xL2, thetaE_amp, m1, m2, rho_pri,
                     rho_sec, gamma_pri=None, gamma_sec=None, n_outline=None,
-                    root_tol=1e-10, static_lens=False):
+                    root_tol=1e-10, static_lens=False, k_contour=None):
     """
     Magnifications and lensed sky centroids of both sources (traced).
 
@@ -392,6 +393,9 @@ def bfsbl_sky_model(xS_pri, xS_sec, xL1, xL2, thetaE_amp, m1, m2, rho_pri,
         Lens-equation tolerance.
     static_lens : bool, optional
         Lens offsets are the same at every epoch (static Python flag).
+    k_contour : int or None, optional
+        Contour-tier rows (static) over the stacked ``2 * N_times`` rows of
+        both sources. ``None`` integrates every row.
 
     Returns
     -------
@@ -414,7 +418,8 @@ def bfsbl_sky_model(xS_pri, xS_sec, xL1, xL2, thetaE_amp, m1, m2, rho_pri,
 
     amp, x_img = fsbl_sky_images(xS, xL1_2, xL2_2, thetaE_amp, m1, m2, rho,
                                  gamma=gamma, n_outline=n_outline,
-                                 root_tol=root_tol, static_lens=static_lens)
+                                 root_tol=root_tol, static_lens=static_lens,
+                                 k_contour=k_contour)
 
     return amp[:n_t], amp[n_t:], x_img[:n_t], x_img[n_t:]
 
@@ -423,7 +428,8 @@ def bfsbl_photastrom(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
                      xL1_over_theta, xL2_over_theta, m1, m2, rho_pri, rho_sec,
                      mag_pri, mag_sec, b_sff, dmag_Lp_Ls=20.0, gamma_pri=None,
                      gamma_sec=None, parallax_vectors=None, piS=None,
-                     piL=None, n_outline=None, root_tol=1e-10):
+                     piL=None, n_outline=None, root_tol=1e-10,
+                     k_contour=None):
     """
     BFSBL magnitudes and unresolved sky centroid (traced).
 
@@ -460,7 +466,7 @@ def bfsbl_photastrom(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
         Parallax table; ``None`` skips parallax.
     piS, piL : float, optional
         Source and lens parallax (mas).
-    n_outline, root_tol : optional
+    n_outline, root_tol, k_contour : optional
         See :func:`bfsbl_sky_model`.
 
     Returns
@@ -481,7 +487,7 @@ def bfsbl_photastrom(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
     A1, A2, x1, x2 = bfsbl_sky_model(
         xS_pri, xS_sec, xL1, xL2, thetaE_amp, m1, m2, rho_pri, rho_sec,
         gamma_pri=gamma_pri, gamma_sec=gamma_sec, n_outline=n_outline,
-        root_tol=root_tol, static_lens=static)
+        root_tol=root_tol, static_lens=static, k_contour=k_contour)
 
     # Blended photometry.
     mag = _two_source_photometry(A1, A2, mag_pri, mag_sec, b_sff)
@@ -505,7 +511,7 @@ def bfsbl_log_likely_photometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
                                 gamma_sec=None, parallax_vectors=None,
                                 piS=None, piL=None, gp_params=None,
                                 fixed_jitter=True, n_outline=None,
-                                root_tol=1e-10):
+                                root_tol=1e-10, k_contour=None):
     """
     BFSBL photometric log-likelihood (traced).
 
@@ -519,7 +525,7 @@ def bfsbl_log_likely_photometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
         See :func:`bfsbl_photastrom`.
     gp_params, fixed_jitter : optional
         GP likelihood inputs; ``gp_params=None`` is a plain Gaussian.
-    n_outline, root_tol : optional
+    n_outline, root_tol, k_contour : optional
         See :func:`bfsbl_sky_model`.
 
     Returns
@@ -532,7 +538,7 @@ def bfsbl_log_likely_photometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
         xL2_over_theta, m1, m2, rho_pri, rho_sec, mag_pri, mag_sec, b_sff,
         gamma_pri=gamma_pri, gamma_sec=gamma_sec,
         parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-        n_outline=n_outline, root_tol=root_tol)
+        n_outline=n_outline, root_tol=root_tol, k_contour=k_contour)
 
     return _phot_log_likelihood(t, mag_model, mag_obs, mag_err,
                                 gp_params=gp_params, fixed_jitter=fixed_jitter)
@@ -544,7 +550,8 @@ def bfsbl_log_likely_astrometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
                                 x_obs, y_obs, x_err, y_err, dmag_Lp_Ls=20.0,
                                 gamma_pri=None, gamma_sec=None,
                                 parallax_vectors=None, piS=None, piL=None,
-                                n_outline=None, root_tol=1e-10):
+                                n_outline=None, root_tol=1e-10,
+                                k_contour=None):
     """
     BFSBL astrometric log-likelihood (traced).
 
@@ -556,7 +563,7 @@ def bfsbl_log_likely_astrometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
         Observed East / North positions and uncertainties (arcsec).
     dmag_Lp_Ls, gamma_pri, gamma_sec, parallax_vectors, piS, piL : optional
         See :func:`bfsbl_photastrom`.
-    n_outline, root_tol : optional
+    n_outline, root_tol, k_contour : optional
         See :func:`bfsbl_sky_model`.
 
     Returns
@@ -569,7 +576,7 @@ def bfsbl_log_likely_astrometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
         xL2_over_theta, m1, m2, rho_pri, rho_sec, mag_pri, mag_sec, b_sff,
         dmag_Lp_Ls=dmag_Lp_Ls, gamma_pri=gamma_pri, gamma_sec=gamma_sec,
         parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-        n_outline=n_outline, root_tol=root_tol)
+        n_outline=n_outline, root_tol=root_tol, k_contour=k_contour)
 
     return gaussian_astrometry_log_likelihood_sum(pos, x_obs, y_obs, x_err,
                                                   y_err)

@@ -1,4 +1,4 @@
-"""JAX FSBL static-limb kernel tests (plan A-08, A-11, A-12, G-03)."""
+"""JAX FSBL contour kernel on model geometry (plan A-08, A-11, A-12, G-03)."""
 from __future__ import annotations
 
 import numpy as np
@@ -10,7 +10,7 @@ jnp = pytest.importorskip("jax.numpy")
 jax.config.update("jax_enable_x64", True)
 
 from bagle import model_jax as mj
-from bagle.jax import fsbl as fsbl_jax
+from bagle.jax import fsbl_contour as fsbl_jax
 
 
 def _wide_fsbl_setup(radiusS=2e-4, n_outline=120, beta=2.0):
@@ -53,7 +53,7 @@ def _wide_fsbl_setup(radiusS=2e-4, n_outline=120, beta=2.0):
 
 def _kernel_amps_from_host_geometry(fsbl, t, n_outline=None):
     """
-    Evaluate the d1 JAX kernel on host geometry for times ``t``.
+    Evaluate the traced FSBL contour kernel on host geometry at ``t``.
 
     Parameters
     ----------
@@ -62,7 +62,7 @@ def _kernel_amps_from_host_geometry(fsbl, t, n_outline=None):
     t : array_like
         MJD times.
     n_outline : int or None
-        Override limb count; default ``fsbl.n_outline``.
+        Initial limb samples; default ``fsbl.n_outline``.
 
     Returns
     -------
@@ -83,12 +83,11 @@ def _kernel_amps_from_host_geometry(fsbl, t, n_outline=None):
     m1 = fsbl.mLp / fsbl.mL
     m2 = fsbl.mLs / fsbl.mL
 
-    return np.asarray(
-        fsbl_jax.fsbl_magnification(
-            w, z1_abs - z_cm, z2_abs - z_cm, m1, m2, rho, n_outline,
-            root_tol=1e-8,
-        )
-    )
+    mag, _cen = fsbl_jax.fsbl_magnification_centroid(
+        jnp.asarray(w), rho, z1_abs - z_cm, z2_abs - z_cm, m1, m2,
+        n_init=n_outline, root_tol=1e-8)
+
+    return np.asarray(mag)
 
 
 def test_A08_tiny_rho_recovers_psbl():
@@ -104,7 +103,7 @@ def test_A08_tiny_rho_recovers_psbl():
 
 
 def test_A12_finite_source_vs_host_adaptive():
-    """A-12 style: d1 kernel vs host adaptive contour (rel 1e-3)."""
+    """A-12 style: traced contour vs host adaptive contour (rel 1e-3)."""
     # Smaller rho than the plan's huge 5e-3 arcsec on a 10+10 Msun lens;
     # still a clear FS effect on a wide non-caustic track.
     fsbl, _ = _wide_fsbl_setup(radiusS=2e-4, n_outline=200, beta=2.0)
@@ -139,9 +138,9 @@ def test_G03_grad_non_caustic():
     n_outline = 80
 
     def mag_of_rho(rho):
-        return fsbl_jax.magnification_one_static(
-            w0[0], z1[0], z2[0], m1, m2, rho, n_outline
-        )
+        mag, _cen = fsbl_jax.fsbl_magnification_centroid(
+            w0, rho, z1[0], z2[0], m1, m2, n_init=n_outline)
+        return mag[0]
 
     g = float(jax.grad(mag_of_rho)(rho0))
 
@@ -174,34 +173,5 @@ def test_fsbl_phot_param1_loglik_finite():
     )
 
     assert np.isfinite(float(lnL))
-
-    return None
-
-
-def test_A14_d1_vs_d2_non_caustic():
-    """A-14: d1 static limb and d2 adaptive agree on a wide trajectory."""
-    fsbl, _ = _wide_fsbl_setup(radiusS=2e-4, n_outline=120, beta=2.0)
-    t = np.linspace(fsbl.t0 - fsbl.tE, fsbl.t0 + fsbl.tE, 11)
-    A_d1 = _kernel_amps_from_host_geometry(fsbl, t, n_outline=120)
-
-    u_vec = np.asarray(fsbl.get_u(t))
-    rho = float(fsbl.source_radius_thetaE_units())
-    lens_res = np.asarray(fsbl.get_resolved_lens_astrometry(t))
-    lens1 = lens_res[:, 0] / fsbl.thetaE_amp * 1e3
-    lens2 = lens_res[:, 1] / fsbl.thetaE_amp * 1e3
-    w = u_vec[:, 0] + 1j * u_vec[:, 1]
-    z1_abs = lens1[:, 0] + 1j * lens1[:, 1]
-    z2_abs = lens2[:, 0] + 1j * lens2[:, 1]
-    z_cm = 0.5 * (z1_abs + z2_abs)
-    # Smaller buffer for a cheap A-14 check; still densifies past n=120.
-    A_d2 = np.asarray(
-        fsbl_jax.fsbl_magnification_adaptive(
-            w, z1_abs - z_cm, z2_abs - z_cm, 0.5, 0.5, rho,
-            n_start=30, n_buffer=200, n_iter=30, n_per=4,
-        )
-    )
-    rel = np.max(np.abs(A_d1 - A_d2) / np.maximum(A_d1, 1e-30))
-
-    assert rel < 1e-4, f"A-14 fail max rel={rel}"
 
     return None

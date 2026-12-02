@@ -93,7 +93,7 @@ Number of sources, images and lenses per family:
      - —
    * - FSBL (finite source, binary lens)
      - 1
-     - 1 (combined image)
+     - 5 (branch split; NaN-padded)
      - 2
    * - BFSPL (binary finite source, point lens)
      - 2
@@ -107,9 +107,14 @@ Number of sources, images and lenses per family:
 For the binary-lens families, the number of real images changes with time
 (3 or 5 for PSBL). The array always has ``I`` slots and the unused slots
 are NaN. Use ``np.nansum`` or ``np.isfinite`` masks rather than plain
-``sum``. FSBL and BFSBL integrate over the source disk, so they report one
-combined image (its total amplification and its centroid); use
-``get_resolved_astrometry_outline`` when you need the individual image
+``sum``. FSBL reports up to five images per epoch with the branch (parity)
+split: the light of positive and of negative parity separately, sorted by
+decreasing magnification; an image that straddles a critical curve is split
+along it, and a ring image gives the region inside its critical loop to its
+inner image. These values are computed on the host for plotting and sum to
+the totals. BFSBL still reports one combined image per source. Use
+``get_resolved_astrometry_outline`` (``ordered=True`` for one closed curve
+per image contour) when you need the individual image
 outlines.
 
 Image coordinates from ``get_all_arrays``
@@ -220,10 +225,17 @@ Now defined once, on the ``PSPL`` base class, so **every** family has it
 
    The resolved fluxes plus the blend flux add up to ``get_photometry``.
 
-Images with non-positive flux are NaN (the minus image of FSPL has a
-negative, parity-signed amplification while the lens is inside the
-source). The old masked-array returns are gone; you always get a plain
-``ndarray`` with NaN.
+Images with non-positive flux are NaN. The old masked-array returns are
+gone; you always get a plain ``ndarray`` with NaN.
+
+FSPL and BFSPL per-image values use the **branch split**: the plus image is
+the light outside the Einstein ring and the minus image the light inside it,
+``A_plus = (A + 1) / 2`` and ``A_minus = (A - 1) / 2``. Both are always
+non-negative, including while the lens is inside the source (where the two
+images merge into one ring), so the minus image is no longer NaN there.
+Earlier versions reported one value per image contour instead, which jumped
+by ``+-1 / rho**2`` when the lens crossed the source limb. See
+``docs/dev/finite_source_kernels.md``.
 
 Old shapes: PSBL ``(N, 5)`` (crashed in ``bagle.model``), PSTL
 ``(N, 10)``, FSPL ``(2, N)``, FSBL ``(N,)``, BFSPL ``(N, 2, 2)``; BSBL and

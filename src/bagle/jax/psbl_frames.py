@@ -260,7 +260,7 @@ class _PSBLFrameLnL:
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced photometric log-likelihood in the midpoint frame.
 
@@ -279,6 +279,9 @@ class _PSBLFrameLnL:
         n_outline : int or None, optional
             Limb samples. ``None`` keeps the finite-source kernel adaptive.
             Point-source classes ignore it.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch. Point-source classes ignore it.
 
         Returns
         -------
@@ -309,14 +312,15 @@ class _PSBLFrameLnL:
                     rho, n_outline, mag, b_sff, mag_obs, mag_err,
                     parallax_vectors=parallax_vectors,
                     piE_E=pi_e, piE_N=pi_n, gp_params=gp_params,
-                    fixed_jitter=fixed_jitter, gamma=gamma)
+                    fixed_jitter=fixed_jitter, gamma=gamma,
+                    k_contour=k_contour)
 
             return fsbl_log_likely_photometry_tracks(
                 t, t0, x_s0, x_l0, mu_s, mu_l, theta,
                 off1, off2, m1, m2, rho, mag, b_sff, mag_obs, mag_err,
                 parallax_vectors=parallax_vectors, piS=pi_s, piL=pi_l,
                 gamma=gamma, n_outline=n_outline, gp_params=gp_params,
-                fixed_jitter=fixed_jitter)
+                fixed_jitter=fixed_jitter, k_contour=k_contour)
 
         if off1 is None:
             return psbl_log_likely_photometry(
@@ -334,7 +338,8 @@ class _PSBLFrameLnL:
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None, n_outline=None):
+                                  parallax_vectors=None, n_outline=None,
+                                  k_contour=None):
         """
         Traced astrometric log-likelihood in the midpoint frame.
 
@@ -351,6 +356,9 @@ class _PSBLFrameLnL:
             Parallax table.
         n_outline : int or None, optional
             Limb samples. ``None`` keeps the finite-source kernel adaptive.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch.
 
         Returns
         -------
@@ -375,7 +383,8 @@ class _PSBLFrameLnL:
                 x1, x2, m1, m2, rho, mag_src, b_sff, x_obs, y_obs,
                 x_err, y_err, dmag_Lp_Ls=dmag_Lp_Ls,
                 parallax_vectors=parallax_vectors, piS=pi_s, piL=pi_l,
-                gamma=p.get('gamma'), n_outline=n_outline)
+                gamma=p.get('gamma'), n_outline=n_outline,
+                k_contour=k_contour)
 
         return psbl_log_likely_astrometry(
             t, t0, x_s0, x_l0, mu_s, mu_l, theta,

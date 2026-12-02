@@ -383,6 +383,12 @@ def _vbm_resolved_images(vbm, u_vec, rho):
     ``|area|`` when the lens is outside the source and is negative for the
     inner hole of the ring image when the lens is inside the source.
 
+    Those contour values are then converted to BAGLE's branch split (light
+    outside / inside the Einstein ring): while the lens is inside the
+    source, the unit Einstein disk (area ``pi``, zero first moment) is moved
+    from the plus contour to the minus contour, i.e. ``-+ 1 / rho^2`` in
+    magnification with the image moments unchanged.
+
     Parameters
     ----------
     vbm : VBMicrolensing instance
@@ -395,7 +401,7 @@ def _vbm_resolved_images(vbm, u_vec, rho):
     Returns
     -------
     mag : ndarray, shape (2, N_times)
-        Plus / minus image magnifications (BAGLE njx sign convention).
+        Plus / minus image magnifications (BAGLE branch split).
     pos : ndarray, shape (2, N_times, 2)
         Plus / minus image centroids relative to the lens (Einstein radii).
     contours : list of list of (int, ndarray, ndarray)
@@ -426,6 +432,12 @@ def _vbm_resolved_images(vbm, u_vec, rho):
             mom_sum[k] += w * cen
             epoch.append((parity, x, y))
         contours.append(epoch)
+
+        # Contour split -> branch split while the lens is inside the source:
+        # the Einstein disk (area pi, zero moment) leaves the plus contour
+        # and fills the minus contour's hole.
+        if np.hypot(u_vec[i, 0], u_vec[i, 1]) < rho:
+            w_sum += np.array([-1.0, 1.0]) / rho ** 2
 
         for k in range(2):
             if w_sum[k] != 0.0:

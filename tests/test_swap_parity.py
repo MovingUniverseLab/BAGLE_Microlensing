@@ -1041,6 +1041,10 @@ def test_likelihood_parity(class_name, tmp_path):
     rng = np.random.default_rng(zlib.adler32(class_name.encode()) & 0xFFFFFFFF)
     data = _synthetic_data(ref, class_name, t, rng)
 
+    # Kernel parity: contour at every FSBL epoch. The hexadecapole tier
+    # (fitter default, tests/test_fsbl_tiers.py) adds up to ~2e-5 here.
+    data['k_contour'] = 'full'
+
     jax_cls = getattr(model_jax, class_name)
     fitter = _make_fitter(MicrolensSolver, data, jax_cls, tmp_path)
     fn, _ctx = build_explicit_jax_loglik_fn(fitter)

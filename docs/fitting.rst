@@ -157,6 +157,34 @@ input model within some tolerance.::
 
 
 
+Finite-source models
+--------------------
+
+Finite-source point-lens (FSPL, BFSPL) and binary-lens (FSBL, BFSBL)
+models need two optional settings in the ``data`` dictionary passed to the
+JAX solvers:
+
+* ``data['n_outline']`` (default 50): number of fixed limb nodes of the
+  FSPL kernel. The default is accurate to about 1e-9 in magnification for
+  source radii up to 0.1 Einstein radii.
+* ``data['k_contour']`` (FSBL only): how many epochs per data set get the
+  full contour integral. Every other epoch uses the hexadecapole
+  approximation, which is checked against its own error estimate. The
+  default, ``'auto'``, chooses the number when the likelihood is built,
+  from the epochs that fail the hexadecapole test at the prior median and
+  at eight prior draws (the chosen values are in
+  ``fitter.k_contour_estimates``). Set an integer to fix it, or ``'full'``
+  to integrate every epoch (slower, no approximation).
+
+After a fit, check that no epoch needed the contour without getting it::
+
+  from bagle.model_fitter_jax import k_contour_overflow
+  k_contour_overflow(fitter, best_fit_params)   # {'phot1': 0, ...}
+
+A positive count means the fit should be repeated with a larger
+``data['k_contour']``. The methods and their accuracy are described in
+``docs/dev/finite_source_kernels.md``.
+
 .. toctree::
    :maxdepth: 3
   

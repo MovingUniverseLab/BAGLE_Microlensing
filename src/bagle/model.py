@@ -26466,15 +26466,10 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
 class FSPL(PSPL):
     """Finite-Source, Point-Lens models."""
 
-    # Adaptive limb sampling (used when |u| < 2 rho); see
-    # bagle.fspl_contour.adaptive_limb_images_amps.
-    amg_tol = 1e-4
-    amg_n_init = 64
-    amg_max_pts = 2048
-
-    # Gauss-Legendre nodes per sub-interval of the limb-darkening radial
-    # integral; see bagle.fspl_contour.ld_images_amps.
-    ld_n_nodes = 8
+    # Limb-darkening remainder disks per side of the limb-crossing kink
+    # (2 * ld_n_nodes + 1 limb sums per epoch); see
+    # bagle.fspl_contour.green_ld_images_amps.
+    ld_n_nodes = fspl_contour.LD_N_REM
 
     def limb_gamma(self, filt_idx=0):
         """
@@ -26495,9 +26490,9 @@ class FSPL(PSPL):
         """
         return 0.0
 
-    def fspl_disk_images_amps(self, zeta_c, rho, disk_images_amps, filt_idx=0):
+    def fspl_disk_images_amps(self, zeta_c, rho, n_nodes, filt_idx=0):
         """
-        Uniform or limb-darkened FSPL images from a uniform-disk sampler.
+        Uniform or limb-darkened FSPL images from the limb-integral kernel.
 
         Parameters
         ----------
@@ -26505,27 +26500,28 @@ class FSPL(PSPL):
             Source centres relative to the lens (Einstein radii).
         rho : float
             Source radius in Einstein radii.
-        disk_images_amps : callable
-            ``(zeta_rows, rho_rows) -> (images, amps)`` for uniform disks.
+        n_nodes : int
+            Limb nodes of each uniform-disk integral.
         filt_idx : int, optional
             Index of the filter or data set (selects ``gamma``).
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
+            Image positions relative to the lens (Einstein radii).
         amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
+            Image magnifications ``[+, -]`` (branch split, both
+            non-negative).
         """
         gamma = self.limb_gamma(filt_idx)
 
         # Uniform source: one disk per epoch.
         if gamma == 0:
-            return disk_images_amps(zeta_c, rho)
+            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
 
         # Linear limb darkening: brightness-weighted sum over nested disks.
-        return fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk_images_amps,
-                                           n_ld=self.ld_n_nodes)
+        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+                                                 n_rem=self.ld_n_nodes)
 
     def get_all_arrays_CI(self, t, filt_idx=0):
         """
@@ -26553,28 +26549,26 @@ class FSPL(PSPL):
 
         Notes
         -----
-        The source limb is sampled at ``n_outline`` equally spaced angles and
-        each point is mapped to its plus and minus images. Green's theorem
-        turns the image areas and centroid moments into contour sums
-        (Bozza et al. 2021, Eqs. 9 and 19). The parabolic corrections
-        (Eqs. 10 and 21-22) use the analytic first and second derivatives of
-        each image along the limb, as in VBMicrolensing. See
-        :mod:`bagle.fspl_contour`. Limb-darkened sources
-        (:meth:`limb_gamma` non-zero) sum nested uniform disks.
+        Each uniform disk is integrated with the source-plane limb integral
+        of :func:`bagle.fspl_contour.green_limb_images_amps` on
+        ``n_outline`` fixed limb nodes (the elliptic-integral subtraction
+        makes the remainder smooth, so no adaptive mesh is needed).
+        Per-image values use the branch split: light outside (+) and
+        inside (-) the Einstein ring. Limb-darkened sources
+        (:meth:`limb_gamma` non-zero) sum nested uniform disks. See
+        ``docs/dev/finite_source_kernels.md``.
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
 
         # Source centre relative to the lens (Einstein radii, complex E + iN).
         zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
 
-        # Uniform disks sampled at n_outline equally spaced limb angles.
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.uniform_limb_images_amps(zeta_rows, rho_rows,
-                                                         self.n_outline)
+        # Uniform disks integrated on n_outline fixed limb nodes.
+        n_nodes = fspl_contour.limb_node_count(getattr(self, 'n_outline', None))
 
-        # Lens-relative images (Einstein radii) and signed magnifications.
+        # Lens-relative images (Einstein radii) and branch magnifications.
         images, amps = self.fspl_disk_images_amps(
-            zeta_c, self.source_radius_thetaE_units(), disk_images_amps,
+            zeta_c, self.source_radius_thetaE_units(), n_nodes,
             filt_idx=filt_idx)
 
         return self.fspl_images_to_sky(images, t, filt_idx=filt_idx), amps
@@ -26643,83 +26637,6 @@ class FSPL(PSPL):
             return self.radiusS * 1e3 / self.thetaE_amp
         return self.radiusS
 
-    def amg_numpy(self, zeta_c, radiusS, filt_idx=0):
-        """
-        Adaptive-mesh FSPL images and magnifications (NumPy host path).
-
-        Error-controlled limb sampling (``amg_tol``, ``amg_n_init``,
-        ``amg_max_pts``): segments are bisected where the parabolic contour
-        approximation is poor, which concentrates samples where the limb
-        passes near the lens. See
-        :func:`bagle.fspl_contour.adaptive_limb_images_amps`.
-
-        Parameters
-        ----------
-        zeta_c : array_like, complex, shape (N_times,)
-            Source centres relative to the lens in Einstein radii
-            (complex East + i North).
-        radiusS : float
-            Source radius in Einstein radii.
-        filt_idx : int, optional
-            Index of the filter or data set (selects limb darkening).
-
-        Returns
-        -------
-        images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
-        amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
-        """
-        # Uniform disks with error-controlled limb sampling.
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.adaptive_limb_images_amps(
-                zeta_rows, rho_rows, n_init=self.amg_n_init, tol=self.amg_tol,
-                max_pts=self.amg_max_pts)
-
-        return self.fspl_disk_images_amps(zeta_c, radiusS, disk_images_amps,
-                                          filt_idx=filt_idx)
-
-    def get_all_arrays_amg(self, t, filt_idx=0):
-        """
-        Obtain the image and amplitude arrays for each t via adaptive mesh.
-
-        The limb sampling is refined where the parabolic contour
-        approximation is poor, i.e. where the source limb passes close to
-        the lens.
-
-        Parameters
-        ----------
-        t : array_like
-            Array of times to model.
-        filt_idx : int, optional
-            Index of the astrometric filter or data set.
-
-        Returns
-        -------
-        images : array_like
-            Array of positions of each lensed image at each t.
-            Shape = [len(t), n_images=2, [E,N]] in arcseconds.
-        amp_arr : array_like
-            Amplification of each lensed image at each t.
-            Shape = [len(t), n_images=2]
-
-        Notes
-        -----
-        Uses Green's theorem (Bozza et al. 2021) with parabolic corrections
-        from the analytic limb derivatives and error-controlled limb
-        refinement (:mod:`bagle.fspl_contour`). The source centre includes
-        parallax via ``filt_idx`` / ``obsLocation[filt_idx]``.
-        """
-        t = np.atleast_1d(np.asarray(t, dtype=float))
-
-        # Source centre relative to the lens (Einstein radii).
-        zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
-
-        images, amps = self.amg_numpy(zeta_c, self.source_radius_thetaE_units(),
-                                      filt_idx=filt_idx)
-
-        return self.fspl_images_to_sky(images, t, filt_idx=filt_idx), amps
-
     def im_pos1(self, w, z1):
         z1 = z1[0] + 1j * z1[1]
         z1bar = np.conjugate(z1)
@@ -26751,8 +26668,9 @@ class FSPL(PSPL):
             Image centroids, East + i North. Arcsec on the sky for
             astrometric models; Einstein radii relative to the lens otherwise.
         amps : ndarray, shape = [len(t), N_sources=1, [+, -]]
-            Signed image amplifications (the minus image is negative while
-            the lens is inside the source).
+            Image magnifications of the branch split (light outside and
+            inside the Einstein ring); both are non-negative and their sum
+            is the total magnification.
         """
         # Real centroids [N_times, [+, -], [E, N]] and amps [N_times, [+, -]].
         img_real, amps = self._get_all_arrays_real(t, filt_idx=filt_idx)
@@ -26766,11 +26684,10 @@ class FSPL(PSPL):
 
     def _get_all_arrays_real(self, t, filt_idx=0):
         """
-        Real-valued FSPL image centroids and amplifications (host path).
+        Real-valued FSPL image positions and magnifications (host path).
 
-        Uniform contour integration when ``|u| >= 2 rho``; adaptive mesh
-        when the source limb can pass close to the lens. One preallocated
-        output when a light curve mixes both regimes.
+        Same limb-integral kernel for every epoch (see
+        :meth:`get_all_arrays_CI`).
 
         Parameters
         ----------
@@ -26782,33 +26699,11 @@ class FSPL(PSPL):
         Returns
         -------
         images : ndarray, shape (len(t), 2, 2)
-            Image centroids ``[+, -]`` x ``[E, N]``.
+            Image positions ``[+, -]`` x ``[E, N]``.
         amps : ndarray, shape (len(t), 2)
-            Image amplifications.
+            Image magnifications ``[+, -]`` (branch split).
         """
-        t = np.atleast_1d(np.asarray(t, dtype=float))
-        u_amp = np.linalg.norm(self.get_u(t, filt_idx=filt_idx), axis=1)
-
-        # Adaptive mesh is only needed when a source-boundary point can sit
-        # near the lens (|u| ~ rho). Uniform CI is enough farther away.
-        rho = self.source_radius_thetaE_units()
-        close = u_amp < (2.0 * rho)
-        if not np.any(close):
-            self.amgFlag = False
-            return self.get_all_arrays_CI(t, filt_idx)
-        if np.all(close):
-            self.amgFlag = True
-            return self.get_all_arrays_amg(t, filt_idx)
-
-        far = ~close
-        images = np.empty((t.size, 2, 2), dtype=float)
-        amps = np.empty((t.size, 2), dtype=float)
-        images[far], amps[far] = self.get_all_arrays_CI(t[far], filt_idx)
-        images[close], amps[close] = self.get_all_arrays_amg(
-            t[close], filt_idx
-        )
-        self.amgFlag = True
-        return images, amps
+        return self.get_all_arrays_CI(t, filt_idx)
 
     def get_u(self, t, filt_idx=0):
         """
@@ -27590,8 +27485,9 @@ class FSPL_PhotParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
 
     Notes
     -----
@@ -27705,8 +27601,9 @@ class FSPL_PhotParam2(PSPL_Param):
         Photometric magnitude of the base. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
 
     Notes
     -----
@@ -27841,8 +27738,9 @@ class FSPL_PhotAstromParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -28029,8 +27927,9 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -28195,9 +28094,8 @@ class FSPL_Limb_PhotParam1(FSPL_PhotParam1):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -28276,9 +28174,8 @@ class FSPL_Limb_PhotParam2(FSPL_PhotParam2):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -28366,9 +28263,8 @@ class FSPL_Limb_PhotAstromParam1(FSPL_PhotAstromParam1):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -28462,9 +28358,8 @@ class FSPL_Limb_PhotAstromParam2(FSPL_PhotAstromParam2):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -28508,19 +28403,16 @@ class BFSPL(PSPL):
     """
     Binary Finite-Source, Point-Lens models.
 
-    Each source is integrated with the point-lens contour code in
-    :mod:`bagle.fspl_contour` (uniform or adaptive limb, optional linear
-    limb darkening via nested disks). Photometry and astrometry are the
+    Each source is integrated with the point-lens limb-integral kernel in
+    :mod:`bagle.fspl_contour` (optional linear limb darkening via nested
+    disks). Photometry and astrometry are the
     flux-weighted sum of the two sources.
     """
 
-    # Adaptive limb sampling when |u| < 2 rho; see fspl_contour.
-    amg_tol = 1e-4
-    amg_n_init = 64
-    amg_max_pts = 2048
-
-    # Gauss-Legendre nodes per LD sub-interval; see ld_images_amps.
-    ld_n_nodes = 8
+    # Limb-darkening remainder disks per side of the limb-crossing kink
+    # (2 * ld_n_nodes + 1 limb sums per epoch); see
+    # bagle.fspl_contour.green_ld_images_amps.
+    ld_n_nodes = fspl_contour.LD_N_REM
 
     def limb_gamma_pri(self, filt_idx=0):
         """
@@ -28598,7 +28490,7 @@ class BFSPL(PSPL):
 
         return rad
 
-    def _bfspl_disk_images_amps(self, zeta_c, rho, gamma, disk_images_amps):
+    def _bfspl_disk_images_amps(self, zeta_c, rho, gamma, n_nodes):
         """
         Uniform or limb-darkened FSPL images for one binary source.
 
@@ -28610,25 +28502,27 @@ class BFSPL(PSPL):
             Source radius in Einstein radii.
         gamma : float
             Linear limb-darkening coefficient (0 = uniform).
-        disk_images_amps : callable
-            ``(zeta_rows, rho_rows) -> (images, amps)`` for uniform disks.
+        n_nodes : int
+            Limb nodes of each uniform-disk integral.
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
+            Image positions relative to the lens (Einstein radii).
         amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
+            Image magnifications ``[+, -]`` (branch split).
         """
+        # Uniform source: one disk per epoch.
         if gamma == 0:
-            return disk_images_amps(zeta_c, rho)
+            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
 
-        return fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk_images_amps,
-                                           n_ld=self.ld_n_nodes)
+        # Linear limb darkening: brightness-weighted sum over nested disks.
+        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+                                                 n_rem=self.ld_n_nodes)
 
-    def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline, use_amg):
+    def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline):
         """
-        Contour images and amplifications for one binary source.
+        Branch-split images and magnifications for one binary source.
 
         Parameters
         ----------
@@ -28639,38 +28533,25 @@ class BFSPL(PSPL):
         gamma : float
             Linear limb-darkening coefficient (Gamma law).
         n_outline : int
-            Uniform limb samples when not using the adaptive mesh.
-        use_amg : bool
-            If True, use error-controlled adaptive limb sampling.
+            Number of limb nodes of the disk integral.
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Plus / minus image centroids (Einstein radii, lens-relative).
+            Plus / minus image positions (Einstein radii, lens-relative).
         amps : ndarray, shape (N_times, 2)
-            Signed magnifications ``[+, -]``.
+            Image magnifications ``[+, -]`` (branch split).
         """
-        if use_amg:
-            def disk_images_amps(zeta_rows, rho_rows):
-                return fspl_contour.adaptive_limb_images_amps(
-                    zeta_rows, rho_rows, n_init=self.amg_n_init,
-                    tol=self.amg_tol, max_pts=self.amg_max_pts)
-        else:
-            def disk_images_amps(zeta_rows, rho_rows):
-                return fspl_contour.uniform_limb_images_amps(
-                    zeta_rows, rho_rows, n_outline)
-
-        return self._bfspl_disk_images_amps(zeta_c, rho, gamma,
-                                            disk_images_amps)
+        # Uniform or limb-darkened disks through the limb-integral kernel.
+        return self._bfspl_disk_images_amps(zeta_c, rho, gamma, n_outline)
 
     def get_all_arrays(self, t, filt_idx=0):
         """
         Image centroids and amplifications for both finite sources.
 
-        Each source uses the point-lens contour integrals in
-        :mod:`bagle.fspl_contour`. Adaptive limb sampling is used when
-        ``|u| < 2 rho`` for that source; otherwise ``n_outline`` equally
-        spaced samples. Limb darkening (when
+        Each source uses the point-lens limb-integral kernel
+        (:func:`bagle.fspl_contour.green_limb_images_amps`) on that source's
+        ``n_outline`` limb nodes. Limb darkening (when
         :meth:`limb_gamma_pri` / :meth:`limb_gamma_sec` are non-zero) sums
         nested uniform disks.
 
@@ -28688,7 +28569,7 @@ class BFSPL(PSPL):
             :meth:`get_resolved_astrometry`: arcsec on the sky for
             astrometric models, Einstein radii from the lens otherwise.
         amps : ndarray, shape (N_times, 2, 2)
-            Signed magnifications ``[source, image]``.
+            Branch-split magnifications ``[source, image]``.
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
         n_t = t.size
@@ -28705,32 +28586,9 @@ class BFSPL(PSPL):
         n_pri = self._bfspl_outline('pri')
         n_sec = self._bfspl_outline('sec')
 
-        # Adaptive mesh only when a limb point can sit near the lens.
-        close_pri = np.abs(zeta_pri) < (2.0 * rho_pri)
-        close_sec = np.abs(zeta_sec) < (2.0 * rho_sec)
-
-        img_pri = np.empty((n_t, 2, 2), dtype=float)
-        amp_pri = np.empty((n_t, 2), dtype=float)
-        img_sec = np.empty((n_t, 2, 2), dtype=float)
-        amp_sec = np.empty((n_t, 2), dtype=float)
-
-        # Primary: split close / far epochs like FSPL.get_all_arrays.
-        if n_t > 0:
-            far = ~close_pri
-            if np.any(far):
-                img_pri[far], amp_pri[far] = self._bfspl_one_source(
-                    zeta_pri[far], rho_pri, g_pri, n_pri, use_amg=False)
-            if np.any(close_pri):
-                img_pri[close_pri], amp_pri[close_pri] = self._bfspl_one_source(
-                    zeta_pri[close_pri], rho_pri, g_pri, n_pri, use_amg=True)
-
-            far = ~close_sec
-            if np.any(far):
-                img_sec[far], amp_sec[far] = self._bfspl_one_source(
-                    zeta_sec[far], rho_sec, g_sec, n_sec, use_amg=False)
-            if np.any(close_sec):
-                img_sec[close_sec], amp_sec[close_sec] = self._bfspl_one_source(
-                    zeta_sec[close_sec], rho_sec, g_sec, n_sec, use_amg=True)
+        # Each source through the limb-integral kernel (all epochs alike).
+        img_pri, amp_pri = self._bfspl_one_source(zeta_pri, rho_pri, g_pri, n_pri)
+        img_sec, amp_sec = self._bfspl_one_source(zeta_sec, rho_sec, g_sec, n_sec)
 
         # Convert lens-relative Einstein radii to sky arcsec when needed.
         if getattr(self, 'astrometryFlag', False):
@@ -29103,8 +28961,9 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -33004,8 +32863,8 @@ def set_bsbl_keplerian_frames(model, t_in, u0_amp_in, xS0_in, lens_in, src_in):
 def get_angular_einstein_radius(m, d1, d2):
     # given the mass of the lens and the distance to source/lens we can calculate the einstein radius
     a = (1.0 / (d1 * units.pc)) - (1.0 / (d2 * units.pc))
-    A = units.rad * np.sqrt(
-        (4.0 * const.G * m * units.M_sun / const.c ** 2) * a)
+    A = units.rad * np.sqrt((4.0 * const.G * m * units.M_sun / const.c ** 2) * a)
+    
     return A.to('mas').value
 
 
@@ -33038,432 +32897,3 @@ def get_uhat(thetaE_hat, beta):
         else:
             u0_hat[1] = np.abs(thetaE_hat[0])
     return u0_hat
-
-
-def get_einstein_time(theta, v, days):
-    # returns the einstein crossing time
-    return (theta / np.linalg.norm(v)) * days
-
-
-def get_thetas(source, lens):
-    # returns a list of the relative angular positions of the source relative to the lens
-    thetas = []
-    for i in range(len(source)):
-        thetas.append(source[i] - lens[i])
-    return np.array(thetas)
-
-
-def get_amplitudes(vectors):
-    # takes in a list of vectors and returns a list of the amplitudes of those vectors
-    amplitudes = []
-    for i in vectors:
-        amplitudes.append(np.linalg.norm(i, axis=1))
-    return np.array(amplitudes)
-
-
-def get_unit_vectors(vectors):
-    # takes in a list of a list vectors, outputs a list of a list unit vectors
-    unit_vectors = []
-    for i in vectors:
-        times = []
-        for j in i:
-            times.append(get_unit_vector(j))
-        unit_vectors.append(times)
-    return np.array(unit_vectors)
-
-
-def get_plus(amps, hats, pos, lens, radius):
-    # given the positions of the source returns the positions of the positive image
-    plus = []
-    for i in range(len(amps)):
-        times = []
-        for j in range(len(amps[0])):
-            times.append(((0.5 * (amps[i][j] + np.sqrt(
-                (amps[i][j]) ** 2 + 4 * radius ** 2)) * hats[i][j])) + lens[i])
-        plus.append(times)
-    return np.array(plus)
-
-
-def get_minus(amps, hats, pos, lens, radius):
-    # given the positions of the source returns the positions of the negative image
-    minus = []
-    for i in range(len(amps)):
-        times = []
-        for j in range(len(amps[0])):
-            times.append(((0.5 * (amps[i][j] - np.sqrt(
-                (amps[i][j]) ** 2 + 4 * radius ** 2)) * hats[i][j])) + lens[i])
-        minus.append(times)
-    return np.array(minus)
-
-
-def oned_int(centre, function1, function2, ymax, ymin, n, x, middle, centres):
-    integral = 0
-    hy = (ymax - ymin) / n
-    for i in range(n + 1):
-        sqdistance = (x - middle[0]) ** 2 + (i * hy + ymin - middle[1]) ** 2
-        mindistance = 10000
-        for j in range(len(centres)):
-            distance = (x - centres[j][0]) ** 2 + (
-                    i * hy + ymin - centres[j][1]) ** 2
-            if distance < mindistance:
-                mindistance = distance
-        if mindistance == sqdistance:
-            if i == 0 or i == n:
-                integral += hy / 2 * function1(
-                    function2([x, i * hy + ymin]) - centre)
-            else:
-                integral += hy * function1(
-                    function2([x, i * hy + ymin]) - centre)
-    return integral
-
-
-def twod_int(centre, function1, function2, xmax, xmin, ymax, ymin, nx, ny,
-             middle, centres):
-    integral = 0
-    hx = (xmax - xmin) / nx
-    for i in range(nx + 1):
-        x = i * hx
-        if i == 0 or i == nx:
-            integral += hx / 2 * oned_int(centre, function1, function2, ymax,
-                                          ymin, ny, xmin + x, middle, centres)
-        else:
-            integral += hx * oned_int(centre, function1, function2, ymax, ymin,
-                                      ny, xmin + x, middle, centres)
-    return integral
-
-
-def twod_cent_x_int(centre, function1, function2, xmax, xmin, ymax, ymin, nx,
-                    ny, middle, centres):
-    integral = 0
-    hx = (xmax - xmin) / nx
-    for i in range(nx + 1):
-        x = i * hx
-        if i == 0 or i == nx:
-            integral += hx / 2 * oned_x_int(centre, function1, function2, ymax,
-                                            ymin, ny, xmin + x, middle,
-                                            centres)
-        else:
-            integral += hx * oned_x_int(centre, function1, function2, ymax,
-                                        ymin, ny, xmin + x, middle, centres)
-    return integral
-
-
-def oned_x_int(centre, function1, function2, ymax, ymin, n, x, middle,
-               centres):
-    integral = 0
-    hy = (ymax - ymin) / n
-    for i in range(n + 1):
-        sqdistance = (x - middle[0]) ** 2 + (i * hy + ymin - middle[1]) ** 2
-        mindistance = 10000
-        for j in range(len(centres)):
-            distance = (x - centres[j][0]) ** 2 + (
-                    i * hy + ymin - centres[j][1]) ** 2
-            if distance < mindistance:
-                mindistance = distance
-        if mindistance == sqdistance:
-            if i == 0 or i == n:
-                integral += hy / 2 * x * function1(
-                    function2([x, i * hy + ymin]) - centre)
-            else:
-                integral += hy * x * function1(
-                    function2([x, i * hy + ymin]) - centre)
-    return integral
-
-
-def twod_cent_y_int(centre, function1, function2, xmax, xmin, ymax, ymin, nx,
-                    ny, middle, centres):
-    integral = 0
-    hx = (xmax - xmin) / nx
-    for i in range(nx + 1):
-        x = i * hx
-        if i == 0 or i == nx:
-            integral += hx / 2 * oned_y_int(centre, function1, function2, ymax,
-                                            ymin, ny, xmin + x, middle,
-                                            centres)
-        else:
-            integral += hx * oned_y_int(centre, function1, function2, ymax,
-                                        ymin, ny, xmin + x, middle, centres)
-    return integral
-
-
-def oned_y_int(centre, function1, function2, ymax, ymin, n, x, middle,
-               centres):
-    integral = 0
-    hy = (ymax - ymin) / n
-    for i in range(n + 1):
-        sqdistance = (x - middle[0]) ** 2 + (i * hy + ymin - middle[1]) ** 2
-        mindistance = 10000
-        for j in range(len(centres)):
-            distance = (x - centres[j][0]) ** 2 + (
-                    i * hy + ymin - centres[j][1]) ** 2
-            if distance < mindistance:
-                mindistance = distance
-        if mindistance == sqdistance:
-            if i == 0 or i == n:
-                integral += hy / 2 * (i * hy + ymin) * function1(
-                    function2([x, i * hy + ymin]) - centre)
-            else:
-                integral += hy * (i * hy + ymin) * function1(
-                    function2([x, i * hy + ymin]) - centre)
-    return integral
-
-
-def get_image(y0, m1, d, R):
-    """ Function to find the images of the star
-    
-    Parameters
-    ----------
-    y0:
-        position of the cente of the source star, in units of anguler Einstein radius
-    m1:
-        Mass of rightmost lens divided by the total mass
-    d:
-        separation of the lenses in angular Einstein radii
-    R:
-        angular radius of the source in angular Einstein radii
-    """
-    # print("y0 = (%f, %f), m1 = %f, d = %f\n" %(y0[0],y0[1],m1,d))
-    """ These 2 arrays give make up of the contour grid at each step of the iteration
-            n = the number of grid points (n x n) centred on each previously saved point at a given step of the iteration
-            precision = the radius of star whos images may be found with the resolution of grid at this step
-    """
-    n = (76, 5, 5, 5, 5, 5, 5, 5, 5, 5)
-    precision = (
-        0.9, 0.4, 0.04, 0.009, 0.0015, 0.0004, 0.00008, 0.00005, 0.00001)
-
-    def source(x, m1, d):
-        # Given an image point, this function tells you where the source is
-        y1 = x[0] - m1 * (x[0] - (1 - m1) * d) / (
-                (x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (1 - m1) * (
-                     x[0] + m1 * d) / ((x[0] + m1 * d) ** 2 + x[1] ** 2)
-        y2 = x[1] - m1 * (x[1]) / ((x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (
-                1 - m1) * (x[1]) / ((x[0] + m1 * d) ** 2 + x[1] ** 2)
-        return np.array([y1, y2])
-
-    """ This block creates an n[0] x n[0] grid from -3 to 3 in both coordinates, and saves all the image points that correspond to
-    source locations closer than precision[0] to the centre of the source
-    """
-    interesting_points = []
-    for i in range(n[0]):
-        for j in range(n[0]):
-            x = (-3 + i / (n[0] - 1) * 6, -3 + j / (n[0] - 1) * 6)
-            y = source(x, m1, d)
-            s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-            if np.sqrt(s2) < precision[0]:
-                interesting_points.append(x)
-    # Note that after this step, the distance between points on the contour grid is 6/(n[0]-1)
-    if 1.2 * R > precision[0]:
-        return np.array(interesting_points)
-
-    resolution = 6 / (n[0] - 1)
-    for i in range(len(precision) - 1):
-        image = []
-        resolution = resolution * 1 / (n[i + 1])
-        if 1.2 * R > precision[i + 1]:
-            for j in interesting_points:
-                for k in range(n[i + 1]):
-                    for l in range(n[i + 1]):
-                        x = (j[0] + (k - (n[i + 1] - 1) / 2) * resolution,
-                             j[1] + (l - (n[i + 1] - 1) / 2) * resolution)
-                        y = source(x, m1, d)
-                        s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-                        if np.sqrt(s2) < 1.1 * R:
-                            image.append(x)
-            return np.array(image)
-        else:
-            for j in interesting_points:
-                for k in range(n[i + 1]):
-                    for l in range(n[i + 1]):
-                        x = (j[0] + (k - (n[i + 1] - 1) / 2) * resolution,
-                             j[1] + (l - (n[i + 1] - 1) / 2) * resolution)
-                        y = source(x, m1, d)
-                        s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-                        if np.sqrt(s2) < precision[i + 1]:
-                            image.append(x)
-            interesting_points = image
-    return np.array(image)
-
-
-def cluster(image, R):
-    """Split the image points up into a number of clusters
-    
-    At first there are 10 clusters
-            1. The centre of each cluster are set to be equally
-                spaced out in angle, at a radius of 1
-            2. Each point is looped through and assigned to the
-                cluster with the closest centre
-            3. The centre of the clusters is set to be the mean
-                position of all the points in the cluster.
-                If a cluster has no points, then it's centre is set
-                to (100,100), effectively deleting the cluster
-            4. Each point is then reassigned to the nearest cluster
-    
-    Parameters
-    ----------
-    image:
-        a list of points, all of which are inside some image of the star
-    R:
-        radius of the star
-
-    """
-    no_of_clusters = 10
-    centres = []
-    clusters = []
-    cluster1 = []
-    cluster2 = []
-    cluster3 = []
-    cluster4 = []
-    cluster5 = []
-    cluster6 = []
-    cluster7 = []
-    cluster8 = []
-    cluster9 = []
-    cluster10 = []
-    for i in range(no_of_clusters):
-        centres.append((np.cos(i * 2 * np.pi / no_of_clusters),
-                        np.sin(i * 2 * np.pi / no_of_clusters)))
-    loops = 0
-    total = 0
-    while loops < 2:
-        changed = False
-        for point in image:
-            shortestsqdistance = 10000000
-            shortestindex = 0
-            for j in range(len(centres)):
-                distance = (point[0] - centres[j][0]) ** 2 + (
-                        point[1] - centres[j][1]) ** 2
-                if distance < shortestsqdistance:
-                    shortestsqdistance = distance
-                    shortestindex = j
-            if shortestindex == 0:
-                cluster1.append(point)
-            elif shortestindex == 1:
-                cluster2.append(point)
-            elif shortestindex == 2:
-                cluster3.append(point)
-            elif shortestindex == 3:
-                cluster4.append(point)
-            elif shortestindex == 4:
-                cluster5.append(point)
-            elif shortestindex == 5:
-                cluster6.append(point)
-            elif shortestindex == 6:
-                cluster7.append(point)
-            elif shortestindex == 7:
-                cluster8.append(point)
-            elif shortestindex == 8:
-                cluster9.append(point)
-            elif shortestindex == 9:
-                cluster10.append(point)
-        cluster1 = np.array(cluster1)
-        cluster2 = np.array(cluster2)
-        cluster3 = np.array(cluster3)
-        cluster4 = np.array(cluster4)
-        cluster5 = np.array(cluster5)
-        cluster6 = np.array(cluster6)
-        cluster7 = np.array(cluster7)
-        cluster8 = np.array(cluster8)
-        cluster9 = np.array(cluster9)
-        cluster10 = np.array(cluster10)
-        clusters = []
-        clusters.append(cluster1)
-        clusters.append(cluster2)
-        clusters.append(cluster3)
-        clusters.append(cluster4)
-        clusters.append(cluster5)
-        clusters.append(cluster6)
-        clusters.append(cluster7)
-        clusters.append(cluster8)
-        clusters.append(cluster9)
-        clusters.append(cluster10)
-        centres = []
-        for k in range(no_of_clusters):
-            if len(clusters[k]) != 0:
-                centres.append((sum(clusters[k][:, 0]) / len(clusters[k]),
-                                sum(clusters[k][:, 1]) / len(clusters[k])))
-            else:
-                centres.append((100, 100))
-        if loops < 1:
-            cluster1 = []
-            cluster2 = []
-            cluster3 = []
-            cluster4 = []
-            cluster5 = []
-            cluster6 = []
-            cluster7 = []
-            cluster8 = []
-            cluster9 = []
-            cluster10 = []
-            loops += 1
-        else:
-            if changed == False and total < 10:
-                """Now if the maximum distance from a point in a cluster to the centre of the cluster is either greater than 3
-                standard deviations, or 25 R, then it creates a new cluster centre on the further point, and goes back through
-                the loop again.
-                """
-                for k in range(no_of_clusters):
-                    maxdistance = 0
-                    maxindex = 0
-                    totalsqdistance = 0
-                    std = 0
-                    if len(clusters[k]) > 1:
-                        for i in range(len(clusters[k])):
-                            distance = (centres[k][0] - clusters[k][i][
-                                0]) ** 2 + (centres[k][1] - clusters[k][i][
-                                1]) ** 2
-                            totalsqdistance += distance
-                            if np.sqrt(distance) > maxdistance:
-                                maxdistance = np.sqrt(distance)
-                                maxindex = i
-                        std = np.sqrt(totalsqdistance / (len(clusters[k]) - 1))
-                        if maxdistance > 3 * std:
-                            done = False
-                            for j in range(5):
-                                if centres[j][0] == 100 and done == False:
-                                    centres[j] = clusters[k][maxindex]
-                                    done = True
-                                    cluster1 = []
-                                    cluster2 = []
-                                    cluster3 = []
-                                    cluster4 = []
-                                    cluster5 = []
-                                    cluster6 = []
-                                    cluster7 = []
-                                    cluster8 = []
-                                    cluster9 = []
-                                    cluster10 = []
-                                    loops -= 1
-                                    changed = True
-
-            if changed == False and total < 8:
-                """Now if 2 clusters are too close together, it makes them one cluster assuming this to be 1 image,
-                    and goes through the loop again
-                        However, if an infinite loop is found where at cluster is continually broken up then merged
-                        together (c.f paper), the total < 8 here, when compared with the total < 10 on the previous step
-                        ensure that the algorithm errs on the side of splitting them up.
-                """
-                for k in range(no_of_clusters):
-                    for j in range(no_of_clusters - k - 1):
-                        if np.sqrt((centres[k][0] - centres[j + k + 1][
-                            0]) ** 2 + (centres[k][1] - centres[j + k + 1][
-                            1]) ** 2) < 0.4 and (
-                                centres[k][0] and centres[j + k + 1][
-                            0]) != 100:
-                            centres[k] = (100, 100)
-                            cluster1 = []
-                            cluster2 = []
-                            cluster3 = []
-                            cluster4 = []
-                            cluster5 = []
-                            cluster6 = []
-                            cluster7 = []
-                            cluster8 = []
-                            cluster9 = []
-                            cluster10 = []
-                            loops -= 1
-                            changed = True
-
-            loops += 1
-            total += 1
-    return (np.array(clusters), np.array(centres))
-

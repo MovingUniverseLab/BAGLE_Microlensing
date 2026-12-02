@@ -72,10 +72,11 @@ def test_same_grid_matches_host():
         a_h, mx_h, my_h, _ = fc._integrate_epoch(theta, z, p, dz, wp, jac,
                                                  rho)
 
-        # JAX integral with no refinement passes (same grid).
-        mom = np.asarray(jfc.fsbl_disk_moments(
-            jnp.asarray([zc]), rho, z1, z2, m1, m2, n_init=n, n_pass=0,
-            n_add=1))[0]
+        # JAX contour sums on the same uniform limb (the production
+        # kernel seeds extra angles, so call the integrator directly).
+        pool, _ = jfc._limb_samples(zc, rho, jnp.asarray(theta), z1, z2, m1,
+                                    m2, 1e-10)
+        mom = np.asarray(jfc._contour_sums(jnp.asarray(theta), *pool)[:3])
         assert abs(mom[0] - a_h) <= 1e-10 * abs(a_h)
         assert abs(mom[1] / mom[0] - mx_h / a_h) <= 1e-9
         assert abs(mom[2] / mom[0] - my_h / a_h) <= 1e-9
@@ -196,10 +197,23 @@ def test_ld_breakpoints_converged(y, xs, tol):
 @pytest.mark.parametrize("x,y,rel_tol", [
     (-1.0, 0.3, 1e-5),   # off caustic
     (0.05, 0.05, 1e-5),  # source inside the caustic
-    (0.33, 0.05, 2e-2),  # limb crossing a fold (chord discretisation)
+    (0.33, 0.05, 1e-2),  # limb crossing a fold (chord discretisation)
 ])
 def test_gradients_vs_finite_differences(x, y, rel_tol):
-    """Gradients in source position, rho, s and q match central differences."""
+    """
+    Gradients in source position, rho, s and q match central differences.
+
+    The reference is VBMicrolensing at Tol 1e-12: differences of BAGLE's own
+    value also see its quadrature error move with the seeded limb angles.
+    """
+    VBM = pytest.importorskip("VBMicrolensing")
+    vbm = VBM.VBMicrolensing()
+    vbm.Tol, vbm.RelTol = 1e-12, 1e-13
+
+    def vbm_mag(p):
+        # Same parameters, VBMicrolensing centre-of-mass frame.
+        xx, yy, rho, s, q = (float(v) for v in p)
+        return vbm.BinaryMag2(s, q, xx, yy, rho)
 
     def mag_of(p):
         # p = [x, y, rho, s, q]; lens geometry in the centre-of-mass frame.
@@ -219,7 +233,7 @@ def test_gradients_vs_finite_differences(x, y, rel_tol):
     for k in range(5):
         h = 1e-6 if k == 2 else 1e-5
         e = jnp.zeros(5).at[k].set(h)
-        fd = float(mag_of(p0 + e) - mag_of(p0 - e)) / (2.0 * h)
+        fd = (vbm_mag(p0 + e) - vbm_mag(p0 - e)) / (2.0 * h)
         assert abs(grad[k] - fd) <= rel_tol * max(abs(fd), 1e-3)
 
     return None
@@ -474,5 +488,72 @@ def test_traced_method_ownership():
     for orb in ("LinOrbs", "AccOrbs"):
         cls = getattr(mj, f"FSBL_Limb_PhotAstrom_Par_{orb}_Param1")
         assert issubclass(cls, mj._FSBLOrbitTracedParam1)
+
+    return None
+
+
+def test_crossings_host_jax_agree():
+    """Host and traced caustic crossings (Hermite-Newton) agree."""
+    s, q, rho = 1.0, 1e-3, 0.005
+    z1, z2, m1, m2 = fc.lens_positions_cm(s, q)
+    zc = complex(z1) + 0.002j + 0.0035 * np.exp(0.4j)
+
+    # One caustic polyline for this static lens, host and traced.
+    caus_h = fc.caustic_polyline(np.atleast_1d(z1), np.atleast_1d(z2),
+                                 np.atleast_1d(m1), np.atleast_1d(m2))
+    caus_j = jfc._caustic_polyline(jnp.atleast_1d(z1), jnp.atleast_1d(z2),
+                                   jnp.atleast_1d(m1), jnp.atleast_1d(m2),
+                                   512)
+    t_h = np.sort(fc.caustic_crossings(zc, rho, tuple(a[0] for a in caus_h)))
+    t_j, valid = jfc._caustic_crossings(zc, rho, tuple(a[0] for a in caus_j),
+                                        6, 4)
+    t_j = np.sort(np.asarray(t_j)[np.asarray(valid)])
+
+    assert t_h.size >= 2
+    np.testing.assert_allclose(t_j, t_h, rtol=0, atol=1e-9)
+
+    # The image count changes across each crossing.
+    for t in t_h:
+        w = zc + rho * np.exp(1j * np.array([t - 1e-7, t + 1e-7]))
+        _z, _p, n_img = fc.binary_images(w, z1, z2, m1, m2)
+        assert n_img[0] != n_img[1]
+
+    return None
+
+
+def test_lens_inside_source_vs_vbm():
+    """
+    High-magnification epochs with the primary inside the source.
+
+    Before the parabolic taper and the seeded limb these epochs were off by
+    2-6% (docs/dev/finite_source_kernels.md, Phase 7 and the 2026-12-01
+    log); now both the traced and the host kernels agree with VBM.
+    """
+    VBM = pytest.importorskip("VBMicrolensing")
+    vbm = VBM.VBMicrolensing()
+    vbm.Tol, vbm.RelTol = 1e-10, 1e-11
+
+    s, q, rho = 1.0, 1e-3, 0.005
+    z1, z2, m1, m2 = fc.lens_positions_cm(s, q)
+    x = np.linspace(-0.06, 0.06, 300)[[128, 136, 137, 155, 159, 161]]
+    zeta = complex(z1) + 0.002j + x * np.exp(0.4j)
+    a_v = np.array([vbm.BinaryMag2(s, q, w.real, w.imag, rho) for w in zeta])
+
+    mag, _ = jfc.fsbl_magnification_centroid(jnp.asarray(zeta), rho, z1, z2,
+                                             m1, m2)
+    assert np.max(np.abs(np.asarray(mag) / a_v - 1.0)) < 1e-3
+
+    _cen, a_h = fc.adaptive_limb_images_amps(zeta, rho, s, q, n_init=64,
+                                             tol=1e-4, max_pts=1024)
+    assert np.max(np.abs(a_h / a_v - 1.0)) < 1e-3
+
+    return None
+
+
+def test_parabolic_taper():
+    """The parabolic weight is 1 off the critical curve and 0 on it."""
+    w = fc._parabolic_taper(np.array([0.0, 1e-7, 1e-6, 1e-5, 1.0]))
+    np.testing.assert_allclose(w, [0.0, 1e-4 / (1e-4 + 1.0), 0.5,
+                                   1.0 / (1.0 + 1e-4), 1.0], rtol=1e-12)
 
     return None

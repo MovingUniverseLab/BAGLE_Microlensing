@@ -1,0 +1,265 @@
+{
+ "versions": {
+  "VBMicrolensing": "5.6",
+  "microlux": "0.3.0",
+  "microjaxx": "0.1.1",
+  "MulensModel": "3.12.0",
+  "pyLIMA": "1.9.8",
+  "jax": "0.10.2"
+ },
+ "fspl": {
+  "rho=0.01": {
+   "BAGLE NumPy": {
+    "max_rel_mag_err": 6.866862634069548e-11,
+    "max_cen_err": 7.458408890492763e-13
+   },
+   "BAGLE JAX": {
+    "max_rel_mag_err": 6.866840429609056e-11,
+    "max_cen_err": 7.458044598562807e-13
+   },
+   "VBMicrolensing": {
+    "max_rel_mag_err": 0.0018355286876881038,
+    "max_cen_err": 2.395995883892714e-05
+   },
+   "MulensModel": {
+    "max_rel_mag_err": 0.00014549121019014066
+   },
+   "pyLIMA": {
+    "max_rel_mag_err": 2.195242756619642e-05
+   },
+   "microJAX": {
+    "max_rel_mag_err": 0.004202851521305284
+   }
+  },
+  "rho=0.1": {
+   "BAGLE NumPy": {
+    "max_rel_mag_err": 6.841749278230225e-09,
+    "max_cen_err": 7.401441265431075e-10
+   },
+   "BAGLE JAX": {
+    "max_rel_mag_err": 6.841748945163317e-09,
+    "max_cen_err": 7.401440571541684e-10
+   },
+   "VBMicrolensing": {
+    "max_rel_mag_err": 0.0018294757447041565,
+    "max_cen_err": 0.00023858422576007732
+   },
+   "MulensModel": {
+    "max_rel_mag_err": 0.00014503078903416178
+   },
+   "pyLIMA": {
+    "max_rel_mag_err": 0.0012466530615218296
+   },
+   "microJAX": {
+    "max_rel_mag_err": 0.004194194919744709
+   }
+  }
+ },
+ "fsbl": {
+  "central q=1e-3": {
+   "vbm_centroid_failures": 0,
+   "BAGLE NumPy": {
+    "max_rel_mag_err": 0.056515072158442536,
+    "median_rel_mag_err": 6.428157106608268e-08,
+    "max_cen_err": 0.07019929824132398,
+    "median_cen_err": 8.001802876939731e-08
+   },
+   "BAGLE JAX": {
+    "max_rel_mag_err": 0.061000713369883997,
+    "median_rel_mag_err": 9.406206349926727e-07,
+    "max_cen_err": 0.03640131615173317,
+    "median_cen_err": 1.5468659509275476e-06
+   },
+   "BAGLE JAX tiered": {
+    "max_rel_mag_err": 0.0019160494406562645,
+    "median_rel_mag_err": 1.5641334893956582e-09,
+    "max_cen_err": 0.001217658337803492,
+    "median_cen_err": 2.130468361884212e-09
+   },
+   "microlux": {
+    "max_rel_mag_err": 0.0023215071729315584,
+    "median_rel_mag_err": 1.0581265641462778e-06
+   },
+   "microJAX": {
+    "max_rel_mag_err": 0.14170605969772654,
+    "median_rel_mag_err": 3.3263275195649644e-05
+   }
+  },
+  "planetary q=1e-3": {
+   "vbm_centroid_failures": 0,
+   "BAGLE NumPy": {
+    "max_rel_mag_err": 1.4256378026766825e-05,
+    "median_rel_mag_err": 1.5708894207655533e-07,
+    "max_cen_err": 5.560683427794557e-06,
+    "median_cen_err": 1.6927851412643193e-09
+   },
+   "BAGLE JAX": {
+    "max_rel_mag_err": 6.927559888780799e-05,
+    "median_rel_mag_err": 2.6334778691072813e-08,
+    "max_cen_err": 3.727291165036032e-05,
+    "median_cen_err": 2.1973239322803287e-10
+   },
+   "BAGLE JAX tiered": {
+    "max_rel_mag_err": 2.842754665000058e-08,
+    "median_rel_mag_err": 3.20976578649379e-12,
+    "max_cen_err": 1.635606593218199e-08,
+    "median_cen_err": 1.241422298238323e-10
+   },
+   "microlux": {
+    "max_rel_mag_err": 5.996179902822973e-06,
+    "median_rel_mag_err": 2.5283730666902926e-06
+   },
+   "microJAX": {
+    "max_rel_mag_err": 0.17961956497469767,
+    "median_rel_mag_err": 1.005842610535268e-06
+   }
+  },
+  "resonant q=0.3": {
+   "vbm_centroid_failures": 0,
+   "BAGLE NumPy": {
+    "max_rel_mag_err": 5.18114147141091e-07,
+    "median_rel_mag_err": 8.098634096675994e-08,
+    "max_cen_err": 2.54064628488657e-07,
+    "median_cen_err": 2.8180076802479034e-09
+   },
+   "BAGLE JAX": {
+    "max_rel_mag_err": 2.098036785191937e-06,
+    "median_rel_mag_err": 2.5759333888153435e-08,
+    "max_cen_err": 1.7685539381851973e-06,
+    "median_cen_err": 6.656217172531686e-10
+   },
+   "BAGLE JAX tiered": {
+    "max_rel_mag_err": 5.687251225516832e-09,
+    "median_rel_mag_err": 3.030586892549536e-11,
+    "max_cen_err": 9.0598201305288e-09,
+    "median_cen_err": 1.4737863560484939e-10
+   },
+   "microlux": {
+    "max_rel_mag_err": 1.1521147586179836e-05,
+    "median_rel_mag_err": 2.5765255806664555e-06
+   },
+   "microJAX": {
+    "max_rel_mag_err": 6.113636326487981e-05,
+    "median_rel_mag_err": 8.480083302231378e-11
+   }
+  },
+  "central q=1e-6": {
+   "vbm_centroid_failures": 1,
+   "BAGLE NumPy": {
+    "max_rel_mag_err": 0.01814789669917838,
+    "median_rel_mag_err": 2.222033224086317e-09,
+    "max_cen_err": 0.019370325969626883,
+    "median_cen_err": 5.372765865334906e-08
+   },
+   "BAGLE JAX": {
+    "max_rel_mag_err": 0.0699142729511606,
+    "median_rel_mag_err": 8.998224387823939e-08,
+    "max_cen_err": 0.14479357123340564,
+    "median_cen_err": 2.7762579643025415e-06
+   },
+   "BAGLE JAX tiered": {
+    "max_rel_mag_err": 0.0022764524634388827,
+    "median_rel_mag_err": 8.173961507651484e-11,
+    "max_cen_err": 0.006084083834938663,
+    "median_cen_err": 2.768513358930698e-09
+   },
+   "microlux": {
+    "max_rel_mag_err": 1.2161373674954519,
+    "median_rel_mag_err": 1.036294381417946e-07
+   },
+   "microJAX": {
+    "max_rel_mag_err": 0.006008723559096207,
+    "median_rel_mag_err": 4.873215739198411e-05
+   }
+  }
+ },
+ "gradients": {
+  "BAGLE JAX": {
+   "median_rel_err": 0.011019880627085997,
+   "p90_rel_err": 0.2134951422557951,
+   "median_rel_err_near_caustic": 0.011019880627085997
+  },
+  "BAGLE JAX tiered": {
+   "median_rel_err": 0.0008567392926175611,
+   "p90_rel_err": 0.03715565784164943,
+   "median_rel_err_near_caustic": 0.0008567392926175611
+  },
+  "microlux": {
+   "median_rel_err": 6.177444940752986e-05,
+   "p90_rel_err": 0.002657296696037276,
+   "median_rel_err_near_caustic": 6.177444940752986e-05
+  },
+  "microJAX": {
+   "median_rel_err": 0.0003544648845681159,
+   "p90_rel_err": 0.009783040306099378,
+   "median_rel_err_near_caustic": 0.0003544648845681159
+  }
+ },
+ "timing": {
+  "BAGLE JAX": {
+   "100": {
+    "value": 736.4366692490876,
+    "value+grad": 763.5762495920062
+   },
+   "1000": {
+    "value": 431.30575004033744,
+    "value+grad": 450.8563329000026
+   }
+  },
+  "BAGLE JAX tiered": {
+   "100": {
+    "value": 1496.940408833325,
+    "value+grad": 1326.1874997988343
+   },
+   "1000": {
+    "value": 484.2728339135647,
+    "value+grad": 482.53337503410876
+   }
+  },
+  "microlux": {
+   "100": {
+    "value": 275.5112503655255,
+    "value+grad": 390.86250122636557
+   },
+   "1000": {
+    "value": 292.8830829914659,
+    "value+grad": 406.4345830120146
+   }
+  },
+  "microJAX": {
+   "100": {
+    "value": 110993.22125082836,
+    "value+grad": 447002.450840082
+   },
+   "1000": {
+    "value": 53618.89404198155,
+    "value+grad": 313279.99954205006
+   }
+  },
+  "BAGLE NumPy": {
+   "100": {
+    "value": 26197.582080494612
+   },
+   "1000": {
+    "value": 30470.370666123927
+   }
+  },
+  "VBMicrolensing": {
+   "100": {
+    "value": 65.72625134140253
+   },
+   "1000": {
+    "value": 71.52958307415247
+   }
+  },
+  "K": {
+   "100": 30,
+   "1000": 150
+  }
+ },
+ "resolved": {
+  "n_epochs_compared": 54,
+  "max_rel_image_mag_diff": 0.0003289725682307232,
+  "median_rel_image_mag_diff": 0.00026937342574917533
+ }
+}

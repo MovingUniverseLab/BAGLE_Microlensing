@@ -229,6 +229,211 @@ def _assemble_class_vector(param_vec, slots):
     return jnp.stack(cols)
 
 
+# FSBL contour-tier size estimate: prior draws besides the prior median,
+# safety factor on the largest count of hard epochs, and a fixed pad.
+_K_CONTOUR_DRAWS = 8
+_K_CONTOUR_FACTOR = 1.5
+_K_CONTOUR_PAD = 16
+
+
+def count_hard_epochs(model, t, filt_idx):
+    """
+    Number of FSBL epochs the hexadecapole tier cannot handle.
+
+    Evaluates :func:`bagle.jax.fsbl_contour.fsbl_hexadecapole` in the
+    model's contour frame and counts the epochs whose magnification or
+    centroid error estimate exceeds the tier-1 tolerances. These epochs
+    need the contour tier, so the count is the smallest ``k_contour`` that
+    leaves no overflow.
+
+    Parameters
+    ----------
+    model : bagle.model_jax.FSBL
+        Host FSBL model (any class with ``_contour_frame``).
+    t : numpy.ndarray, float, shape (N_times,)
+        Times (MJD).
+    filt_idx : int
+        Filter index (observer and parallax).
+
+    Returns
+    -------
+    n_hard : int
+        Number of epochs that fail the tier-1 test.
+    """
+    from bagle.jax.fsbl_contour import (
+        TIER_TOL_CEN,
+        TIER_TOL_MAG,
+        fsbl_hexadecapole,
+    )
+
+    zeta_c, z1, z2, m1, m2, rho, _shift = model._contour_frame(t, filt_idx)
+
+    # A static lens takes scalar positions (one caustic for all epochs).
+    if np.ptp(z1) == 0 and np.ptp(z2) == 0:
+        z1, z2 = complex(z1[0]), complex(z2[0])
+
+    # Tier-1 error estimates and the epochs that fail them.
+    _mag, _cen, err_mag, err_cen = fsbl_hexadecapole(
+        jnp.asarray(zeta_c), rho, z1, z2, m1, m2)
+    hard = ((np.asarray(err_mag) > TIER_TOL_MAG)
+            | (np.asarray(err_cen) > TIER_TOL_CEN))
+
+    return int(np.sum(hard))
+
+
+def estimate_k_contour(fitter, t, filt_idx, n_draws=_K_CONTOUR_DRAWS, seed=0):
+    """
+    Estimate the FSBL contour-tier size ``k_contour`` for one data set.
+
+    Counts the hard epochs (:func:`count_hard_epochs`) at the prior median
+    and at ``n_draws`` seeded prior draws, and returns
+    ``ceil(1.5 * max_count) + 16`` (``docs/dev/finite_source_kernels.md``,
+    section 5.4).
+
+    Parameters
+    ----------
+    fitter : MicrolensSolver
+        Fitter with ``priors``, ``fitter_param_names`` and ``get_model``.
+    t : numpy.ndarray, float, shape (N_times,)
+        Times of this data set (MJD).
+    filt_idx : int
+        Filter index passed to the model (observer and parallax).
+    n_draws : int, optional
+        Random prior draws in addition to the prior median.
+    seed : int, optional
+        Seed for the prior draws, so the estimate is reproducible.
+
+    Returns
+    -------
+    k_contour : int or None
+        Contour-tier size, or ``None`` (contour at every epoch) when the
+        estimate reaches ``N_times``, the model has no contour frame (for
+        example binary sources), or no draw gave a valid model.
+
+    Notes
+    -----
+    Set ``fitter.data['k_contour']`` to an int (or ``'full'``) to override
+    this estimate. :func:`k_contour_overflow` checks a chosen ``k_contour``
+    at other parameters, for example the best fit.
+    """
+    # Only single-source FSBL models expose the contour-integral frame.
+    if not hasattr(fitter.model_class, '_contour_frame'):
+        return None
+
+    n_times = t.size
+    names = fitter.fitter_param_names
+    rng = np.random.default_rng(seed)
+
+    # Unit cubes: the prior median first, then seeded prior draws.
+    cubes = [np.full(len(names), 0.5)]
+    cubes += [rng.uniform(size=len(names)) for _ in range(n_draws)]
+
+    n_hard = []
+    for cube in cubes:
+        # Physical values from each prior, then the host model.
+        physical = [fitter.priors[name].ppf(cube[i])
+                    for i, name in enumerate(names)]
+        try:
+            model = fitter.get_model(physical)
+            n_hard.append(count_hard_epochs(model, t, filt_idx))
+        except Exception:
+            # Some prior corners give no valid model; skip those draws.
+            continue
+
+    if not n_hard:
+        return None
+
+    # Safety margin over the hardest draw; a full-size tier is no tier.
+    k_contour = int(math.ceil(_K_CONTOUR_FACTOR * max(n_hard))) + _K_CONTOUR_PAD
+    if k_contour >= n_times:
+        return None
+
+    return k_contour
+
+
+def k_contour_overflow(fitter, params):
+    """
+    Hard FSBL epochs beyond the contour tier, per data set, at ``params``.
+
+    The traced likelihood cannot warn from inside a compiled function, so
+    call this after a fit (for example at the best-fit or a few posterior
+    samples). A positive count means the hexadecapole value was used at
+    epochs that needed the contour; refit with a larger
+    ``fitter.data['k_contour']``.
+
+    Parameters
+    ----------
+    fitter : MicrolensSolver
+        Fitter whose JAX likelihood has been built (it holds
+        ``k_contour_estimates``).
+    params : dict, astropy.table.Row or sequence
+        Fitted parameter values, as accepted by ``fitter.get_model``.
+
+    Returns
+    -------
+    overflow : dict
+        Data-set key (``'phot1'``, ``'ast1'``, ...) to the number of hard
+        epochs beyond that data set's ``k_contour``. Data sets that use the
+        full contour (``k_contour`` None) are left out.
+    """
+    model = fitter.get_model(params)
+    mapping = getattr(fitter, 'map_phot_idx_to_ast_idx', [])
+
+    overflow = {}
+    for key, k in getattr(fitter, 'k_contour_estimates', {}).items():
+        if k is None:
+            continue
+
+        # Times and filter index of this data set.
+        if key.startswith('phot'):
+            idx = int(key[4:]) - 1
+            t = np.asarray(fitter.data[f't_phot{idx + 1}'], dtype=np.float64)
+            filt_idx = idx
+        else:
+            idx = int(key[3:]) - 1
+            t = np.asarray(fitter.data[f't_ast{idx + 1}'], dtype=np.float64)
+            filt_idx = mapping[idx] if idx < len(mapping) else idx
+
+        n_hard = count_hard_epochs(model, t, filt_idx)
+        overflow[key] = max(n_hard - k, 0)
+
+    return overflow
+
+
+def _resolve_k_contour(fitter, t, filt_idx):
+    """
+    FSBL contour-tier size for one data set: user override or estimate.
+
+    Parameters
+    ----------
+    fitter : MicrolensSolver
+        Fitter; ``fitter.data['k_contour']`` is the optional override.
+    t : numpy.ndarray, float, shape (N_times,)
+        Times of this data set (MJD).
+    filt_idx : int
+        Filter index passed to the model.
+
+    Returns
+    -------
+    k_contour : int or None
+        ``None`` integrates every epoch with the contour.
+
+    Notes
+    -----
+    ``data['k_contour']`` may be an int (used for every data set),
+    ``'full'`` (contour at every epoch) or ``'auto'``; a missing key means
+    ``'auto'``, which calls :func:`estimate_k_contour`.
+    """
+    k_user = fitter.data.get('k_contour', 'auto')
+
+    if k_user == 'full' or k_user is None:
+        return None
+    if k_user == 'auto':
+        return estimate_k_contour(fitter, t, filt_idx)
+
+    return int(k_user)
+
+
 def build_explicit_jax_loglik_fn(fitter):
     """
     Build a JIT-compiled log-likelihood function directly from 
@@ -282,6 +487,7 @@ def build_explicit_jax_loglik_fn(fitter):
         float(fitter.data['decL']) if 'decL' in fitter.data else None,
         float(fitter.data['t0par']) if 't0par' in fitter.data else None,
         int(fitter.data['n_outline']) if 'n_outline' in fitter.data else 50,
+        str(fitter.data.get('k_contour', 'auto')),
         tuple(id(fitter.data.get(f't_phot{i + 1}')) for i in range(n_phot)),
         tuple(id(fitter.data.get(f't_ast{i + 1}')) for i in range(n_ast)),
     )
@@ -369,6 +575,14 @@ def build_explicit_jax_loglik_fn(fitter):
         except ImportError:
             return None, None
 
+    # FSBL / BFSBL methods take a static contour-tier size. The chosen
+    # values are kept on the fitter for inspection.
+    phot_takes_k = (phot_method is not None and 'k_contour'
+                    in inspect.signature(phot_method).parameters)
+    ast_takes_k = (ast_method is not None and 'k_contour'
+                   in inspect.signature(ast_method).parameters)
+    fitter.k_contour_estimates = {}
+
     # --- Build photometry blocks for each filter ---
     phot_blocks = []
     for filt_idx in range(fitter.n_phot_sets if need_phot else 0):
@@ -427,11 +641,17 @@ def build_explicit_jax_loglik_fn(fitter):
         if weights is not None and filt_idx < len(weights):
             weight = float(weights[filt_idx])
 
+        # FSBL contour-tier size (static), for methods that take one.
+        k_phot = None
+        if phot_takes_k:
+            k_phot = _resolve_k_contour(fitter, t, filt_idx)
+            fitter.k_contour_estimates[f'phot{filt_idx + 1}'] = k_phot
+
         # Collect all relevant info for this photometric dataset/filter
         phot_blocks.append((
             t, np.asarray(fitter.data[f'mag{filt_idx + 1}']),
             np.asarray(fitter.data[f'mag_err{filt_idx + 1}']),
-            pvec, idx_b, idx_mag, gp_indices, weight, slots
+            pvec, idx_b, idx_mag, gp_indices, weight, slots, k_phot
         ))
 
     # --- Build astrometry blocks for each astrometric dataset ---
@@ -484,13 +704,20 @@ def build_explicit_jax_loglik_fn(fitter):
         if weights is not None and weight_idx < len(weights):
             weight = float(weights[weight_idx])
 
+        # FSBL contour-tier size (static), for methods that take one.
+        k_ast = None
+        if ast_takes_k:
+            k_ast = _resolve_k_contour(fitter, t, phot_idx)
+            fitter.k_contour_estimates[f'ast{ast_idx + 1}'] = k_ast
+
         # Store everything needed for this astrometric dataset
         ast_blocks.append((
             t, np.asarray(fitter.data[f'xpos{ast_idx + 1}']),
             np.asarray(fitter.data[f'ypos{ast_idx + 1}']),
             np.asarray(fitter.data[f'xpos_err{ast_idx + 1}']),
             np.asarray(fitter.data[f'ypos_err{ast_idx + 1}']),
-            pvec, idx_b, idx_mag_src, idx_dmag, idx_dmag_lt, weight, slots
+            pvec, idx_b, idx_mag_src, idx_dmag, idx_dmag_lt, weight, slots,
+            k_ast
         ))
 
     def log_likely(param_vec):
@@ -513,7 +740,7 @@ def build_explicit_jax_loglik_fn(fitter):
         # Each filter rebuilds the unsuffixed class vector so xS0 and
         # the other filt parameters match that observer.
         for (t, mag_obs, mag_err, pvec, idx_b, idx_mag, gp_indices,
-             weight, slots) in phot_blocks:
+             weight, slots, k_phot) in phot_blocks:
             assert phot_method is not None
             base_vec = _assemble_class_vector(param_vec, slots)
             b_sff = param_vec[idx_b] if idx_b is not None else 1.0
@@ -552,6 +779,9 @@ def build_explicit_jax_loglik_fn(fitter):
                 n_outline_default = phot_sig.parameters['n_outline'].default
                 if n_outline_default is not None:
                     phot_kwargs['n_outline'] = n_out
+            # FSBL: hexadecapole everywhere, contour for k_phot epochs.
+            if k_phot is not None:
+                phot_kwargs['k_contour'] = k_phot
 
             # Add weighted likelihood for this photometric dataset
             lnL += weight * phot_method(
@@ -570,7 +800,7 @@ def build_explicit_jax_loglik_fn(fitter):
             ast_accepts_dmag_lt = 'dmag_Lp_Lt' in ast_sig.parameters
 
         for (t, x_obs, y_obs, x_err, y_err, pvec, idx_b, idx_mag_src,
-             idx_dmag, idx_dmag_lt, weight, slots) in ast_blocks:
+             idx_dmag, idx_dmag_lt, weight, slots, k_ast) in ast_blocks:
             assert ast_method is not None
             base_vec = _assemble_class_vector(param_vec, slots)
             b_sff = param_vec[idx_b] if idx_b is not None else 1.0
@@ -588,6 +818,9 @@ def build_explicit_jax_loglik_fn(fitter):
                 n_outline_default = ast_sig.parameters['n_outline'].default
                 if n_outline_default is not None:
                     kwargs['n_outline'] = n_out
+            # FSBL: hexadecapole everywhere, contour for k_ast epochs.
+            if k_ast is not None:
+                kwargs['k_contour'] = k_ast
             if ast_accepts_mag:
                 if idx_mag_src is None:
                     mag_value = jnp.asarray(0.0, dtype=jnp.float64)

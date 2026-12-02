@@ -3716,78 +3716,55 @@ def test_FSPL_boundary(plot=False):
     
 
 
-def test_FSPL_host_amg_mixed_u_dispatch():
+def test_FSPL_host_single_kernel_all_epochs():
     """
-    Mixed-|u| host dispatch: far epochs use CI, close epochs use AMG.
+    Every epoch, near or far from the lens, uses the same limb-integral kernel.
 
-    Plan rows A-04 / A-05 (host self-consistency). The
-    ``tests/data/jax_dex_finite_source/`` fixtures from ``e1bc6ec`` are not
-    in this tree yet, so compare the mixed path to pure AMG / pure CI on
-    the same epochs instead of an external light-curve fixture.
+    ``get_all_arrays`` must equal ``get_all_arrays_CI`` (the NumPy kernel) on
+    a light curve that passes inside the source and far from it.
     """
     mL = 10.0
     t0 = 57000.0
-    beta = 0.5
+    beta = 0.05  # mas; small enough that the track passes inside the source
     dL = 4000.0
     dS = 8000.0
-    xS0_E = 0.0
-    xS0_N = 0.0
-    muL_E = 0.0
-    muL_N = 0.0
-    muS_E = 3.0
-    muS_N = 0.0
     radiusS = 0.0004  # arcsec
-    b_sff = 1.0
-    mag_src = 18.0
-    n_outline = 100
-    raL = 259.0
-    decL = -29.0
+    n_outline = 50
 
     fspl = model.FSPL_PhotAstrom_noPar_Param1(
         mL, t0, beta, dL, dL / dS,
-        xS0_E, xS0_N, muL_E, muL_N, muS_E, muS_N,
-        radiusS, b_sff, mag_src, n_outline, raL=raL, decL=decL,
+        0.0, 0.0, 0.0, 0.0, 3.0, 0.0,
+        radiusS, 1.0, 18.0, n_outline, raL=259.0, decL=-29.0,
     )
 
-    # Span well outside and inside 2*rho around peak.
+    # Span inside the source and well outside 2 rho around the peak.
     t = np.linspace(t0 - 2.0 * fspl.tE, t0 + 2.0 * fspl.tE, 81)
     u_amp = np.linalg.norm(fspl.get_u(t), axis=1)
     rho = fspl.source_radius_thetaE_units()
-    close = u_amp < (2.0 * rho)
-    far = ~close
-    assert np.any(close) and np.any(far)
+    assert np.any(u_amp < rho) and np.any(u_amp > 2.0 * rho)
 
     images, amps = fspl.get_all_arrays(t)
     assert images.shape == (len(t), 1, 2)
     assert amps.shape == (len(t), 1, 2)
 
-    # Drop the source axis; the CI / AMG helpers return real [E, N] images.
+    # Drop the source axis; get_all_arrays_CI returns real [E, N] images.
     images = images[:, 0]
     amps = amps[:, 0]
-
-    # Far epochs match uniform CI; close epochs match AMG.
-    img_ci, amp_ci = fspl.get_all_arrays_CI(t[far])
-    img_amg, amp_amg = fspl.get_all_arrays_amg(t[close])
+    img_ci, amp_ci = fspl.get_all_arrays_CI(t)
     img_ci = img_ci[..., 0] + 1j * img_ci[..., 1]
-    img_amg = img_amg[..., 0] + 1j * img_amg[..., 1]
-    np.testing.assert_allclose(images[far], img_ci, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(amps[far], amp_ci, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(images[close], img_amg, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(amps[close], amp_amg, rtol=1e-10, atol=1e-12)
-
-    # Total magnification stays physical.
-    amp_tot = np.sum(amps, axis=1)
-    assert np.min(amp_tot) >= 0.99
+    np.testing.assert_allclose(images, img_ci, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(amps, amp_ci, rtol=1e-10, atol=1e-12)
 
     return None
 
 
-def test_FSPL_host_amg_vectorized_matches_boundary():
+def test_FSPL_host_branch_split_through_limb():
     """
-    Vectorized AMG keeps amplifications >= 1 when the limb crosses the lens.
+    Branch-split magnifications stay physical while the limb crosses the lens.
 
-    Complements ``test_FSPL_boundary`` with an explicit
-    ``get_all_arrays_amg`` call (plan A-04 host path).
+    The plus and minus images are the light outside and inside the Einstein
+    ring: both non-negative, differing by exactly 1, and summing to a total
+    of at least 1.
     """
     mL = 10.0
     t0 = 57755.0
@@ -3796,7 +3773,7 @@ def test_FSPL_host_amg_vectorized_matches_boundary():
     radiusS = 0.0004
     b_sff = np.array([1.0])
     mag_src = np.array([18.0])
-    n_outline = 200
+    n_outline = 50
     beta = 0.38
 
     fspl = model.FSPL_PhotAstrom_noPar_Param1(
@@ -3805,48 +3782,14 @@ def test_FSPL_host_amg_vectorized_matches_boundary():
         radiusS, b_sff, mag_src, n_outline, raL=259.0, decL=30.0,
     )
     t = np.arange(fspl.t0 - fspl.tE, fspl.t0 + fspl.tE)
-    images, amps = fspl.get_all_arrays_amg(t)
-    amp_tot = np.sum(amps, axis=1)
-    np.testing.assert_equal(np.min(amp_tot) >= 1.0, True)
-    assert images.shape[0] == len(t)
+    images, amps = fspl.get_all_arrays_CI(t)
+
+    assert images.shape == (len(t), 2, 2)
+    assert np.min(np.sum(amps, axis=1)) >= 1.0
+    assert np.min(amps) >= 0.0
+    np.testing.assert_allclose(amps[:, 0] - amps[:, 1], 1.0, atol=1e-10)
+
     return None
-
-
-def test_FSPL_host_amg_speedup_smoke():
-    """
-    Record host AMG wall time on a PhotAstrom setup (plan S-05).
-
-    Does not fail on wall time; prints a one-line timing note.
-    """
-    mL = 10.0
-    t0 = 57000.0
-    beta = 0.2
-    dL = 4000.0
-    dS = 8000.0
-    radiusS = 0.0002
-    n_outline = 100
-    fspl = model.FSPL_PhotAstrom_noPar_Param1(
-        mL, t0, beta, dL, dL / dS,
-        0.0, 0.0, 0.0, 0.0, 3.0, 0.0,
-        radiusS, 1.0, 18.0, n_outline, raL=259.0, decL=-29.0,
-    )
-    t = np.linspace(t0 - fspl.tE, t0 + fspl.tE, 200)
-
-    t0_wall = time.time()
-    _ = fspl.get_all_arrays_amg(t)
-    dt_amg = time.time() - t0_wall
-
-    t0_wall = time.time()
-    _ = fspl.get_all_arrays(t)
-    dt_dispatch = time.time() - t0_wall
-
-    print(
-        f"FSPL host AMG: {dt_amg:.4f}s; mixed dispatch: {dt_dispatch:.4f}s "
-        f"(n_t={len(t)}, n_outline={n_outline})"
-    )
-    assert dt_amg > 0.0 and dt_dispatch > 0.0
-    return None
-
 
 
 def test_FSPL_PhotAstrom_lens_astrometry(plot=False):
