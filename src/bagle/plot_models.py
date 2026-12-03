@@ -3196,6 +3196,10 @@ def plot_model_and_data(mod, data, input_model=None, outfile_root=None,
 _EVENT_COLORS = ['#0072B2', '#D55E00', '#009E73', '#CC79A7', '#E69F00',
                  '#56B4E9', '#F0E442', '#000000']
 
+# Marker shapes for data sets, by model filter index (same order as the
+# colours), so a data set has the same colour and symbol in every figure.
+_EVENT_MARKERS = ['o', 's', '^', 'D', 'v', 'P', 'X', 'h']
+
 # Model and comparison-model line colours.
 _MODEL_COLOR = '#222222'
 _INPUT_COLOR = '#888888'
@@ -3485,7 +3489,8 @@ def plot_event_photometry(mod, data, input_model=None, phot_sets=None,
     """
     Light curves of all photometric data sets with the model and residuals.
 
-    Every filter is drawn in its own colour on one panel. With
+    Every filter is drawn in its own colour and marker symbol on one
+    panel. With
     ``align_baselines``, each filter is shifted by its baseline magnitude
     difference from the first filter, so all light curves share one
     baseline (the shift is given in the legend). The lower panel shows
@@ -3529,6 +3534,7 @@ def plot_event_photometry(mod, data, input_model=None, phot_sets=None,
 
         for k, i in enumerate(sets):
             color = _EVENT_COLORS[k % len(_EVENT_COLORS)]
+            marker = _EVENT_MARKERS[i % len(_EVENT_MARKERS)]
             n = str(i + 1)
             t, mag, err = data['t_phot' + n], data['mag' + n], data['mag_err' + n]
 
@@ -3548,7 +3554,7 @@ def plot_event_photometry(mod, data, input_model=None, phot_sets=None,
             resid = mag - mag_at
             chi2 = np.nansum((resid / err) ** 2)
 
-            ax.errorbar(t, mag + shift, yerr=err, fmt='o', ms=3, color=color,
+            ax.errorbar(t, mag + shift, yerr=err, fmt=marker, ms=3, color=color,
                         ecolor=color, elinewidth=0.7, alpha=0.75,
                         label=label)
             ax.plot(t_mod, mag_mod + shift, color=color, lw=1.4, zorder=5)
@@ -3557,7 +3563,7 @@ def plot_event_photometry(mod, data, input_model=None, phot_sets=None,
                 ax.plot(t_mod, mag_in + shift, color=_INPUT_COLOR, ls='--',
                         lw=1.1, zorder=4)
 
-            axr.errorbar(t, resid, yerr=err, fmt='o', ms=2.5, color=color,
+            axr.errorbar(t, resid, yerr=err, fmt=marker, ms=2.5, color=color,
                          ecolor=color, elinewidth=0.6, alpha=0.7,
                          label=f'{names[i]}: $\\chi^2/N$ = {chi2 / t.size:.2f}')
             sigma_all.append(np.median(err))
@@ -3943,7 +3949,7 @@ def _joint_ast_setup(mod, data, ast_sets, align_frames):
     -------
     sets : list of dict
         One per data set: ``idx``, ``filt``, ``name``, ``color``,
-        ``offset`` (2,) mas.
+        ``marker`` (matplotlib marker), ``offset`` (2,) mas.
     ref_filt : int
         Model filter of the reference data set.
     """
@@ -3958,9 +3964,11 @@ def _joint_ast_setup(mod, data, ast_sets, align_frames):
     for j in idx:
         # Colour by model filter, so a filter matches the light curve.
         color = _EVENT_COLORS[filt[j] % len(_EVENT_COLORS)]
+        marker = _EVENT_MARKERS[filt[j] % len(_EVENT_MARKERS)]
         offset = (_frame_offset(mod, filt[j], ref_filt) if align_frames
                   else np.zeros(2))
         sets.append(dict(idx=j, filt=filt[j], name=names[j], color=color,
+                         marker=marker,
                          offset=offset))
 
     return sets, ref_filt
@@ -3996,11 +4004,12 @@ def plot_event_astrometry_joint_sky(mod, data, ast_sets=None, align_frames=True,
     HST data with Gaia data. Each data set and its model are shifted by
     the difference of the filters' astrometric origins,
     ``xS0[ref] - xS0[filt]``, into the frame of the first data set (the
-    offset is given in the legend). Each data set has its own colour (the
-    colour of its filter in the light curve) and its own model track; the
+    offset is given in the legend). Each data set has its own colour and
+    marker symbol (those of its filter in the light curve) and its own
+    model track; the
     unlensed source of the reference filter is dashed and t0 is starred.
 
-    Gaia along-scan points are drawn as open circles at the measured
+    Gaia along-scan points are drawn as open symbols at the measured
     along-scan and the model's cross-scan position, with error bars along
     the scan direction only.
 
@@ -4069,12 +4078,12 @@ def plot_event_astrometry_joint_sky(mod, data, ast_sets=None, align_frames=True,
                                                  colors=s['color'],
                                                  linewidths=1.0, alpha=0.7,
                                                  zorder=6))
-                ax.plot(pos[:, 0], pos[:, 1], 'o', ms=3.5, mfc='white',
+                ax.plot(pos[:, 0], pos[:, 1], s['marker'], ms=4, mfc='white',
                         mec=s['color'], mew=0.9, zorder=7,
                         label=label + ', along-scan')
             else:
                 ax.errorbar(pos[:, 0], pos[:, 1], xerr=pts['err'][:, 0],
-                            yerr=pts['err'][:, 1], fmt='o', ms=3.5,
+                            yerr=pts['err'][:, 1], fmt=s['marker'], ms=4,
                             color=s['color'], ecolor=s['color'],
                             elinewidth=0.8, alpha=0.8, zorder=7, label=label)
 
@@ -4109,7 +4118,8 @@ def plot_event_astrometry_joint_time(mod, data, ast_sets=None, align_frames=True
     (no-parallax) motion of the reference filter is subtracted from all
     of them. Lower panels show data minus model, with chi^2/N per data set.
 
-    Gaia along-scan points (open circles) are at the measured along-scan
+    Each data set has its own colour and marker symbol. Gaia along-scan
+    points (open symbols) are at the measured along-scan
     and the model's cross-scan position; their error bars are the
     along-scan error projected on East (sigma |sin theta|) and North
     (sigma |cos theta|), and their chi^2 uses the along-scan residual only.
@@ -4182,16 +4192,16 @@ def plot_event_astrometry_joint_time(mod, data, ast_sets=None, align_frames=True
 
             for k in range(2):
                 ax, axr = axes[0, k], axes[1, k]
-                ax.errorbar(t, obs[:, k], yerr=pts['err'][:, k], fmt='o',
-                            ms=3.5, color=s['color'], ecolor=s['color'],
+                ax.errorbar(t, obs[:, k], yerr=pts['err'][:, k],
+                            fmt=s['marker'], ms=4, color=s['color'], ecolor=s['color'],
                             elinewidth=0.7, alpha=0.85, zorder=3,
                             label=label if k == 0 else None, **marker)
                 ax.plot(t_mod, curve[:, k], color=s['color'], lw=1.3, zorder=4)
                 if curve_in is not None:
                     ax.plot(t_mod, curve_in[:, k], color=_INPUT_COLOR, ls='--',
                             lw=1.0, zorder=2)
-                axr.errorbar(t, resid[:, k], yerr=pts['err'][:, k], fmt='o',
-                             ms=2.5, color=s['color'], ecolor=s['color'],
+                axr.errorbar(t, resid[:, k], yerr=pts['err'][:, k],
+                             fmt=s['marker'], ms=3, color=s['color'], ecolor=s['color'],
                              elinewidth=0.6, alpha=0.8,
                              label=(f"{s['name']}: $\\chi^2/N$ = "
                                     f"{pts['chi2'] / pts['n_meas']:.2f}"

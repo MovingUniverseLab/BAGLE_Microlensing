@@ -28,6 +28,9 @@ Plotting and documentation
   Keck or HST with Gaia along-scan) on one figure, each shifted into the
   first data set's frame by ``xS0[ref] - xS0[filter]``. Added to
   ``make_event_summary`` when there are two or more astrometric sets.
+* Event plots: each data set has its own marker symbol as well as its
+  own colour (both by model filter), in the light curve and the joint
+  astrometry figures.
 * Fix: ``plot_event_parameters`` cut off the last rows of the global
   table when it was long (they were hidden under the per-filter table).
 * Fix: the JAX fitter's ``calc_chi2`` (used by ``summarize_results``)

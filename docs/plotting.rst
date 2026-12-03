@@ -121,8 +121,8 @@ Light curves
 .. figure:: images/plotting_photometry.png
    :width: 90%
 
-   All filters on one panel. Each filter has its own colour, and its
-   model is drawn in the same colour. The lower panel shows data minus
+   All filters on one panel. Each filter has its own colour and marker
+   symbol, and its model is drawn in the same colour. The lower panel shows data minus
    model and χ²/N per filter. The grey band is ±1 median uncertainty.
    The dotted line marks t0.
 
@@ -241,8 +241,8 @@ Gaia's, so the Keck data are shifted by (−12, +4) mas.
    :width: 80%
 
    Gaia along-scan data (open circles) and Keck two-dimensional data
-   (filled circles) on the sky, both in the Gaia frame. Each data set has
-   its own colour and its own model track. The dashed line is the
+   (filled triangles) on the sky, both in the Gaia frame. Each data set
+   has its own colour, symbol and model track. The dashed line is the
    unlensed source of the reference filter.
 
 .. figure:: images/plotting_joint_time.png
@@ -254,17 +254,20 @@ Gaia's, so the Keck data are shifted by (−12, +4) mas.
 
 How each kind of data is drawn:
 
-* **Two-dimensional data** (Keck, HST): filled circles at the measured
+* **Two-dimensional data** (Keck, HST): filled symbols at the measured
   positions, plus the shift, with East and North error bars.
-* **Gaia along-scan data**: open circles. They are placed at the measured
+* **Gaia along-scan data**: open symbols. They are placed at the measured
   along-scan position and the model's cross-scan position, as in the
   single-data-set sky plot. On the sky, the error bars run along the
   scan direction. Against time, they are that error projected on East
   (σ|sin θ|) and North (σ|cos θ|). The χ² uses only the along-scan
   residual.
 
-Colours follow the model filter, so a data set has the same colour here
-as in the light curve (Gaia G is blue in both example figures).
+Colours and marker symbols follow the model filter, so a data set looks
+the same here as in the light curve. Filters 0, 1, 2, ... get circles,
+squares, triangles, diamonds, ... In the example, Gaia G (filter 0) is a
+blue circle, OGLE I (filter 1) an orange square and Keck Kp (filter 2) a
+green triangle.
 
 **What the shift does not remove.** The shift only corrects for the
 different origins. The model tracks of two filters can still differ:

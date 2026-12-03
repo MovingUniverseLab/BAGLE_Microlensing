@@ -831,3 +831,28 @@ def test_joint_astrometry_figures_and_summary(tmp_path):
             'astrometry_sky_1', 'astrometry_sky_2'} <= set(figs)
 
     return None
+
+
+def test_event_plots_use_one_symbol_per_data_set():
+    """Data sets get different marker symbols, by model filter."""
+    mod, data = _gaia_keck_event()
+
+    # Joint astrometry: Gaia G (filter 0) circle, Keck Kp (filter 1) square.
+    sets, _ = plot_models._joint_ast_setup(mod, data, None, True)
+    assert [s['marker'] for s in sets] == ['o', 's']
+
+    # The drawn markers on the sky panel match.
+    fig = plot_models.plot_event_astrometry_joint_sky(mod, data)
+    markers = {line.get_label(): line.get_marker()
+               for line in fig.axes[0].get_lines() if line.get_label()[0] != '_'}
+    assert markers['Gaia G, along-scan'] == 'o'
+    plt.close(fig)
+
+    # Light curve: one symbol per filter.
+    mod2, data2 = _two_filter_event()
+    fig = plot_models.plot_event_photometry(mod2, data2)
+    drawn = [c.lines[0].get_marker() for c in fig.axes[0].containers]
+    assert drawn == ['o', 's']
+    plt.close(fig)
+
+    return None
