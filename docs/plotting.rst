@@ -10,7 +10,8 @@ There are two sets of tools:
 
 * **Event summary plots** (``plot_event_*`` and ``make_event_summary``).
   These give one light curve for all filters, the astrometry on the sky
-  and against time, residual panels, a parameter table with units, and a
+  and against time (each data set alone, or all of them in one frame),
+  residual panels, a parameter table with units, and a
   single HTML page per event. Use these to look at or share a result.
 * **Fitter-style plots** (``plot_model_and_data``). These are the same
   figures that ``MicrolensSolver.plot_model_and_data`` makes, with the
@@ -211,6 +212,85 @@ motion from both data and model, so parallax and the lensing shift are
 visible. Use ``remove_pm=False`` to plot the positions as measured.
 
 
+Several astrometric data sets (Keck or HST with Gaia)
+-----------------------------------------------------
+
+When an event has astrometry from more than one instrument, for example
+Keck or HST images together with Gaia, two joint figures put all the
+astrometric data sets on the same axes::
+
+  fig = plot_models.plot_event_astrometry_joint_sky(mod, data)
+  fig = plot_models.plot_event_astrometry_joint_time(mod, data)
+
+Each instrument measures positions in its own reference frame. In BAGLE
+this is the per-filter astrometric origin ``xS0[filt_idx]`` (see
+:doc:`multi_location`), and it enters the model positions of that filter
+additively. To plot the data sets together, each data set and its model
+are shifted by
+
+.. math::
+
+   \Delta = x_{S0}[\mathrm{ref}] - x_{S0}[\mathrm{filter}]
+
+into the frame of the **first** astrometric data set. The shift is shown
+in the legend, in the same way as the magnitude shift of the light
+curves. In the example below, the Keck origin is (+12, −4) mas from
+Gaia's, so the Keck data are shifted by (−12, +4) mas.
+
+.. figure:: images/plotting_joint_sky.png
+   :width: 80%
+
+   Gaia along-scan data (open circles) and Keck two-dimensional data
+   (filled circles) on the sky, both in the Gaia frame. Each data set has
+   its own colour and its own model track. The dashed line is the
+   unlensed source of the reference filter.
+
+.. figure:: images/plotting_joint_time.png
+   :width: 100%
+
+   The same data against time, East and North, with the reference
+   filter's linear proper motion removed. Residuals and χ²/N per data set
+   are below.
+
+How each kind of data is drawn:
+
+* **Two-dimensional data** (Keck, HST): filled circles at the measured
+  positions, plus the shift, with East and North error bars.
+* **Gaia along-scan data**: open circles. They are placed at the measured
+  along-scan position and the model's cross-scan position, as in the
+  single-data-set sky plot. On the sky, the error bars run along the
+  scan direction. Against time, they are that error projected on East
+  (σ|sin θ|) and North (σ|cos θ|). The χ² uses only the along-scan
+  residual.
+
+Colours follow the model filter, so a data set has the same colour here
+as in the light curve (Gaia G is blue in both example figures).
+
+**What the shift does not remove.** The shift only corrects for the
+different origins. The model tracks of two filters can still differ:
+
+* Filters with different source flux fractions (``b_sff``) have
+  different centroid shifts and different flux-weighted proper motions.
+* Observers at different places (Gaia at L2, Keck on Earth) see slightly
+  different parallax.
+* A per-filter reference-frame parallax (``pi_ref_frame``) is not
+  removed.
+
+These differences are real model predictions, so each data set is
+compared with its own model track. In the time figure above, the Keck
+North curve departs from Gaia's after t0. This is because Keck's flux
+fraction is 0.9, against 0.95 for Gaia G, and ``remove_pm`` subtracts the
+Gaia filter's linear motion from both.
+
+Options:
+
+* ``ast_sets=[1, 0]`` chooses which data sets to draw, and the first one
+  in the list sets the reference frame.
+* ``align_frames=False`` plots each data set in its own frame.
+* ``input_model``, ``title``, and ``remove_pm`` (time figure only) work
+  as in the single-data-set figures.
+
+
 Parameter table
 ---------------
 
@@ -254,8 +334,12 @@ This writes one HTML file containing:
   your ``notes``;
 * a fit-quality table with N, χ² and χ²/N per data set;
 * the parameter tables;
-* the light curve and, for each astrometric data set, the on-sky and
-  against-time figures.
+* the light curve;
+* with two or more astrometric data sets, the joint on-sky and
+  against-time figures (``figs['astrometry_sky_joint']`` and
+  ``figs['astrometry_time_joint']``);
+* for each astrometric data set, its own on-sky and against-time
+  figures.
 
 Figures are embedded as PNG images, so the file stands alone. You can
 email it, attach it to a ticket, or open it from a shared drive. The

@@ -3816,6 +3816,413 @@ def plot_event_astrometry_time(mod, data, ast_idx=0, input_model=None,
     return fig
 
 
+def _frame_offset(mod, filt_idx, ref_filt_idx):
+    """
+    Positional offset that moves one filter's astrometry into another's frame.
+
+    Each filter has its own astrometric origin ``xS0[filt_idx]``, and every
+    astrometric output of the model (source, lens, centroid) for that filter
+    contains it additively. Adding ``xS0[ref] - xS0[filt]`` to a data set
+    and its model therefore puts both in the reference filter's frame.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model (``xS0`` of shape (n_filters, 2), or (2,) for one
+        shared origin).
+    filt_idx : int
+        Model filter of the data set to move.
+    ref_filt_idx : int
+        Model filter whose frame is the reference.
+
+    Returns
+    -------
+    offset : ndarray, shape (2,)
+        East / North offset to add (mas).
+
+    Notes
+    -----
+    Only the constant origin is used. A per-filter reference-frame
+    parallax (``pi_ref_frame``) is not removed.
+    """
+    xS0 = np.asarray(getattr(mod, 'xS0', np.zeros(2)), dtype=float)
+
+    # One shared origin (or none): all filters are in the same frame.
+    if xS0.ndim < 2:
+        return np.zeros(2)
+
+    # Difference of the two origins, arcsec -> mas.
+    offset = (xS0[ref_filt_idx] - xS0[filt_idx]) * 1e3
+
+    return offset
+
+
+def _ast_set_points(mod, data, ast_idx, filt_idx):
+    """
+    Data points, errors and model values of one astrometric data set.
+
+    Two-dimensional data are returned as measured. Gaia along-scan data
+    (``scan_angle<n>``, no ``ypos<n>``) are placed on the sky at the
+    measured along-scan and the model's cross-scan position (see
+    ``_along_scan_sky_points``), with the along-scan error projected on
+    East and North.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model with ``astrometryFlag``.
+    data : dict
+        BAGLE data dictionary.
+    ast_idx : int
+        Astrometric data-set index.
+    filt_idx : int
+        Model filter of this data set.
+
+    Returns
+    -------
+    pts : dict
+        ``t`` (N,), ``pos`` (N, 2) data East / North (mas), ``err`` (N, 2)
+        East / North error-bar half lengths (mas), ``model_at`` (N, 2)
+        model at the data (mas), ``seg`` (N, 2, 2) along-scan error
+        segments or None, ``along_scan`` (bool), ``chi2`` (float) and
+        ``n_meas`` (number of measured coordinates).
+    """
+    n = str(ast_idx + 1)
+    t = np.asarray(data['t_ast' + n], dtype=float)
+
+    # Model East / North at the data epochs. Shape: [N_times, 2], mas.
+    model_at = np.asarray(mod.get_astrometry(t, filt_idx)) * 1e3
+
+    along_scan = data.get('scan_angle' + n) is not None
+    if along_scan:
+        # Measured along-scan, model cross-scan; error along scan only.
+        x, y, seg = _along_scan_sky_points(mod, data, ast_idx, filt_idx)
+        pos = np.column_stack([x, y])
+
+        # Projection of the +-1 sigma segment on East and North.
+        # Shape of half: [N_times, 2].
+        half = 0.5 * (seg[:, 1, :] - seg[:, 0, :])
+        err = np.abs(half)
+
+        # chi^2 of the along-scan residuals (the only measured coordinate).
+        sig = np.asarray(data['xpos_err' + n], dtype=float) * 1e3
+        dw = np.linalg.norm(pos - model_at, axis=1)
+        chi2 = float(np.nansum((dw / sig) ** 2))
+        n_meas = t.size
+    else:
+        # Measured East / North with their errors (arcsec -> mas).
+        pos = np.column_stack([data['xpos' + n], data['ypos' + n]]) * 1e3
+        err = np.column_stack([data['xpos_err' + n], data['ypos_err' + n]]) * 1e3
+        seg = None
+        chi2 = float(np.nansum(((pos - model_at) / err) ** 2))
+        n_meas = 2 * t.size
+
+    pts = dict(t=t, pos=pos, err=err, model_at=model_at, seg=seg,
+               along_scan=along_scan, chi2=chi2, n_meas=n_meas)
+
+    return pts
+
+
+def _joint_ast_setup(mod, data, ast_sets, align_frames):
+    """
+    Data sets, filters, names, colours and frame offsets for joint plots.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model.
+    data : dict
+        BAGLE data dictionary.
+    ast_sets : list of int or None
+        Astrometric data-set indices (default all). The first is the
+        reference frame.
+    align_frames : bool
+        Compute offsets into the reference frame (else zero).
+
+    Returns
+    -------
+    sets : list of dict
+        One per data set: ``idx``, ``filt``, ``name``, ``color``,
+        ``offset`` (2,) mas.
+    ref_filt : int
+        Model filter of the reference data set.
+    """
+    n_phot = _count_data_sets(data, 't_phot')
+    n_ast = _count_data_sets(data, 't_ast')
+    filt = _ast_filter_indices(data, n_phot, n_ast)
+    names = _filter_names(data, 'ast', n_ast)
+    idx = list(range(n_ast)) if ast_sets is None else list(ast_sets)
+    ref_filt = filt[idx[0]]
+
+    sets = []
+    for j in idx:
+        # Colour by model filter, so a filter matches the light curve.
+        color = _EVENT_COLORS[filt[j] % len(_EVENT_COLORS)]
+        offset = (_frame_offset(mod, filt[j], ref_filt) if align_frames
+                  else np.zeros(2))
+        sets.append(dict(idx=j, filt=filt[j], name=names[j], color=color,
+                         offset=offset))
+
+    return sets, ref_filt
+
+
+def _offset_label(name, offset):
+    """
+    Legend label with the frame offset, when it is not zero.
+
+    Parameters
+    ----------
+    name : str
+        Data-set name.
+    offset : ndarray, shape (2,)
+        East / North offset (mas).
+
+    Returns
+    -------
+    label : str
+    """
+    if np.max(np.abs(offset)) < 1e-3:
+        return name
+
+    return f'{name} (shifted {offset[0]:+.2f} E, {offset[1]:+.2f} N mas)'
+
+
+def plot_event_astrometry_joint_sky(mod, data, ast_sets=None, align_frames=True,
+                                    input_model=None, title=None):
+    """
+    All astrometric data sets on one sky panel, in one reference frame.
+
+    The joint version of ``plot_event_astrometry_sky``, e.g. for Keck or
+    HST data with Gaia data. Each data set and its model are shifted by
+    the difference of the filters' astrometric origins,
+    ``xS0[ref] - xS0[filt]``, into the frame of the first data set (the
+    offset is given in the legend). Each data set has its own colour (the
+    colour of its filter in the light curve) and its own model track; the
+    unlensed source of the reference filter is dashed and t0 is starred.
+
+    Gaia along-scan points are drawn as open circles at the measured
+    along-scan and the model's cross-scan position, with error bars along
+    the scan direction only.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model with ``astrometryFlag``.
+    data : dict
+        BAGLE data dictionary.
+    ast_sets : list of int, optional
+        Astrometric data-set indices to draw (default all). The first one
+        sets the reference frame.
+    align_frames : bool, optional
+        Shift data sets into the reference frame.
+    input_model : model object, optional
+        Comparison model, drawn dashed grey for each data set (shifted by
+        the same offsets).
+    title : str, optional
+        Axes title.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+    """
+    sets, ref_filt = _joint_ast_setup(mod, data, ast_sets, align_frames)
+
+    with plt.rc_context(_EVENT_STYLE):
+        fig, ax = plt.subplots(figsize=(6.8, 5.8))
+
+        # Unlensed source of the reference filter over all data (mas).
+        t_all = np.concatenate([data['t_ast' + str(s['idx'] + 1)] for s in sets])
+        t_src = _model_times(t_all, _obs_location(mod, ref_filt))
+        pos_src = np.asarray(mod.get_astrometry_unlensed(t_src, ref_filt)) * 1e3
+        ax.plot(pos_src[:, 0], pos_src[:, 1], color=_INPUT_COLOR, ls='--',
+                lw=1.0, label='unlensed source')
+
+        # Legend proxies for the model lines (drawn per data set below).
+        ax.plot([], [], color=_MODEL_COLOR, label='model (lensed)')
+        if input_model is not None:
+            ax.plot([], [], color=_INPUT_COLOR, ls='--', lw=1.0,
+                    label='input model')
+
+        for s in sets:
+            n = str(s['idx'] + 1)
+            off = s['offset']
+
+            # This data set's model track, over its own span, shifted.
+            t_mod = _model_times(data['t_ast' + n], _obs_location(mod, s['filt']))
+            pos_mod = np.asarray(mod.get_astrometry(t_mod, s['filt'])) * 1e3 + off
+            ax.plot(pos_mod[:, 0], pos_mod[:, 1], color=s['color'], lw=1.4,
+                    zorder=5)
+            if input_model is not None:
+                pos_in = (np.asarray(input_model.get_astrometry(t_mod, s['filt']))
+                          * 1e3 + off)
+                ax.plot(pos_in[:, 0], pos_in[:, 1], color=_INPUT_COLOR, ls='--',
+                        lw=1.0, zorder=4)
+
+            # Data, shifted by the same offset.
+            pts = _ast_set_points(mod, data, s['idx'], s['filt'])
+            pos = pts['pos'] + off
+            label = _offset_label(s['name'], off)
+            if pts['along_scan']:
+                # Error bars along the scan direction only; open markers
+                # (the cross-scan position is the model's).
+                ax.add_collection(LineCollection(pts['seg'] + off,
+                                                 colors=s['color'],
+                                                 linewidths=1.0, alpha=0.7,
+                                                 zorder=6))
+                ax.plot(pos[:, 0], pos[:, 1], 'o', ms=3.5, mfc='white',
+                        mec=s['color'], mew=0.9, zorder=7,
+                        label=label + ', along-scan')
+            else:
+                ax.errorbar(pos[:, 0], pos[:, 1], xerr=pts['err'][:, 0],
+                            yerr=pts['err'][:, 1], fmt='o', ms=3.5,
+                            color=s['color'], ecolor=s['color'],
+                            elinewidth=0.8, alpha=0.8, zorder=7, label=label)
+
+        # t0 on the reference model track.
+        t0 = getattr(mod, 't0', getattr(mod, 't0_com', None))
+        if t0 is not None:
+            p0 = np.asarray(mod.get_astrometry(np.atleast_1d(float(
+                np.atleast_1d(t0)[0])), ref_filt)) * 1e3
+            ax.plot(p0[:, 0], p0[:, 1], marker='*', ms=13, color='#E69F00',
+                    mec=_MODEL_COLOR, mew=0.6, ls='none', zorder=8,
+                    label='$t_0$')
+
+        # East to the left, equal scales.
+        ax.invert_xaxis()
+        ax.set_aspect('equal', adjustable='datalim')
+        ax.set_xlabel(r'$\Delta\alpha^*$ (mas)')
+        ax.set_ylabel(r'$\Delta\delta$ (mas)')
+        ax.legend(loc='best', fontsize=7.5)
+        ax.set_title(title or f'Astrometry on sky ({sets[0]["name"]} frame)')
+
+    return fig
+
+
+def plot_event_astrometry_joint_time(mod, data, ast_sets=None, align_frames=True,
+                                     input_model=None, remove_pm=True, title=None):
+    """
+    All astrometric data sets against time, East and North, in one frame.
+
+    The joint version of ``plot_event_astrometry_time``. Data sets and
+    models are shifted into the frame of the first data set as in
+    ``plot_event_astrometry_joint_sky``. With ``remove_pm`` the linear
+    (no-parallax) motion of the reference filter is subtracted from all
+    of them. Lower panels show data minus model, with chi^2/N per data set.
+
+    Gaia along-scan points (open circles) are at the measured along-scan
+    and the model's cross-scan position; their error bars are the
+    along-scan error projected on East (sigma |sin theta|) and North
+    (sigma |cos theta|), and their chi^2 uses the along-scan residual only.
+
+    Parameters
+    ----------
+    mod : model object
+        BAGLE model with ``astrometryFlag``.
+    data : dict
+        BAGLE data dictionary.
+    ast_sets : list of int, optional
+        Astrometric data-set indices to draw (default all). The first one
+        sets the reference frame.
+    align_frames : bool, optional
+        Shift data sets into the reference frame.
+    input_model : model object, optional
+        Comparison model, drawn dashed grey.
+    remove_pm : bool, optional
+        Subtract the reference filter's linear proper motion.
+    title : str, optional
+        Figure title.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+    """
+    sets, ref_filt = _joint_ast_setup(mod, data, ast_sets, align_frames)
+
+    def linear(t):
+        # Reference filter's linear motion (mas), or zero. Shape: [N, 2].
+        if remove_pm and hasattr(mod, 'get_astrometry_unlensed_noparallax'):
+            return np.asarray(mod.get_astrometry_unlensed_noparallax(
+                t, ref_filt)) * 1e3
+        return np.zeros((np.size(t), 2))
+
+    pm_note = ' − linear PM' if remove_pm else ''
+    labels = [r'$\Delta\alpha^*$', r'$\Delta\delta$']
+
+    with plt.rc_context(_EVENT_STYLE):
+        fig, axes = plt.subplots(
+            2, 2, figsize=(11.0, 5.8), sharex=True,
+            gridspec_kw={'height_ratios': [2.6, 1.1], 'hspace': 0.05,
+                         'wspace': 0.28})
+
+        sig_all = []
+        for s in sets:
+            n = str(s['idx'] + 1)
+            off = s['offset']
+            pts = _ast_set_points(mod, data, s['idx'], s['filt'])
+            t = pts['t']
+
+            # Model over this data set's span, shifted, linear motion removed.
+            t_mod = _model_times(t, _obs_location(mod, s['filt']))
+            curve = (np.asarray(mod.get_astrometry(t_mod, s['filt'])) * 1e3
+                     + off - linear(t_mod))
+            curve_in = None
+            if input_model is not None:
+                curve_in = (np.asarray(input_model.get_astrometry(
+                    t_mod, s['filt'])) * 1e3 + off - linear(t_mod))
+
+            # Data and model at the data, in the same frame.
+            lin_at = linear(t)
+            obs = pts['pos'] + off - lin_at
+            resid = pts['pos'] - pts['model_at']
+            label = _offset_label(s['name'], off)
+            if pts['along_scan']:
+                label += ', along-scan'
+            marker = dict(mfc='white', mec=s['color'], mew=0.9) \
+                if pts['along_scan'] else {}
+
+            for k in range(2):
+                ax, axr = axes[0, k], axes[1, k]
+                ax.errorbar(t, obs[:, k], yerr=pts['err'][:, k], fmt='o',
+                            ms=3.5, color=s['color'], ecolor=s['color'],
+                            elinewidth=0.7, alpha=0.85, zorder=3,
+                            label=label if k == 0 else None, **marker)
+                ax.plot(t_mod, curve[:, k], color=s['color'], lw=1.3, zorder=4)
+                if curve_in is not None:
+                    ax.plot(t_mod, curve_in[:, k], color=_INPUT_COLOR, ls='--',
+                            lw=1.0, zorder=2)
+                axr.errorbar(t, resid[:, k], yerr=pts['err'][:, k], fmt='o',
+                             ms=2.5, color=s['color'], ecolor=s['color'],
+                             elinewidth=0.6, alpha=0.8,
+                             label=(f"{s['name']}: $\\chi^2/N$ = "
+                                    f"{pts['chi2'] / pts['n_meas']:.2f}"
+                                    if k == 0 else None), **marker)
+            sig_all.append(np.median(pts['err'][pts['err'] > 0]))
+
+        # Axes: labels, t0, residual band, legends.
+        sig = float(np.median(sig_all))
+        for k in range(2):
+            ax, axr = axes[0, k], axes[1, k]
+            ax.set_ylabel(f'{labels[k]}{pm_note} (mas)')
+            _mark_t0(ax, mod)
+            axr.axhspan(-sig, sig, color='0.85', zorder=0)
+            axr.axhline(0.0, color=_MODEL_COLOR, lw=0.8)
+            axr.set_xlabel('Time (MJD)')
+            _mark_t0(axr, mod, label=False)
+        axes[1, 0].set_ylabel('Data − model\n(mas)')
+        axes[0, 0].plot([], [], color=_MODEL_COLOR, label='model')
+        if input_model is not None:
+            axes[0, 0].plot([], [], color=_INPUT_COLOR, ls='--', label='input model')
+        axes[0, 0].legend(loc='best', fontsize=7.5)
+        # chi^2/N per data set, on a translucent box over the residuals.
+        axes[1, 0].legend(loc='upper left', fontsize=7, ncol=min(len(sets), 3),
+                          frameon=True, framealpha=0.85, edgecolor='none')
+
+        fig.suptitle(title or f'Astrometry vs. time ({sets[0]["name"]} frame)',
+                     y=0.99)
+
+    return fig
+
+
 def _param_value(mod, pname):
     """
     Value of one parameter from a model (E / N components split).
@@ -4104,6 +4511,14 @@ def make_event_summary(mod, data, outfile, input_model=None, title=None,
         figs['photometry'] = plot_event_photometry(mod, data,
                                                    input_model=input_model)
         plt.close(figs['photometry'])
+    if getattr(mod, 'astrometryFlag', False) and n_ast > 1:
+        # Several astrometric data sets: all of them in one frame first.
+        figs['astrometry_sky_joint'] = plot_event_astrometry_joint_sky(
+            mod, data, input_model=input_model)
+        plt.close(figs['astrometry_sky_joint'])
+        figs['astrometry_time_joint'] = plot_event_astrometry_joint_time(
+            mod, data, input_model=input_model)
+        plt.close(figs['astrometry_time_joint'])
     if getattr(mod, 'astrometryFlag', False) and n_ast > 0:
         for j in range(n_ast):
             figs[f'astrometry_sky_{j + 1}'] = plot_event_astrometry_sky(

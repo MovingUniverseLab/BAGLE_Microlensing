@@ -718,3 +718,116 @@ def test_along_scan_sky_points_geometry():
     plt.close(fig)
 
     return None
+
+
+def _gaia_keck_event():
+    """
+    Gaia along-scan + Keck 2-D astrometry with offset frames.
+
+    Filter 0 is Gaia G (photometry and along-scan astrometry), filter 1 is
+    Keck Kp (2-D astrometry only, origin offset by (+12, -4) mas). Equal
+    flux fractions, so the two filters' models differ only by the origin.
+    """
+    from bagle import frame_convert
+
+    mod = model.PSPL_PhotAstrom_noPar_Param1(
+        mL=10.0, t0=57000.0, beta=-0.4, dL=4000.0, dL_dS=0.5,
+        xS0_E=[0.0, 0.012], xS0_N=[0.0, -0.004], muL_E=0.0, muL_N=-7.0,
+        muS_E=1.5, muS_N=-0.5, b_sff=[0.9, 0.9], mag_src=[19.0, 0.0])
+    rng = np.random.default_rng(3)
+
+    # Gaia: along-scan astrometry and photometry.
+    t_g = np.sort(rng.uniform(56500.0, 57500.0, 30))
+    scan = rng.uniform(0.0, 360.0, t_g.size)
+    pos_g = mod.get_astrometry(t_g, 0)
+    w, _z = frame_convert.convert_astrometry_to_scan_frame(
+        pos_g[:, 0], pos_g[:, 1], scan)
+
+    # Keck: 2-D astrometry in its own frame.
+    t_k = np.linspace(56700.0, 57600.0, 8)
+    pos_k = mod.get_astrometry(t_k, 1)
+
+    data = {
+        'target': 'gaia+keck', 'phot_data': ['Gaia G'],
+        'ast_data': ['Gaia G', 'Keck Kp'],
+        't_phot1': t_g, 'mag1': mod.get_photometry(t_g, 0),
+        'mag_err1': np.full(t_g.size, 0.01),
+        't_ast1': t_g, 'xpos1': w + rng.normal(0, 2e-4, t_g.size),
+        'xpos_err1': np.full(t_g.size, 2e-4), 'scan_angle1': scan,
+        't_ast2': t_k, 'xpos2': pos_k[:, 0], 'ypos2': pos_k[:, 1],
+        'xpos_err2': np.full(t_k.size, 1e-4), 'ypos_err2': np.full(t_k.size, 1e-4),
+    }
+    return mod, data
+
+
+def test_frame_offset_from_origins():
+    """Offset into the reference frame is xS0[ref] - xS0[filt], in mas."""
+    mod, data = _gaia_keck_event()
+
+    assert np.allclose(plot_models._frame_offset(mod, 1, 0), [-12.0, 4.0])
+    assert np.allclose(plot_models._frame_offset(mod, 0, 1), [12.0, -4.0])
+    assert np.allclose(plot_models._frame_offset(mod, 0, 0), [0.0, 0.0])
+
+    # Setup: Gaia is the reference (first data set), Keck is shifted.
+    sets, ref_filt = plot_models._joint_ast_setup(mod, data, None, True)
+    assert ref_filt == 0
+    assert [s['filt'] for s in sets] == [0, 1]
+    assert np.allclose(sets[1]['offset'], [-12.0, 4.0])
+
+    # Without alignment, no offsets.
+    sets, _ = plot_models._joint_ast_setup(mod, data, None, False)
+    assert np.allclose(sets[1]['offset'], 0.0)
+
+    # Reference chosen by ast_sets order.
+    sets, ref_filt = plot_models._joint_ast_setup(mod, data, [1, 0], True)
+    assert ref_filt == 1 and np.allclose(sets[1]['offset'], [12.0, -4.0])
+
+    return None
+
+
+def test_joint_astrometry_alignment_and_chi2():
+    """Shifted Keck lands on the Gaia-frame model; Gaia chi^2 is along-scan."""
+    mod, data = _gaia_keck_event()
+
+    # Keck data shifted into the Gaia frame = Gaia-filter model at those times.
+    pts = plot_models._ast_set_points(mod, data, 1, 1)
+    shifted = pts['pos'] + plot_models._frame_offset(mod, 1, 0)
+    ref_model = np.asarray(mod.get_astrometry(data['t_ast2'], 0)) * 1e3
+    assert np.allclose(shifted, ref_model, atol=1e-9)
+    assert pts['chi2'] < 1e-12 and pts['n_meas'] == 2 * data['t_ast2'].size
+
+    # Gaia: chi^2 equals the model's along-scan chi^2; errors are the
+    # projections of the along-scan error.
+    pts = plot_models._ast_set_points(mod, data, 0, 0)
+    chi2 = np.nansum(mod.get_chi2_astrometry(
+        data['t_ast1'], data['xpos1'], None, data['xpos_err1'], None,
+        filt_idx=0, scan_angle=data['scan_angle1']))
+    assert np.isclose(pts['chi2'], chi2)
+    assert pts['n_meas'] == data['t_ast1'].size
+    theta = np.deg2rad(data['scan_angle1'])
+    sig = data['xpos_err1'] * 1e3
+    assert np.allclose(pts['err'][:, 0], sig * np.abs(np.sin(theta)))
+    assert np.allclose(pts['err'][:, 1], sig * np.abs(np.cos(theta)))
+
+    return None
+
+
+def test_joint_astrometry_figures_and_summary(tmp_path):
+    """Joint figures build and are added to the summary page."""
+    mod, data = _gaia_keck_event()
+
+    fig = plot_models.plot_event_astrometry_joint_sky(mod, data, input_model=mod)
+    labels = fig.axes[0].get_legend_handles_labels()[1]
+    assert any('Keck Kp (shifted -12.00 E, +4.00 N mas)' in l for l in labels)
+    assert any('Gaia G, along-scan' in l for l in labels)
+    plt.close(fig)
+
+    fig = plot_models.plot_event_astrometry_joint_time(mod, data, remove_pm=False)
+    assert len(fig.axes) == 4
+    plt.close(fig)
+
+    figs = plot_models.make_event_summary(mod, data, str(tmp_path / 's.html'))
+    assert {'astrometry_sky_joint', 'astrometry_time_joint',
+            'astrometry_sky_1', 'astrometry_sky_2'} <= set(figs)
+
+    return None

@@ -23,6 +23,11 @@ Plotting and documentation
   The ``model_fitter`` plotters are unchanged.
 * New documentation page :doc:`fitting_jax` on running the JAX solvers.
 * New documentation page :doc:`plotting` on the model-and-data plots.
+* ``plot_models.plot_event_astrometry_joint_sky`` and
+  ``plot_event_astrometry_joint_time``: all astrometric data sets (e.g.
+  Keck or HST with Gaia along-scan) on one figure, each shifted into the
+  first data set's frame by ``xS0[ref] - xS0[filter]``. Added to
+  ``make_event_summary`` when there are two or more astrometric sets.
 * Fix: ``plot_event_parameters`` cut off the last rows of the global
   table when it was long (they were hidden under the per-filter table).
 * Fix: the JAX fitter's ``calc_chi2`` (used by ``summarize_results``)
