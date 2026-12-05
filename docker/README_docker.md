@@ -18,7 +18,24 @@ This directory provides a minimal Docker workflow for running BAGLE in an isolat
 
 - `Dockerfile`: container build definition
 - `docker-compose.yml`: interactive local workflow
-- `test_imports.py`: smoke test for the container environment
+- `test_imports.py`: smoke test for the container environment, run at the end of the build
+- `../.github/workflows/docker-publish.yml`: builds the image in CI and publishes it to GHCR
+
+## Prebuilt Image
+
+`.github/workflows/docker-publish.yml` builds this image on every pull request and publishes it to the GitHub Container Registry from `main`, `jax_pymc` and `v*` tags:
+
+```bash
+docker pull ghcr.io/movinguniverselab/bagle_microlensing:jax_pymc
+```
+
+Tags follow the source: `main` and `jax_pymc` for the branches, `1.0.5` and `1.0` for a `v1.0.5` tag, `sha-<commit>` for every published commit, and `latest` for `main`.
+
+The image also runs read-only and as a non-root user, for example under Apptainer or from CVMFS: BAGLE's parallax cache goes to `/tmp`, and the DE440s ephemeris is fetched into the image at build time.
+
+```bash
+apptainer exec docker://ghcr.io/movinguniverselab/bagle_microlensing:jax_pymc python /opt/test_imports.py
+```
 
 ## Build
 
@@ -102,6 +119,7 @@ Expected output:
 Testing BAGLE Docker environment...
 Core dependencies imported successfully.
 BAGLE imported successfully.
+Parallax light curve computed.
 Environment test PASSED.
 ```
 
