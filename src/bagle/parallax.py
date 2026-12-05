@@ -160,7 +160,7 @@ def get_observer_barycentric(body, times, min_ephem_step=1, velocity=False):
         # Fetch the Horizons ephemeris.
         from astroquery.jplhorizons import Horizons
         obj = Horizons(id=body, location="@0", epochs={'start':t_min, 'stop':t_max, 'step':step})
-        obj_data = obj.vectors()
+        obj_data = obj.vectors(refplane='earth')
 
         ephem_jd = obj_data['datetime_jd']
 
