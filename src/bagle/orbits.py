@@ -282,127 +282,144 @@ class Orbit(object):
         return (r, v, a)
 
 
-    def eccen_anomaly(self, m, ecc, thresh=1e-10):
+    def eccen_anomaly(self, m, ecc, thresh=1e-10, max_iter=200):
         """
-        Calculates the eccentricity anomaly
-        
-        m: numpy array
-            Mean anomalies
-            
-        ecc: float between 0-1
-            The eccentricity of the orbit
+        Solve Kepler's equation, M = E - e sin(E), for the eccentric anomaly.
+
+        Parameters
+        ----------
+        m : numpy array
+            Mean anomalies in radians. Any shape.
+        ecc : float
+            Orbital eccentricity, 0 <= ecc < 1.
+        thresh : float, optional
+            Convergence tolerance on E in radians.
+        max_iter : int, optional
+            Maximum number of refinement iterations before raising
+            ``EccAnomalyError``.
+
+        Returns
+        -------
+        eccanom : numpy array, same shape as m
+            Eccentric anomalies in radians, reduced to [-pi, pi).
+
+        Raises
+        ------
+        EccAnomalyError
+            If any epoch fails to converge within ``max_iter`` iterations.
+
+        Notes
+        -----
+        The starting guess and fourth-order correction follow the IDL
+        routine by J. Wilms (Markley-style cubic starter). The refinement is
+        a safeguarded Newton-Raphson. Kepler's equation f(E) = E - e sin(E) -
+        M is monotonic, and for M in [0, pi) the root lies in
+        [M, min(M + e, pi)] (mirrored for M < 0). Each iteration shrinks that
+        bracket, and any Newton step that leaves it, or is not finite, is
+        replaced by bisection. Plain Newton fails for e -> 1, where
+        f'(E) = 1 - e cos(E) ~ 1 - e near E = 0: a step from a poor guess
+        overflows to inf, and the old loop then exited silently with NaN.
         """
-        # set default values
 
         if (ecc < 0. or ecc >= 1.):
             raise Exception('Eccentricity must be >= 0 and < 1')
-            
-        #
-        # Range reduction of m to -pi < m <= pi
-        #
-        mx = m.copy()
 
-        ## ... m > pi
-        zz = (np.where(mx > math.pi))[0]
-        mx[zz] = mx[zz] % (2.0 * math.pi)
-        zz = (np.where(mx > math.pi))[0]
-        mx[zz] = mx[zz] - (2.0 * math.pi)
-        
-        # ... m < -pi
-        zz = (np.where(mx <= -math.pi))[0]
-        mx[zz] = mx[zz] % (2.0 * math.pi)
-        zz = (np.where(mx <= -math.pi))[0]
-        mx[zz] = mx[zz] + (2.0 * math.pi)
+        # Work on a flat float copy; reshape to the input shape at the end.
+        m_arr = np.asarray(m, dtype=float)
+        in_shape = m_arr.shape
 
-        #
-        # Bail out for circular orbits...
-        #
+        # Range reduction of m to -pi <= mx < pi.
+        mx = (m_arr.ravel() + math.pi) % (2.0 * math.pi) - math.pi
+
+        # Bail out for circular orbits: E = M.
         if (ecc == 0.0):
-            return mx
+            return mx.reshape(in_shape)
 
-        aux   = (4.0 * ecc) + 0.50
-        alpha = (1.0 - ecc) / aux
+        # Bracket the root. E - M = e sin(E) has the sign of M and
+        # |E - M| <= e, and E stays in [-pi, pi].
+        lo = np.where(mx >= 0, mx, np.maximum(mx - ecc, -math.pi))
+        hi = np.where(mx >= 0, np.minimum(mx + ecc, math.pi), mx)
 
-        beta = mx/(2.0*aux)
-        aux = np.sqrt(beta**2 + alpha**3)
-   
-        z=beta+aux
-        zz=(np.where(z <= 0.0))[0]
-        z[zz]=beta[zz]-aux[zz]
+        with np.errstate(all='ignore'):
+            # Starting guess (cubic in s, Wilms / Markley style).
+            aux = (4.0 * ecc) + 0.50
+            alpha = (1.0 - ecc) / aux
+            beta = mx / (2.0 * aux)
+            aux = np.sqrt(beta**2 + alpha**3)
 
-        test=abs(z)**0.3333333333333333
+            z = beta + aux
+            z = np.where(z <= 0.0, beta - aux, z)
+            z = np.abs(z)**(1.0 / 3.0)
 
-        z =  test.copy()
-        zz = (np.where(z < 0.0))[0]
-        z[zz] = -z[zz]
+            s0 = z - alpha / z
+            s1 = s0 - (0.0780 * s0**5) / (1.0 + ecc)
+            e0 = mx + ecc * ((3.0 * s1) - (4.0 * s1**3))
 
-        s0=z-alpha/z
-        s1 = s0-(0.0780 * s0**5) / (1.0 + ecc)
-        e0 = mx + ecc*((3.0 * s1) - (4.0 * s1**3))
+            # Fourth-order (Householder-style) correction to the guess.
+            se0 = np.sin(e0)
+            ce0 = np.cos(e0)
 
-        se0=np.sin(e0)
-        ce0=np.cos(e0)
+            f = e0 - (ecc * se0) - mx
+            f1 = 1.0 - (ecc * ce0)
+            f2 = ecc * se0
+            f3 = ecc * ce0
+            f4 = -1.0 * f2
+            u1 = -1.0 * f / f1
+            u2 = -1.0 * f / (f1 + 0.50 * f2 * u1)
+            u3 = -1.0 * f / (f1 + 0.50 * f2 * u2
+                             + 0.166666666666670 * f3 * u2 * u2)
+            u4 = -1.0 * f / (f1 + 0.50 * f2 * u3
+                             + 0.166666666666670 * f3 * u3 * u3
+                             + 0.0416666666666670 * f4 * u3**3)
 
-        f  = e0 - (ecc*se0) - mx
-        f1 = 1.0 - (ecc*ce0)
-        f2 = ecc*se0
-        f3 = ecc*ce0
-        f4 = -1.0 * f2
-        u1 = -1.0 * f/f1
-        u2 = -1.0 * f/(f1 + 0.50*f2*u1)
-        u3 = -1.0 * f/(f1 + 0.50*f2*u2
-                 + 0.166666666666670*f3*u2*u2)
-        u4 = -1.0 * f/(f1 + 0.50*f2*u3
-                 + 0.166666666666670*f3*u3*u3
-                 + 0.0416666666666670*f4*u3**3)
+            eccanom = e0 + u4
 
-        eccanom=e0+u4
+        # Replace any guess that is not finite or is outside the bracket
+        # with the bracket midpoint.
+        bad = ~np.isfinite(eccanom) | (eccanom < lo) | (eccanom > hi)
+        eccanom = np.where(bad, 0.5 * (lo + hi), eccanom)
 
-        zz = (np.where(eccanom >= 2.00*math.pi))[0]
-        eccanom[zz]=eccanom[zz]-2.00*math.pi
-        zz = (np.where(eccanom < 0.0))[0]
-        eccanom[zz]=eccanom[zz]+2.00*math.pi
+        # Epochs whose next Newton step is still larger than thresh.
+        # (NaN compares False, so it would stay in the to-do list.)
+        step = (eccanom - ecc * np.sin(eccanom) - mx) / (1.0 - ecc * np.cos(eccanom))
+        todo = ~(np.abs(step) <= thresh)
 
-        # Now get more precise solution using Newton Raphson method
-        # for those times when the Kepler equation is not yet solved
-        # to better than 1e-10
-        # (modification J. Wilms)
+        # Safeguarded Newton-Raphson on the unconverged epochs only.
+        n_iter = 0
+        while np.any(todo):
+            if n_iter >= max_iter:
+                msg = 'eccen_anomaly: Could not converge for e = %f' % ecc
+                raise EccAnomalyError(msg)
 
-        mmm = mx.copy()
-        ndx = (np.where(mmm < 0.))[0]
-        mmm[ndx] += (2.0 * math.pi)
-        diff = eccanom - ecc*np.sin(eccanom) - mmm
+            idx = np.flatnonzero(todo)
+            E_i = eccanom[idx]
+            M_i = mx[idx]
 
-        ndx = (np.where(abs(diff) > 1e-10))[0]
-        for i in ndx:
-            # E-e sinE-M
-            fe = eccanom[i]-ecc*np.sin(eccanom[i])-mmm[i]
-            # f' = 1-e*cosE
-            fs = 1.0 - ecc*np.cos(eccanom[i])
-            oldval=eccanom[i]
-            eccanom[i]=oldval-fe/fs
+            # Shrink the bracket using the sign of f at the current E.
+            f_i = E_i - ecc * np.sin(E_i) - M_i
+            lo_i = np.where(f_i < 0, E_i, lo[idx])
+            hi_i = np.where(f_i > 0, E_i, hi[idx])
 
-            loopCount = 0
-            while (abs(oldval-eccanom[i]) > thresh):
-                # E-e sinE-M
-                fe = eccanom[i]-ecc*np.sin(eccanom[i])-mmm[i]
-                # f' = 1-e*cosE
-                fs = 1.0 - ecc*np.cos(eccanom[i])
-                oldval=eccanom[i]
-                eccanom[i]=oldval-fe/fs
-                loopCount += 1
-                
-                if (loopCount > 10**6):
-                    msg = 'eccen_anomaly: Could not converge for e = %f' % ecc
-                    raise EccAnomalyError(msg)
+            # Newton step; f' = 1 - e cos(E) > 0 for e < 1.
+            with np.errstate(all='ignore'):
+                E_new = E_i - f_i / (1.0 - ecc * np.cos(E_i))
 
-            while (eccanom[i] >=  math.pi):
-                eccanom[i] = eccanom[i] - (2.0 * math.pi)
-                
-            while (eccanom[i] < -math.pi ):
-                eccanom[i] = eccanom[i] + (2.0 * math.pi)
+            # Keep the Newton step only if it is finite and inside the
+            # bracket; otherwise bisect.
+            newton_ok = np.isfinite(E_new) & (E_new >= lo_i) & (E_new <= hi_i)
+            E_new = np.where(newton_ok, E_new, 0.5 * (lo_i + hi_i))
 
-        return eccanom
+            # Converged: a small Newton step, or a bracket narrower than thresh.
+            done = ((newton_ok & (np.abs(E_new - E_i) <= thresh))
+                    | ((hi_i - lo_i) <= thresh))
+
+            eccanom[idx] = E_new
+            lo[idx] = lo_i
+            hi[idx] = hi_i
+            todo[idx] = ~done
+            n_iter += 1
+
+        return eccanom.reshape(in_shape)
     
 class EccAnomalyError(Exception):
     def __init__(self, message):

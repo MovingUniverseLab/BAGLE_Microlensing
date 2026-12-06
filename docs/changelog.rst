@@ -36,6 +36,23 @@ Plotting and documentation
 * Fix: the JAX fitter's ``calc_chi2`` (used by ``summarize_results``)
   raised ``NameError`` for any fit with astrometry since the Gaia port.
 
+Kepler solver for near-parabolic orbits
+---------------------------------------
+
+* Fix: ``orbits.Orbit.eccen_anomaly`` returned NaN at some epochs for
+  e very close to 1 (seen in PopSyCLE ``refine_binary_events`` with
+  e = 0.9999984), giving NaN lens and image positions. A Newton step near
+  periapse overflowed and the loop exited silently. The refinement is
+  now a bracketed Newton-Raphson with a bisection fallback, vectorised
+  over epochs (also ~5x faster), and raises ``EccAnomalyError`` if it
+  does not converge.
+* Fix: the traced JAX solver (``bagle.jax.orbits.eccen_anomaly``) gave an
+  eccentric anomaly off by up to pi at some epochs for e >= 0.99, with
+  wrong or NaN gradients. It now uses the same bracketed Newton (20 fixed
+  iterations) and implicit-function derivatives,
+  dE = (dM + sin E de) / (1 - e cos E), which are exact and ~2x cheaper
+  to reverse-differentiate.
+
 Gaia along-scan astrometry
 --------------------------
 
