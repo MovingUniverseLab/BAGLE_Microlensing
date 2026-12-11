@@ -261,5 +261,27 @@
   "n_epochs_compared": 54,
   "max_rel_image_mag_diff": 0.0003289725682307232,
   "median_rel_image_mag_diff": 0.00026937342574917533
+ },
+ "fspl_resolved": {
+  "rho=0.01": {
+   "BAGLE NumPy": {
+    "max_rel_image_mag_err": 6.925904294519114e-11,
+    "max_image_pos_err": 5.6729954067691324e-11
+   },
+   "BAGLE JAX": {
+    "max_rel_image_mag_err": 6.925882090058622e-11,
+    "max_image_pos_err": 5.672984304538886e-11
+   }
+  },
+  "rho=0.1": {
+   "BAGLE NumPy": {
+    "max_rel_image_mag_err": 7.476786190174778e-09,
+    "max_image_pos_err": 5.8855876838848076e-09
+   },
+   "BAGLE JAX": {
+    "max_rel_image_mag_err": 7.47678585710787e-09,
+    "max_image_pos_err": 5.885587461840203e-09
+   }
+  }
  }
 }

@@ -2,7 +2,7 @@
 
 **Audited commit:** `fsbl_ld_jax` at `5368a88` ("More notebook changes.").
 **Audit date:** 2026-11-15. **Plan revised:** 2026-11-15, after Jessica's feedback.
-**Status:** Steps 1–7 and items 3.1–3.3 are on `jax_pymc` and `fsbl_ld_jax` (`6b889d0`). The remaining class-parity gaps are on `jaxswap/parity-gaps`. Every concrete class has a traced likelihood (`JAX_LIKELIHOOD_CLASSES` is 378). Item 4.7 is still open. Slow FSBL and BFSBL limb PhotAstrom likelihoods are still mostly unrun. `PSTL_Phot_Par_Param1` forward parity stays an xfail (`model.py` is frozen).
+**Status (2026-12-10):** Steps 1–7, items 3.1–3.3, the class-parity gaps (`ed48f2e`) and the daily-suite speed-ups (`b5b61b3`, `912e24b`) are all on `jax_pymc`. Every concrete class has a traced likelihood (`JAX_LIKELIHOOD_CLASSES` is 378). Item 4.6 is done: the PSTL photometry-only forward tests now pass by comparing bright images (`95e9beb`), with no xfail. Item 4.7 is still open. Slow FSBL and BFSBL limb PhotAstrom likelihoods are still mostly unrun.
 
 This document is both a plan and an implementation specification. Jessica edits and
 approves it, and then a coding agent works through it one step at a time. Each item
