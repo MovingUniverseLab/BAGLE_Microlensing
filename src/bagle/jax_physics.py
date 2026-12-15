@@ -16,6 +16,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
+# JAX is an optional dependency (pip install "bagle[jax]"); say so
+# clearly if it is missing.
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.jax_physics')
+
 import jax
 import jax.numpy as jnp
 import numpy as np

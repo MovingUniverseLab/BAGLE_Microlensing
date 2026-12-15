@@ -35,12 +35,16 @@ Quick checklist
 Installation
 ============
 
-New required packages: ``astroquery>=0.4.7``, ``jax>=0.4``,
-``jaxlib>=0.4``, ``numpyro>=0.15``, ``tinygp>=0.3``, ``pymc>=5.0``,
-``pytensor>=2.18`` and ``arviz>=0.16``. Optional extras for the other
-samplers: ``[jaxns]``, ``[nautilus]``, ``[pocomc]`` and ``[blackjax]``.
-Python 3.11 or later is still required. ``bagle.model`` and
-``bagle.model_fitter`` do not import JAX.
+New required packages: ``astroquery>=0.4.7`` and ``joblib``. Python 3.11
+or later is still required.
+
+The JAX models and fitter need ``jax``, ``jaxlib``, ``numpyro``,
+``tinygp``, ``pymc``, ``pytensor`` and ``arviz``. They are not installed by
+default; use ``pip install "bagle[jax]"``. ``bagle.model`` and
+``bagle.model_fitter`` do not need them. Extras for the JAX fitter's other
+samplers: ``[jaxns]``, ``[nautilus]``, ``[pocomc]`` and ``[blackjax]``
+(each also installs ``[jax]``), or ``[all]`` for everything. See
+:doc:`installation`.
 
 On first use, astropy downloads the DE440s planetary ephemeris (about
 32 MB).

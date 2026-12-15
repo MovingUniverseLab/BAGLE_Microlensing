@@ -36,6 +36,19 @@ Plotting and documentation
 * Fix: the JAX fitter's ``calc_chi2`` (used by ``summarize_results``)
   raised ``NameError`` for any fit with astrometry since the Gaia port.
 
+Packaging
+---------
+
+* JAX, NumPyro, tinygp, PyMC, PyTensor and ArviZ moved from the required
+  dependencies to a new ``jax`` extra (``pip install "bagle[jax]"``).
+  ``bagle.model`` and ``bagle.model_fitter`` never needed them. Importing
+  ``bagle.model_jax``, ``bagle.model_fitter_jax``, ``bagle.jax_physics``
+  or ``bagle.jax`` without them now raises an ``ImportError`` that says
+  what to install. The sampler extras (``jaxns``, ``nautilus``,
+  ``pocomc``, ``blackjax``) now include ``jax``; new ``all`` extra.
+* ``joblib`` is now a declared dependency; ``bagle.parallax`` has always
+  imported it.
+
 Kepler solver for near-parabolic orbits
 ---------------------------------------
 

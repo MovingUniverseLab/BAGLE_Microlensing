@@ -15,18 +15,21 @@ numpydoc
 pandas==2.3.2
 Pyerfa
 pymultinest==2.12
+# JAX models and fitter (the "jax" extra in pyproject.toml):
 pymc>=5.0
 arviz>=0.16
 pytensor>=2.18
 jax>=0.4
 jaxlib>=0.4
 tinygp>=0.3
+numpyro>=0.15
 pytest==8.4.2
 scipy==1.16.2
 
 # Optional samplers (imported only when that engine is requested):
 # pip install nautilus-sampler pocomc "blackjax>=1.6,<1.7"
 # or: pip install "bagle[nautilus]" "bagle[pocomc]" "bagle[blackjax]"
+# (each also installs the "jax" extra; "bagle[all]" installs everything)
 
 # Required in the Tutorial notebooks:
 # conda install -c conda-forge ffmpeg

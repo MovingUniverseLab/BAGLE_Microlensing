@@ -11,6 +11,12 @@
 Note: all times must be given in MJD.
 """
 
+# JAX is an optional dependency (pip install "bagle[jax]"); say so
+# clearly if it is missing.
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib', 'pymc', 'pytensor', 'numpyro'),
+                 'bagle.model_fitter_jax')
+
 from pymultinest.solve import Solver
 import os
 import glob

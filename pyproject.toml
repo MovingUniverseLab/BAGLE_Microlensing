@@ -19,21 +19,17 @@ readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE*"]
 
+# Core dependencies: enough for the NumPy models and fitter
+# (bagle.model, bagle.model_fitter).
 dependencies = ["numpy>=1.24",
                 "pymultinest",
                 "matplotlib",
                 "astropy>=5.3",
                 "celerite",
                 "jplephem",
+                "joblib",
                 "astroquery>=0.4.7",
-                "scipy>=1.10",
-                "pymc>=5.0",
-                "arviz>=0.16",
-                "pytensor>=2.18",
-                "jax>=0.4",
-                "jaxlib>=0.4",
-                "tinygp>=0.3",
-                "numpyro>=0.15"]
+                "scipy>=1.10"]
 
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -43,10 +39,20 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-jaxns = ["jaxns>=2.5", "tensorflow-probability>=0.24"]
-nautilus = ["nautilus-sampler>=1.0"]
-pocomc = ["pocomc>=1.2"]
-blackjax = ["blackjax>=1.6,<1.7"]
+# The JAX models and fitter (bagle.model_jax, bagle.model_fitter_jax).
+jax = ["jax>=0.4",
+       "jaxlib>=0.4",
+       "numpyro>=0.15",
+       "tinygp>=0.3",
+       "pymc>=5.0",
+       "pytensor>=2.18",
+       "arviz>=0.16"]
+# Extra samplers for the JAX fitter; each brings in the jax extra.
+jaxns = ["BAGLE[jax]", "jaxns>=2.5", "tensorflow-probability>=0.24"]
+nautilus = ["BAGLE[jax]", "nautilus-sampler>=1.0"]
+pocomc = ["BAGLE[jax]", "pocomc>=1.2"]
+blackjax = ["BAGLE[jax]", "blackjax>=1.6,<1.7"]
+all = ["BAGLE[jax,jaxns,nautilus,pocomc,blackjax]"]
 
 [project.urls]
 Homepage = "https://github.com/MovingUniverseLab/BAGLE_Microlensing"
