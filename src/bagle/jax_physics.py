@@ -314,6 +314,10 @@ def precompute_parallax_vectors(raL: float, decL: float, t,
     """
     from bagle import parallax
 
+    # joblib cannot hash astropy Masked arrays, so pass plain float times.
+    t = getattr(t, 'unmasked', t)
+    t = np.asarray(np.ma.getdata(t), dtype=np.float64)
+
     # Calculate parallax vectors for each epoch: shape (N_times, 2) = [East, North] in AU.
     parallax_vectors = np.asarray(
         parallax.parallax_in_direction(raL, decL, t, obsLocation=obs_location),
