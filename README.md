@@ -40,6 +40,11 @@ or
 
     git clone https://github.com/ninjab3381/BAGLE_Microlensing.git
 
+The JAX models and fitter (`bagle.model_jax`, `bagle.model_fitter_jax`) need
+optional dependencies (JAX, NumPyro, tinygp, PyMC). Install them with:
+
+    pip install "bagle[jax]"
+
 Test your install by opening python and running:
 
     import bagle

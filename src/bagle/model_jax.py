@@ -511,6 +511,12 @@ from astropy.coordinates import get_body_barycentric, SkyCoord, solar_system_eph
 from astropy.coordinates.builtin_frames.utils import get_jd12
 import erfa
 import copy
+
+# JAX is an optional dependency (pip install "bagle[jax]"); say so
+# clearly if it is missing.
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.model_jax')
+
 import jax
 import jax.numpy as jnp
 from jax import vmap, jit, lax

@@ -39,6 +39,7 @@ only, astrometry only, or joint fitting of photometry and astrometry
    :maxdepth: 2
 
    installation
+   migration
    getting_started
    models
    fitting

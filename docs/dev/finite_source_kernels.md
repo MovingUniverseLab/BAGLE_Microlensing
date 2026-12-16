@@ -581,7 +581,7 @@ Source was read at these commits; nothing was run:
 
 **Documentation:**
 - [x] `docs/resolved_layouts.rst`: the FSPL minus image is never negative any more. Rewrite the NaN note and state the branch convention.
-- [ ] `docs/FSPL*.rst`: describe the method and cite this note. *(not yet; Phase 8)*
+- [x] `docs/FSPL*.rst`: describe the method and cite this note. *(done in Phase 8: `docs/FSPL.rst`)*
 - [x] `docs/changelog.rst`: new entry.
 
 **Tests:**
@@ -592,7 +592,7 @@ Source was read at these commits; nothing was run:
   - the Witt & Mao oracle;
   - gradients against finite differences;
   - per-image sum rules: $\mathcal A_++\mathcal A_-=\mathcal A$, $\mathcal A_+-\mathcal A_-=1$ and $\sum\mathcal A_\pm\mathbf X_\pm=\mathcal A\mathbf X$.
-- [ ] `tests/test_swap_parity.py`: FSPL NumPy-vs-JAX at $10^{-5}$. *(covered by the existing FSPL parity cases)*
+- [x] `tests/test_swap_parity.py`: FSPL NumPy-vs-JAX at $10^{-5}$. *(covered by the existing FSPL parity cases)*
 - [x] Update expected per-image values at lens-inside epochs in:
   - `tests/test_model.py`
   - `tests/test_model_jax.py`
@@ -603,7 +603,7 @@ Source was read at these commits; nothing was run:
   - `tests/test_jax_direct_forward.py`
 
   Find them with `grep -rn "get_resolved_amplification\|get_resolved_astrometry" tests`.
-- [ ] Port the Phase 0 scripts into `docs/dev/finite_source_kernels/scripts/` as maintained benchmarks: `bench_table.py`, `make_figs.py`, and the hexadecapole and control-variate checks. *(Phase 7)*
+- [x] ~~Port the Phase 0 scripts into `docs/dev/finite_source_kernels/scripts/` as maintained benchmarks: `bench_table.py`, `make_figs.py`, and the hexadecapole and control-variate checks.~~ *(Superseded, 2026-12-10. The Phase 0 scripts compared the old kernels with the prototype, and both are gone. The current kernels are covered by `scripts/compare_external.py` (Phase 7) and by `tests/test_fspl_kernel.py` and `tests/test_fsbl_tiers.py`. The tables in §4, §5.4 and §6 and figures 1–5 stand as the Phase 0 record.)*
 
 **Acceptance:**
 - **Accuracy**, $n=32$, against the quadrature reference:
@@ -632,7 +632,8 @@ Source was read at these commits; nothing was run:
 > **Closed without a gradient fix** (decisions 2026-11-27 and 2026-12-01). Option (b), a larger tier-2 limb budget, was measured and then reverted in favour of speed: the error falls only slowly with budget and stops converging at caustic epochs (implementation log, Phases 3 and 7). The custom-JVP and $E^d$ items below remain the route to microlux-level gradients if HMC needs them.
 
 - [x] **Diagnostic first.** Compare AD with finite differences segment by segment on the 25 crossing epochs and the §6 tracks, and record which term dominates.
-- [ ] `_segment_sums` and `_segment_terms`: replace the `_J_PARABOLIC` hard switch with a smooth taper, and add the $E^d$ term to `seg_err`.
+- [x] `_segment_sums` and `_segment_terms`: replace the `_J_PARABOLIC` hard switch with a smooth taper. *(Done 2026-12-01: $J^4/(J^4+J_P^4)$ with $J_P=10^{-6}$, host and JAX.)*
+- [ ] Add the $E^d$ term to `seg_err`.
 - [ ] `fsbl_disk_moments` and `fsbl_magnification_centroid`: an explicit frozen-mesh `custom_jvp` with analytic image derivatives.
 - [ ] A test-only limb-identity gradient (§5.5) as an independent check for $\boldsymbol\zeta_c$ and $\rho$.
 - [ ] **Acceptance** at crossing epochs, against finite differences of VBMicrolensing at Tol $10^{-8}$:
@@ -706,7 +707,7 @@ Source was read at these commits; nothing was run:
 
 - [x] Remove the legacy kernels in `bagle/jax/fsbl.py` (`fsbl_magnification`, `fsbl_magnification_adaptive`, `magnification_one_static`, `images_on_source_limb_*`) and their tests in `tests/test_fsbl_kernel.py`. *(Done 2026-12-01 without a deprecation release, since the JAX kernels were never released; `bagle/jax/linear_sum_assignment.py` removed too; the remaining `test_fsbl_kernel.py` tests now exercise `fsbl_magnification_centroid`.)*
 - [x] Update `finite_source_jax_plan.md` to point here; update `docs/changelog.rst`. *(`Gen_Use.rst` is an autodoc list; user-facing text went into `docs/FSPL.rst` and a "Finite-source models" section of `docs/fitting.rst` instead.)*
-- [ ] Update the status and decision log of this note.
+- [x] Update the status and decision log of this note.
 
 ### Status
 
@@ -838,6 +839,8 @@ Results:
 
 *Resolved images* (`f11_fsbl_resolved.png`), resonant $q=0.3$ track, 60 epochs: BAGLE branch-split outlines overlay VBMicrolensing `ImageContours`. At the 54 epochs where no image touches a critical curve (each contour is one image), per-image magnifications agree with the shoelace areas of the VBM contours to ≤ 3.3e-4 (median 2.7e-4). That level is set by the polygon sampling of the VBM contours; BAGLE's own sum rules hold to 1e-10.
 
+*FSPL per image* (`f12_fspl_resolved.png`, added 2026-12-10), same distances as `f7`: no external code returns FSPL per-image values, so BAGLE's branch-split images are compared with a reference built from the Lee quadrature (first moment $\mathbf N$) and the closed-form $\mathbf M$ of §2. NumPy and JAX agree with each other to rounding. Worst error, at the limb: per-image magnification 7e-11 and position 6e-11 $\theta_E$ at $\rho=0.01$; 7e-9 and 6e-9 $\theta_E$ at $\rho=0.1$. Away from the limb both are at rounding level.
+
 What the comparison shows:
 - **FSPL:** BAGLE is the most accurate code by 4–6 orders of magnitude, in both photometry and astrometry.
 - **FSBL values:** BAGLE matches or beats microlux everywhere except where the lens is inside the source at high magnification, where all BAGLE paths reach 2–7% (tiered: 0.2%). This is the open lens-inside-source case (§9).
@@ -849,6 +852,7 @@ What the comparison shows:
 ![FSBL gradients](finite_source_kernels/f9_fsbl_gradients.png)
 ![FSBL cost per epoch](finite_source_kernels/f10_timing.png)
 ![Resolved image outlines](finite_source_kernels/f11_fsbl_resolved.png)
+![FSPL per-image values](finite_source_kernels/f12_fspl_resolved.png)
 
 **Phase 6 (2026-12-01).** [Wang (2026)](#ref-wang26) writes the linear-law magnification as $(1-\Gamma)A_0(\rho)+\tfrac32\Gamma\int_0^1 A_0(\rho\sqrt{1-\mu^2})(1-\mu^2)\,d\mu$ — the nested-disk form BAGLE already used — and gains speed from adaptive Simpson in $\mu$. For static shapes BAGLE now splits each disk value into the parts of §2 instead:
 - the closed-form elliptic parts ($I_0$, $J$, $\mathbf M$; `fspl_contour.disk_closed_moments`) carry the logarithmic kink where the disk edge crosses the lens, but cost one AGM each (11 ns against 377 ns for a 50-node limb sum), so they get 12 graded Gauss–Legendre nodes per side of the kink;
@@ -904,12 +908,12 @@ Cost: 192 → 288 limb samples per disk (64 uniform + 72 crossing + 24 lens-cent
 | 2026-11-27 | Phase 4: $K$ estimated automatically when the fitter is built; a model's `k_contour` overrides it. |
 | 2026-11-27 | Phase 7: microlux, microJAX, MulensModel and pyLIMA may be installed into `py314`. |
 | 2026-11-29 | Phase 3 tier-2 schedule set to (192, 24, 32); untiered default unchanged at (64, 16, 8). |
+| 2026-11-29 | $K$ lives on the fitter (`data['k_contour']`: int, `'full'` or `'auto'`), not on the model classes. |
 | 2026-12-01 | Phase 8: legacy JAX FSBL kernels removed without deprecation (never released). |
 | 2026-12-01 | Phase 6 adopted for FSPL (split radial rule, `LD_N_REM = 4`). |
-| 2026-12-02 | Phase 3 left at the taper + seeding improvements; the limb-identity `custom_jvp` is not implemented. |
 | 2026-12-01 | FSBL contour: smooth parabolic taper ($J_P=10^{-6}$) and seeded limb (crossings + singular points), +35% contour cost. |
 | 2026-12-01 | Tier-2 schedule reverted to (64, 16, 8): speed preferred over the ~10× gradient gain at caustic epochs. Full Phase 3 gradient fix (microlux-style) deferred. |
-| 2026-11-29 | $K$ lives on the fitter (`data['k_contour']`: int, `'full'` or `'auto'`), not on the model classes. |
+| 2026-12-02 | Phase 3 left at the taper + seeding improvements; the limb-identity `custom_jvp` is not implemented. |
 
 ---
 

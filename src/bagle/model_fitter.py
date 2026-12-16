@@ -3209,18 +3209,32 @@ class MicrolensSolver(Solver):
 
     def print_likelihood(self, params='best', def_best='maxl', verbose=True):
         """
+        Print the log-likelihood and chi-squared for one parameter set.
+
         Parameters
         ----------
-        model_params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-                the chi^2 based on those values. Alternatively, pass in a dictionary
-                with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Passed to ``log_likely`` and ``calc_chi2``.
+
+        Returns
+        -------
+        None
         """
-        if params == 'best':
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
 
         lnL = self.log_likely(params, verbose)
-        chi2 = self.calc_chi2(params, verbose)
+        chi2 = self.calc_chi2(params, verbose=verbose)
 
         print('logL :           {0:.1f}'.format(lnL))
         print('chi2 :           {0:.1f}'.format(chi2))
@@ -3229,14 +3243,29 @@ class MicrolensSolver(Solver):
 
     def calc_chi2(self, params='best', def_best='maxl', verbose=False):
         """
+        Chi-squared from the photometry and astrometry likelihoods.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Print the per-filter chi-squared terms.
+
+        Returns
+        -------
+        chi2 : float
+            Total chi-squared over all data sets.
         """
-        if (type(params) == 'str') and (params == 'best'):
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
     
         # Fitted parameters keyed by name.
@@ -3351,14 +3380,29 @@ class MicrolensSolver(Solver):
 
     def calc_chi2_manual(self, params='best', def_best='maxl', verbose=False):
         """
+        Chi-squared from the model positions and magnitudes directly.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Print the per-filter chi-squared terms.
+
+        Returns
+        -------
+        chi2 : float
+            Total chi-squared over all data sets.
         """
-        if params == 'best':
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
 
         # Fitted parameters keyed by name.
@@ -3543,16 +3587,28 @@ class MicrolensSolver(Solver):
 
     def get_residual(self, params='best', def_best='maxl'):
         """
-        This is basically copied from calc_chi2.
-        
+        Normalized residuals, copied from the chi-squared data access.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+
+        Returns
+        -------
+        chi_x_list, chi_y_list, chi_m_list : list
+            Astrometric East and North residuals and photometric
+            residuals, in units of the data uncertainty.
         """
-        if params == 'best':
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
 
         # Fitted parameters keyed by name.
@@ -3866,14 +3922,29 @@ class MicrolensSolverWeighted(MicrolensSolver):
         
     def calc_chi2(self, params='best', def_best='maxl', verbose=False):
         """
+        Chi-squared from the photometry and astrometry likelihoods.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Print the per-filter chi-squared terms.
+
+        Returns
+        -------
+        chi2 : float
+            Total chi-squared over all data sets.
         """
-        if params == 'best':
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
 
         # Get likelihoods.
@@ -3981,16 +4052,36 @@ class MicrolensSolverWeighted(MicrolensSolver):
 
     def calc_chi2_manual(self, params='best', def_best='maxl', verbose=False):
         """
+        Chi-squared from the model positions and magnitudes directly.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Print the per-filter chi-squared terms.
+
+        Returns
+        -------
+        chi2 : float
+            Total chi-squared over all data sets.
+
+        Raises
+        ------
+        NotImplementedError
+            Always: not yet implemented for weighted fits.
         """
         raise NotImplementedError("calc_chi2_manual not yet implemented for weighted fits")
         
-        if params == 'best':
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
 
         pspl = self.get_model(params)

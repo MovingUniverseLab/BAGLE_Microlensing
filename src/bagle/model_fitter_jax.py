@@ -11,6 +11,12 @@
 Note: all times must be given in MJD.
 """
 
+# JAX is an optional dependency (pip install "bagle[jax]"); say so
+# clearly if it is missing.
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib', 'pymc', 'pytensor', 'numpyro'),
+                 'bagle.model_fitter_jax')
+
 from pymultinest.solve import Solver
 import os
 import glob
@@ -4143,9 +4149,11 @@ class MicrolensSolver(Solver):
 
         Parameters
         ----------
-        params : str or dict, optional
-            ``'best'`` loads the best solution. Otherwise a parameter
-            dictionary.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution. Otherwise the fitted
+            parameters, as accepted by ``to_param_dict``: a dictionary
+            or results-table row keyed by name, or values in
+            ``fitter_param_names`` order.
         def_best : {'maxl', 'map', 'mean', 'median'}, optional
             Which best-fit definition ``get_best_fit`` uses when
             ``params`` is ``'best'``.
@@ -4156,7 +4164,9 @@ class MicrolensSolver(Solver):
         -------
         None
         """
-        if params == 'best':
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
 
         lnL = self.log_likely(params, verbose)
@@ -4173,9 +4183,11 @@ class MicrolensSolver(Solver):
 
         Parameters
         ----------
-        params : str or dict, optional
-            ``'best'`` loads the best solution. Otherwise a parameter
-            dictionary.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution. Otherwise the fitted
+            parameters, as accepted by ``to_param_dict``: a dictionary
+            or results-table row keyed by name, or values in
+            ``fitter_param_names`` order.
         def_best : {'maxl', 'map', 'mean', 'median'}, optional
             Which best-fit definition to use when ``params`` is ``'best'``.
         verbose : bool, optional
@@ -4185,7 +4197,9 @@ class MicrolensSolver(Solver):
         -------
         chi2 : float
         """
-        if params == 'best':
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
 
         # Fitted parameters keyed by name.
@@ -4304,9 +4318,11 @@ class MicrolensSolver(Solver):
 
         Parameters
         ----------
-        params : str or dict, optional
-            ``'best'`` loads the best solution. Otherwise a parameter
-            dictionary.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution. Otherwise the fitted
+            parameters, as accepted by ``to_param_dict``: a dictionary
+            or results-table row keyed by name, or values in
+            ``fitter_param_names`` order.
         def_best : {'maxl', 'map', 'mean', 'median'}, optional
             Which best-fit definition to use when ``params`` is ``'best'``.
         verbose : bool, optional
@@ -4316,7 +4332,9 @@ class MicrolensSolver(Solver):
         -------
         chi2 : float
         """
-        if params == 'best':
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
 
         # Fitted parameters keyed by name.
@@ -4502,9 +4520,11 @@ class MicrolensSolver(Solver):
 
         Parameters
         ----------
-        params : str or dict, optional
-            ``'best'`` loads the best solution. Otherwise a parameter
-            dictionary.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution. Otherwise the fitted
+            parameters, as accepted by ``to_param_dict``: a dictionary
+            or results-table row keyed by name, or values in
+            ``fitter_param_names`` order.
         def_best : {'maxl', 'map', 'mean', 'median'}, optional
             Which best-fit definition to use when ``params`` is ``'best'``.
 
@@ -4514,7 +4534,9 @@ class MicrolensSolver(Solver):
             Astrometric East and North residuals and photometric
             residuals, in units of the data uncertainty.
         """
-        if params == 'best':
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
             params = self.get_best_fit(def_best=def_best)
 
         # Fitted parameters keyed by name.

@@ -19,6 +19,9 @@ K. The script makes:
    (``f10_timing.png``).
 5. Resolved image outlines and per-image magnifications against
    VBMicrolensing ``ImageContours`` (``f11_fsbl_resolved.png``).
+6. FSPL per-image (branch split) magnifications and positions against the
+   quadrature reference; BAGLE only, since no external code returns them
+   (``f12_fspl_resolved.png``).
 
 The numbers behind each figure are written to ``compare_external.json``
 next to the figures. External packages are optional: a missing package is
@@ -303,6 +306,108 @@ def run_fspl():
         ax.axvline(1.0, color='0.8', lw=0.8, zorder=0)
     fig.tight_layout()
     fig.savefig(OUT_DIR / 'f7_fspl_external.png', dpi=130)
+    plt.close(fig)
+
+    return summary
+
+
+def fspl_branch_reference(u, rho):
+    """
+    Branch-split FSPL per-image values from the quadrature reference.
+
+    The light-weighted first moment N comes from ``lee_reference``; the
+    parity-weighted moment M is closed form (note section 2). Then
+    ``A_+- = (A +- 1) / 2`` and ``X_+- = (N +- M) / (2 pi rho^2 A_+-)``.
+
+    Parameters
+    ----------
+    u : ndarray, float, shape (N,)
+        Lens-to-source-centre distances (> 0), source on the +x axis.
+    rho : float
+        Source radius.
+
+    Returns
+    -------
+    amps : ndarray, shape (N, 2)
+        Image magnifications ``[+, -]``.
+    pos : ndarray, shape (N, 2)
+        Image x positions ``[+, -]`` relative to the lens (the images lie
+        on the lens-source axis).
+    """
+    # Totals from the quadrature.
+    ref = np.array([lee_reference(ui, rho) for ui in u])
+    mag, cen = ref[:, 0], ref[:, 1]
+
+    # First moment N and closed-form M (both along x).
+    area = np.pi * rho ** 2
+    mom_n = cen * area * mag
+    mom_m = area * u + np.where(u < rho, np.pi * u, area / u)
+
+    # Branch split.
+    amps = np.stack([0.5 * (mag + 1), 0.5 * (mag - 1)], axis=1)
+    pos = np.stack([0.5 * (mom_n + mom_m) / (area * amps[:, 0]),
+                    0.5 * (mom_n - mom_m) / (area * amps[:, 1])], axis=1)
+
+    return amps, pos
+
+
+def run_fspl_resolved():
+    """
+    FSPL per-image (branch split) values against the quadrature reference.
+
+    No external code returns FSPL per-image values, so only BAGLE's NumPy
+    and JAX kernels are compared, on the same distances as ``run_fspl``.
+
+    Returns
+    -------
+    summary : dict
+        Maximum per-image errors per kernel and source radius.
+    """
+    summary = {}
+    fig, axes = plt.subplots(2, 2, figsize=(10, 7), sharex=True)
+
+    for col, rho in enumerate((0.01, 0.1)):
+        # Same distances as run_fspl: inside the disk to well outside.
+        x = np.sort(np.concatenate([np.linspace(0.02, 5.0, 200),
+                                    1 + np.geomspace(1e-5, 1e-1, 10),
+                                    1 - np.geomspace(1e-5, 1e-1, 10)]))
+        u = x * rho
+        amps_ref, pos_ref = fspl_branch_reference(u, rho)
+
+        # BAGLE per-image values; image x positions are column 0.
+        images_n, amps_n = fspl_contour.green_limb_images_amps(u + 0j, rho,
+                                                               N_FSPL)
+        u_vec = jnp.stack([jnp.asarray(u), jnp.zeros(u.size)], axis=-1)
+        images_j, amps_j = fspl_jax.fspl_images_amps(u_vec, rho, N_FSPL)
+        kernels = {'BAGLE NumPy': (np.asarray(amps_n), np.asarray(images_n)),
+                   'BAGLE JAX': (np.asarray(amps_j), np.asarray(images_j))}
+
+        summary[f'rho={rho}'] = {}
+        for name, (amps, images) in kernels.items():
+            # Worse of the two images at each distance.
+            err_amp = np.max(np.abs(amps / amps_ref - 1), axis=1)
+            err_pos = np.max(np.abs(images[:, :, 0] - pos_ref), axis=1)
+            axes[0, col].semilogy(x, np.maximum(err_amp, 1e-17), '.-', ms=3,
+                                  lw=0.8, color=COLORS[name], label=name)
+            axes[1, col].semilogy(x, np.maximum(err_pos, 1e-17), '.-', ms=3,
+                                  lw=0.8, color=COLORS[name])
+            summary[f'rho={rho}'][name] = {
+                'max_rel_image_mag_err': float(err_amp.max()),
+                'max_image_pos_err': float(err_pos.max())}
+
+        axes[0, col].set_title(rf'$\rho={rho}$')
+        axes[1, col].set_xlabel(r'$u/\rho$')
+
+    # Errors shown are the worse of the + and - images.
+    axes[0, 0].set_ylabel(r'$|\Delta A_\pm|/A_\pm$')
+    axes[1, 0].set_ylabel(r'$|\Delta X_\pm|$ ($\theta_E$)')
+    axes[0, 1].legend(fontsize=7)
+    for ax in axes.flat:
+        ax.axvline(1.0, color='0.8', lw=0.8, zorder=0)
+    fig.suptitle('FSPL per image (branch split), worse of the two images',
+                 fontsize=10)
+    fig.tight_layout()
+    fig.savefig(OUT_DIR / 'f12_fspl_resolved.png', dpi=130)
     plt.close(fig)
 
     return summary
@@ -839,6 +944,8 @@ def main():
     results = {'versions': package_versions()}
     print('FSPL ...')
     results['fspl'] = run_fspl()
+    print('FSPL per image ...')
+    results['fspl_resolved'] = run_fspl_resolved()
     print('FSBL ...')
     results['fsbl'] = run_fsbl()
     print('Gradients ...')
