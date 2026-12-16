@@ -2592,6 +2592,53 @@ def test_PSBL_Phot_Par_Param1(plot=False, verbose=False):
     return
 
 
+def test_PSBL_Phot_Par_Param2():
+    """
+    PSBL_Phot_Par_Param2 (alpha, mag_base) matches the equivalent
+    PSBL_Phot_Par_Param1 (phi, mag_src) model.
+    """
+    raL = 259.5
+    decL = -29.0
+    t0 = 57000
+    u0 = 0.3  # in units of Einstein radii
+    tE = 200.0
+    piE_E = 0.01
+    piE_N = -0.01
+    b_sff = np.array([0.8])
+    mag_base = np.array([18.0])
+    q = 0.8  # M2 / M1
+    sep = 1.0  # in Einstein radii
+    alpha = 135.0  # PA of binary on the sky (East of North)
+
+    # Equivalent Param1 inputs.
+    phi = alpha - np.degrees(np.arctan2(piE_E, piE_N))
+    mag_src = mag_base - 2.5 * np.log10(b_sff)
+
+    psbl_2 = model.PSBL_Phot_Par_Param2(t0, u0, tE, piE_E, piE_N,
+                                        q, sep, alpha, b_sff, mag_base,
+                                        raL=raL, decL=decL, root_tol=1e-4)
+    psbl_1 = model.PSBL_Phot_Par_Param1(t0, u0, tE, piE_E, piE_N,
+                                        q, sep, phi, b_sff, mag_src,
+                                        raL=raL, decL=decL, root_tol=1e-4)
+
+    np.testing.assert_allclose(psbl_2.phi, phi)
+    np.testing.assert_allclose(psbl_2.mag_src, mag_src)
+    np.testing.assert_allclose(psbl_2.xL1_over_theta, psbl_1.xL1_over_theta,
+                               atol=1e-12)
+    np.testing.assert_allclose(psbl_2.xL2_over_theta, psbl_1.xL2_over_theta,
+                               atol=1e-12)
+
+    t_obs = np.arange(56000.0, 58000.0, 3)
+    phot2 = psbl_2.get_photometry(t_obs)
+    phot1 = psbl_1.get_photometry(t_obs)
+    np.testing.assert_allclose(phot2, phot1, rtol=1e-10)
+
+    # Caustic crossing -> some strong magnification.
+    assert phot2.min() < 16.5
+
+    return
+
+
 def test_PSBL_phot_vs_pyLIMA(plot=False):
     pytest.importorskip('pyLIMA')
     # Parameters -- common to ours and pyLIMA

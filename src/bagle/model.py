@@ -132,6 +132,7 @@ Point source, point lens, astrometry only
 Point source, binary lens, photometry only
 ------------------------------------------
     - :class:`PSBL_Phot_Par_Param1`
+    - :class:`PSBL_Phot_Par_Param2`
     - :class:`PSBL_Phot_noPar_Param1`
     - :class:`PSBL_Phot_Par_GP_Param1`
     - :class:`PSBL_Phot_noPar_GP_Param1`
@@ -13793,6 +13794,136 @@ class PSBL_PhotParam1(PSPL_Param):
         # einstein radius for each component of the binary. Thus these
         # should only be used in phot models where everything has been
         # divided by the Einstein radius.
+        self.m1 = 1.0 / (1.0 + self.q)
+        self.m2 = self.q / (1.0 + self.q)
+
+        # Set flux contributions from lens to 0 for some
+        # astrometry plots (unblended).
+        self.dmag_Lp_Ls = np.zeros(len(self.mag_src))
+
+        return
+
+
+class PSBL_PhotParam2(PSPL_Param):
+    """
+    Point source binary lens, photometry only.
+
+    Photometry-only analog of PSBL_PhotAstromParam3: the binary axis angle
+    is measured East of North (``alpha``) and the baseline magnitude
+    (``mag_base``) is fit instead of the source magnitude. Separation is in
+    units of thetaE since photometry alone does not constrain thetaE.
+    Note that this is a STATIC binary lens, i.e. there is no orbital motion.
+
+    Attributes
+    ----------
+    t0: float
+        Time (MJD.DDD) of closest projected approach between the source and
+        the geometric center of the lens system as seen in Solar System
+        barycentric coordinates.
+    u0_amp: float
+        Angular distance between the source and the GEOMETRIC center of the
+        lenses on the plane of the sky at closest approach in units of
+        thetaE. It can be
+          * positive (u0_amp > 0 when u0_hat[0] > 0) or
+          * negative (u0_amp < 0 when u0_hat[0] < 0).
+    tE: float
+        Einstein crossing time based on the system mass. [MJD]
+    piE_E: float
+        The microlensing parallax in the East direction in units of thetaE
+    piE_N: float
+        The microlensing parallax in the North direction in units of thetaE
+    q: float
+        Mass ratio (M2 / M1)
+    sep: float
+        Angular separation of the two lenses in units of thetaE where
+        thetaE is defined with the total binary mass.
+    alpha: float
+        Angle made between the binary axis (pointing to the primary) and
+        North; measured in degrees East of North.
+    b_sff: array or list
+        The ratio of the source flux to the total (source + neighbors + lens)
+        :math:`b_sff = f_S / (f_S + f_L + f_N)`. This must be passed in as a list or
+        array, with one entry for each photometric filter.
+    mag_base: array or list
+        Photometric magnitude of the base. This must be passed in as a
+        list or array, with one entry for each photometric filter.
+    raL: float, optional
+        Right ascension of the lens in decimal degrees.
+    decL: float, optional
+        Declination of the lens in decimal degrees.
+    obsLocation: str or list[str], optional
+        The observers location for each photometric dataset (def=['earth'])
+    root_tol : float
+        Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+    """
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'piE_E',
+        'piE_N',
+        'q',
+        'sep',
+        'alpha',
+        'b_sff',
+        'mag_base',
+    ]
+    filt_param_names = ['b_sff', 'mag_base']
+    filt_param_usage = ['both', 'phot']
+    additional_param_names = ['phi', 'mag_src']
+
+    paramAstromFlag = False
+    paramPhotFlag = True
+    orbitFlag = False
+
+    def __init__(self, t0, u0_amp, tE, piE_E, piE_N, q, sep, alpha,
+                 b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
+        self.t0 = t0
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.piE = np.array([piE_E, piE_N])
+        self.q = q
+        self.sep = sep
+        self.alpha = alpha
+        self.b_sff = b_sff
+        self.mag_base = mag_base
+
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+        self.root_tol = root_tol
+
+        # Check variable formatting.
+        super().__init__()
+
+        # Derived quantities
+        self.mag_src = self.mag_base - 2.5 * np.log10(self.b_sff)
+        self.piE_amp = np.linalg.norm(self.piE)
+
+        # Binary axis (pointing to the primary) East of North, and its
+        # angle relative to the piE / muRel direction.
+        self.alpha_rad = self.alpha * np.pi / 180.0
+        self.phi_piE_rad = np.arctan2(self.piE[0], self.piE[1])
+        self.phi_rad = self.alpha_rad - self.phi_piE_rad
+        self.phi = np.rad2deg(self.phi_rad)
+        self.phi_rho1_rad = self.alpha_rad
+
+        self.xL1_over_theta = np.array([0.5 * self.sep * np.sin(self.phi_rho1_rad),
+                                        0.5 * self.sep * np.cos(self.phi_rho1_rad)])
+        self.xL2_over_theta = -self.xL1_over_theta
+
+        # Get thetaE_hat (same direction as piE and muRel)
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+
+        # Closest approach vector; same sign convention as PSBL_PhotParam1
+        # (u0_amp > 0 means u0_E > 0).
+        self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        # Fractional Einstein radius of each binary component; only valid
+        # in phot models where everything is divided by thetaE.
         self.m1 = 1.0 / (1.0 + self.q)
         self.m2 = self.q / (1.0 + self.q)
 
@@ -31363,6 +31494,18 @@ class PSBL_Phot_Par_Param1(ModelClassABC,
                            PSBL_Phot,
                            PSBL_Parallax,
                            PSBL_PhotParam1):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+# PSBL_phot_parallax
+@inheritdocstring
+class PSBL_Phot_Par_Param2(ModelClassABC,
+                           PSBL_Phot,
+                           PSBL_Parallax,
+                           PSBL_PhotParam2):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         startbases(self)

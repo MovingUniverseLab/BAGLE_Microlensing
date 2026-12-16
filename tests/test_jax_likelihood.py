@@ -237,6 +237,7 @@ def test_explicit_param_loglik_gradient():
         model.PSPL_PhotParam2,
         model.PSPL_PhotParam3,
         model.PSBL_PhotParam1,
+        model.PSBL_PhotParam2,
         model.BSPL_PhotParam1,
     ],
 )
@@ -349,6 +350,33 @@ def test_jax_reduced_phot_loglik(model_cls, params):
     np.testing.assert_allclose(
         float(fn(vec)), fitter.log_likely(params), rtol=1e-8, atol=1e-4
     )
+
+
+def test_jax_psbl_phot_par_param2_loglik():
+    jax = pytest.importorskip("jax")
+    data = _make_reduced_phot_data()
+    data["raL"] = 259.5
+    data["decL"] = -29.0
+    params = {
+        "t0": 57100.0,
+        "u0_amp": 0.3,
+        "tE": 60.0,
+        "piE_E": 0.05,
+        "piE_N": -0.03,
+        "q": 0.8,
+        "sep": 1.0,
+        "alpha": 135.0,
+        "b_sff1": 0.8,
+        "mag_base1": 18.0,
+    }
+    fitter = MicrolensSolver(data, model.PSBL_Phot_Par_Param2, verbose=False)
+    fn, _ = build_explicit_jax_loglik_fn(fitter)
+    assert fn is not None
+    vec = fitter.to_param_vector(fitter.to_param_dict(params))
+    np.testing.assert_allclose(
+        float(fn(vec)), fitter.log_likely(params), rtol=1e-8, atol=1e-4
+    )
+    assert np.all(np.isfinite(jax.grad(fn)(vec)))
 
 
 def test_jax_pspl_astrom_param3_loglik():
