@@ -13,21 +13,91 @@ from astropy.time import Time
 # first use). astropy's 'jpl' alias still means the older DE430.
 solar_system_ephemeris.set('de440s')
 
-# Setup a parallax cache
-try:
-    cache_dir = os.environ['PARALLAX_CACHE_DIR']
-except:
-    cache_dir = os.path.dirname(__file__) + '/parallax_cache/'
+import bagle
 
-# Setup cache with max size of 1 GB
-if joblib.__version__ < '1.5':
-    cache_memory = joblib.Memory(cache_dir, verbose=0, bytes_limit='1G')
-    cache_memory.reduce_size()
-else:
-    cache_memory = joblib.Memory(cache_dir, verbose=0)
-    cache_memory.reduce_size(bytes_limit='1G')
+# On-disk parallax cache. Built on the first cached call (not at import),
+# so with bagle.use_parallax_cache = False the cache directory is never
+# created or scanned.
+_cache_memory = None
 
-@cache_memory.cache()
+# joblib-cached versions of the functions below, keyed by the plain function.
+_memorized_funcs = {}
+
+
+def get_cache_memory():
+    """
+    Return the joblib disk cache used for parallax ephemerides.
+
+    The cache is created on the first call, in ``PARALLAX_CACHE_DIR`` if
+    that environment variable is set, otherwise in ``parallax_cache/``
+    next to this module. Old entries are trimmed so the cache stays under
+    1 GB.
+
+    Returns
+    -------
+    memory : joblib.Memory
+        The shared cache. Call ``memory.clear()`` to empty it.
+
+    Notes
+    -----
+    This creates the cache directory even when
+    ``bagle.use_parallax_cache`` is False; it does not check the flag.
+    """
+    global _cache_memory
+
+    # Build the cache only once per process.
+    if _cache_memory is None:
+        cache_dir = os.environ.get('PARALLAX_CACHE_DIR',
+                                   os.path.dirname(__file__) + '/parallax_cache/')
+
+        # Set up the cache with a max size of 1 GB (the size-limit argument
+        # moved from Memory to reduce_size in joblib 1.5).
+        if joblib.__version__ < '1.5':
+            _cache_memory = joblib.Memory(cache_dir, verbose=0, bytes_limit='1G')
+            _cache_memory.reduce_size()
+        else:
+            _cache_memory = joblib.Memory(cache_dir, verbose=0)
+            _cache_memory.reduce_size(bytes_limit='1G')
+
+    return _cache_memory
+
+
+def _call_with_cache(func, *args, **kwargs):
+    """
+    Call ``func``, through the disk cache if ``bagle.use_parallax_cache``.
+
+    Parameters
+    ----------
+    func : callable
+        Plain (uncached) function to call.
+    *args, **kwargs
+        Arguments passed on to ``func``.
+
+    Returns
+    -------
+    result
+        Whatever ``func`` returns.
+
+    Notes
+    -----
+    The flag is read on every call, so it can be changed after import.
+    """
+    # Cache off: call the plain function and never touch the disk.
+    if not bagle.use_parallax_cache:
+        result = func(*args, **kwargs)
+        return result
+
+    # Cache on: wrap func with joblib the first time it is needed.
+    memorized = _memorized_funcs.get(func)
+    if memorized is None:
+        memorized = get_cache_memory().cache(func)
+        _memorized_funcs[func] = memorized
+
+    result = memorized(*args, **kwargs)
+
+    return result
+
+
 def parallax_in_direction(RA, Dec, mjd, obsLocation='earth'):
     """
     Observer parallax vector in the ICRS East/North tangent plane.
@@ -54,6 +124,39 @@ def parallax_in_direction(RA, Dec, mjd, obsLocation='earth'):
         Parallax vector ``[E, N]`` in AU. Shape ``(2,)`` for a scalar time
         and ``(N_times, 2)`` for an array. Equations follow MulensModel,
         in the barycentric convention.
+
+    Notes
+    -----
+    Results are cached on disk (see :func:`get_cache_memory`) unless
+    ``bagle.use_parallax_cache`` is False. ``parallax_in_direction.func``
+    is the uncached computation.
+    """
+    pvec = _call_with_cache(_parallax_in_direction_impl, RA, Dec, mjd,
+                            obsLocation=obsLocation)
+
+    return pvec
+
+
+def _parallax_in_direction_impl(RA, Dec, mjd, obsLocation='earth'):
+    """
+    Uncached computation behind :func:`parallax_in_direction`.
+
+    Parameters
+    ----------
+    RA : float
+        Right ascension in degrees, ICRS (J2000).
+    Dec : float
+        Declination in degrees, ICRS (J2000).
+    mjd : float or array_like
+        Time in TDB MJD.
+    obsLocation : str, optional
+        Observer body. ``'earth'`` or a JPL Horizons body name.
+
+    Returns
+    -------
+    pvec : numpy array
+        Parallax vector ``[E, N]`` in AU. Shape ``(2,)`` for a scalar time
+        and ``(N_times, 2)`` for an array.
     """
     # Ephemeris version 3: JPL DE440s for astropy bodies; Horizons observers
     # are ICRF-equatorial and Hermite-interpolated on a fixed grid. joblib
@@ -86,6 +189,11 @@ def parallax_in_direction(RA, Dec, mjd, obsLocation='earth'):
     pvec = np.array([e.value, n.value]).T
 
     return pvec
+
+
+# Uncached entry point, named like joblib's MemorizedFunc.func (which this
+# function used to be) so existing callers of .func keep working.
+parallax_in_direction.func = _parallax_in_direction_impl
 
 
 def dparallax_dt_in_direction(RA, Dec, mjd, obsLocation='earth'):
@@ -396,15 +504,44 @@ def _parse_to_mjd(text):
     scale = 'utc' if match.group(3).upper() == 'UT' else 'tdb'
     return Time(iso_str, format='iso', scale=scale).tdb.mjd
 
-@cache_memory.cache()
+
 def get_horizons_mjd_range(target_id, id_type=None):
     """
     Date range covered by a JPL Horizons ephemeris.
 
     Queries Horizons at epochs far outside any ephemeris and parses the
-    "prior to" / "after" limits from the error text. Results are cached on
-    disk with the other parallax ephemerides, so each target is queried
-    once per cache.
+    "prior to" / "after" limits from the error text.
+
+    Parameters
+    ----------
+    target_id : str
+        Horizons target name or ID (e.g. ``'Gaia'``, ``'JWST'``).
+    id_type : str or None, optional
+        Horizons ID type.
+
+    Returns
+    -------
+    min_mjd, max_mjd : float or None
+        First and last covered epochs (MJD, TDB); None where a limit could
+        not be parsed.
+
+    Notes
+    -----
+    Results are cached on disk with the other parallax ephemerides (see
+    :func:`get_cache_memory`), so each target is queried once per cache,
+    unless ``bagle.use_parallax_cache`` is False. With the cache off, every
+    call queries Horizons. ``get_horizons_mjd_range.func`` is the uncached
+    query.
+    """
+    mjd_range = _call_with_cache(_get_horizons_mjd_range_impl, target_id,
+                                 id_type=id_type)
+
+    return mjd_range
+
+
+def _get_horizons_mjd_range_impl(target_id, id_type=None):
+    """
+    Uncached Horizons query behind :func:`get_horizons_mjd_range`.
 
     Parameters
     ----------
@@ -429,3 +566,7 @@ def get_horizons_mjd_range(target_id, id_type=None):
                        epochs=5373484.5).ephemerides_async()
 
     return _parse_to_mjd(res_min.text), _parse_to_mjd(res_max.text)
+
+
+# Uncached entry point, named like joblib's MemorizedFunc.func.
+get_horizons_mjd_range.func = _get_horizons_mjd_range_impl

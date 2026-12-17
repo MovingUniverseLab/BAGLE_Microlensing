@@ -49,6 +49,24 @@ Packaging
 * ``joblib`` is now a declared dependency; ``bagle.parallax`` has always
   imported it.
 
+Parallax cache
+--------------
+
+* The on-disk parallax cache can be turned off: set
+  ``bagle.use_parallax_cache = False`` after ``import bagle``, or set the
+  environment variable ``BAGLE_PARALLAX_CACHE=0`` (needed for
+  multiprocessing and MPI workers). The flag is read on every call and
+  covers ``parallax_in_direction`` and ``get_horizons_mjd_range``. With
+  the cache off, every ``get_horizons_mjd_range`` call queries Horizons.
+* The cache directory is now created on the first cached call rather
+  than at import, so with the cache off it is never created. The
+  module-level ``parallax.cache_memory`` and ``parallax.cache_dir`` are
+  gone; use ``parallax.get_cache_memory()`` (e.g. ``.clear()``).
+  ``PARALLAX_CACHE_DIR`` is read at that first call.
+* ``parallax_in_direction`` is now a plain function. ``.func`` still
+  gives the uncached computation. Existing cache entries are not reused,
+  so each parallax vector is computed once more.
+
 Kepler solver for near-parabolic orbits
 ---------------------------------------
 

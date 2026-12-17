@@ -4,6 +4,8 @@ The Horizons path (any observer not in astropy's ephemeris, e.g. a
 spacecraft) is tested offline with a fake ``astroquery.jplhorizons`` module
 that serves astropy's Earth ephemeris. One slow test queries live Horizons.
 """
+import os
+import subprocess
 import sys
 import types
 
@@ -15,6 +17,7 @@ from astropy.coordinates import (CartesianRepresentation, SkyCoord,
 from astropy.table import Table
 from astropy.time import Time
 
+import bagle
 from bagle import parallax
 
 # Sgr A*, near the ecliptic, where an ecliptic/equatorial mix-up inflates
@@ -174,6 +177,153 @@ def test_horizons_coverage_error(monkeypatch):
     t = Time(SPARSE_JD, format='jd', scale='tdb')
     with pytest.raises(ValueError, match='does not cover'):
         parallax.get_observer_barycentric('fake', t)
+
+
+# ---------------------------------------------------------------------------
+# bagle.use_parallax_cache switches the joblib disk cache on and off.
+# ---------------------------------------------------------------------------
+
+
+class _FakeHorizonsRange:
+    """
+    Stand-in for ``Horizons`` that answers ``get_horizons_mjd_range``.
+
+    Counts ``ephemerides_async`` calls in ``n_queries`` and returns the
+    out-of-range error text that Horizons gives for epochs before and
+    after its ephemeris.
+    """
+    n_queries = 0
+
+    def __init__(self, id=None, id_type=None, location=None, epochs=None):
+        self.epochs = epochs
+
+    def ephemerides_async(self):
+        """Return an object whose ``text`` is a Horizons date-limit error."""
+        _FakeHorizonsRange.n_queries += 1
+
+        # Negative epochs are the "before" probe, positive the "after" one.
+        if self.epochs < 0:
+            text = 'prior to A.D. 2013-DEC-19 09:54:19.5774 UT'
+        else:
+            text = 'after A.D. 2025-JAN-25 12:00:00.1234 TDB'
+
+        return types.SimpleNamespace(text=text)
+
+
+@pytest.fixture
+def fresh_cache(monkeypatch, tmp_path):
+    """
+    Point the parallax cache at an empty, not-yet-created directory.
+
+    Resets the lazily built joblib cache so the test starts as if
+    ``bagle.parallax`` had just been imported. Returns the directory.
+    """
+    cache_dir = tmp_path / 'parallax_cache'
+    monkeypatch.setenv('PARALLAX_CACHE_DIR', str(cache_dir))
+    monkeypatch.setattr(parallax, '_cache_memory', None)
+    monkeypatch.setattr(parallax, '_memorized_funcs', {})
+    return cache_dir
+
+
+def test_func_is_uncached_implementation():
+    """``.func`` on the public functions is the plain computation."""
+    assert parallax.parallax_in_direction.func is \
+        parallax._parallax_in_direction_impl
+    assert parallax.get_horizons_mjd_range.func is \
+        parallax._get_horizons_mjd_range_impl
+
+
+def test_parallax_cache_off_never_touches_disk(monkeypatch, fresh_cache):
+    """With the cache off, no cache directory is created or used."""
+    monkeypatch.setattr(bagle, 'use_parallax_cache', False)
+    mjd = np.array([60320.3, 60400.7, 60512.1])
+
+    pvec = parallax.parallax_in_direction(RA_GC, DEC_GC, mjd)
+
+    expected = parallax.parallax_in_direction.func(RA_GC, DEC_GC, mjd)
+    np.testing.assert_array_equal(pvec, expected)
+    assert parallax._cache_memory is None
+    assert parallax._memorized_funcs == {}
+    assert not fresh_cache.exists()
+
+
+def test_parallax_cache_on_stores_result(monkeypatch, fresh_cache):
+    """With the cache on, the result is written to and read from disk."""
+    monkeypatch.setattr(bagle, 'use_parallax_cache', True)
+    mjd = np.array([60320.3, 60400.7, 60512.1])
+
+    pvec = parallax.parallax_in_direction(RA_GC, DEC_GC, mjd)
+
+    # The call is now in the on-disk cache, in the requested directory.
+    memorized = parallax._memorized_funcs[parallax._parallax_in_direction_impl]
+    assert memorized.check_call_in_cache(RA_GC, DEC_GC, mjd)
+    assert fresh_cache.is_dir()
+
+    # A repeat call returns the cached value.
+    pvec_again = parallax.parallax_in_direction(RA_GC, DEC_GC, mjd)
+    np.testing.assert_array_equal(pvec_again, pvec)
+
+
+def test_parallax_cache_flag_can_change_after_import(monkeypatch, fresh_cache):
+    """Turning the flag off after a cached call stops using the cache."""
+    monkeypatch.setattr(bagle, 'use_parallax_cache', True)
+    mjd = np.array([60320.3])
+    parallax.parallax_in_direction(RA_GC, DEC_GC, mjd)
+
+    # Swap in a cached function that fails if it is used.
+    def _fail(*args, **kwargs):
+        raise AssertionError('cache used with use_parallax_cache = False')
+
+    impl = parallax._parallax_in_direction_impl
+    monkeypatch.setitem(parallax._memorized_funcs, impl, _fail)
+    monkeypatch.setattr(bagle, 'use_parallax_cache', False)
+
+    pvec = parallax.parallax_in_direction(RA_GC, DEC_GC, mjd)
+    assert pvec.shape == (1, 2)
+
+
+@pytest.mark.parametrize(('use_cache', 'n_expected'), [(True, 2), (False, 4)])
+def test_horizons_range_follows_cache_flag(monkeypatch, fresh_cache,
+                                           use_cache, n_expected):
+    """``get_horizons_mjd_range`` queries once per cache, or every call."""
+    monkeypatch.setattr(bagle, 'use_parallax_cache', use_cache)
+    _FakeHorizonsRange.n_queries = 0
+    mod = types.ModuleType('astroquery.jplhorizons')
+    mod.Horizons = _FakeHorizonsRange
+    monkeypatch.setitem(sys.modules, 'astroquery.jplhorizons', mod)
+
+    # Two calls; each uncached call makes two Horizons queries.
+    first = parallax.get_horizons_mjd_range('fake-range')
+    second = parallax.get_horizons_mjd_range('fake-range')
+
+    assert first == second
+    assert first[0] == pytest.approx(Time('2013-12-19 09:54:19.5774',
+                                          scale='utc').tdb.mjd, abs=1e-10)
+    assert _FakeHorizonsRange.n_queries == n_expected
+    assert fresh_cache.exists() == use_cache
+
+
+@pytest.mark.parametrize(('env_value', 'expected'), [
+    (None, True), ('1', True), ('true', True),
+    ('0', False), ('false', False), ('No', False), (' off ', False),
+])
+def test_use_parallax_cache_env_default(env_value, expected):
+    """``BAGLE_PARALLAX_CACHE`` sets the flag's default at import."""
+    # Fresh interpreter, so bagle/__init__.py reads the variable again.
+    env = dict(os.environ)
+    env.pop('BAGLE_PARALLAX_CACHE', None)
+    if env_value is not None:
+        env['BAGLE_PARALLAX_CACHE'] = env_value
+
+    src = os.path.join(os.path.dirname(__file__), '..', 'src')
+    env['PYTHONPATH'] = src + os.pathsep + env.get('PYTHONPATH', '')
+
+    result = subprocess.run(
+        [sys.executable, '-c', 'import bagle; print(bagle.use_parallax_cache)'],
+        env=env, capture_output=True, text=True, timeout=120)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == str(expected)
 
 
 @pytest.mark.slow

@@ -49,6 +49,12 @@ samplers: ``[jaxns]``, ``[nautilus]``, ``[pocomc]`` and ``[blackjax]``
 On first use, astropy downloads the DE440s planetary ephemeris (about
 32 MB).
 
+Parallax vectors and Horizons date ranges are cached on disk
+(``PARALLAX_CACHE_DIR``). To turn the cache off, set
+``bagle.use_parallax_cache = False`` after ``import bagle``, or set
+``BAGLE_PARALLAX_CACHE=0`` in the environment. ``parallax.cache_memory``
+was replaced by ``parallax.get_cache_memory()``.
+
 Reference frames, ephemerides and times
 =======================================
 

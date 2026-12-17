@@ -7,7 +7,7 @@
 - Prefer **`zsh -lic '...'`** so your full `~/.zshenv` runs, then
   **`conda activate /Users/jlu/.conda/envs/py314`** (login shells may still
   start in `astro`). Set `PARALLAX_CACHE_DIR` and **`PYTHONPATH=src`** as
-  needed. Non-interactive shells skip most of `~/.zshenv` when `PS1` is empty.
+  needed (`BAGLE_PARALLAX_CACHE=0` turns the parallax disk cache off). Non-interactive shells skip most of `~/.zshenv` when `PS1` is empty.
 - Set **`PYTHONPATH=src`** for this repo when running BAGLE/tests.
 
 Example:
