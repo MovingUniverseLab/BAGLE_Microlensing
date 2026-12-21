@@ -99,7 +99,12 @@ def to_vbm(model, *, times_mjd=None, filt_idx=0):
     grid = np.unique(np.r_[times, p['reference'], p['t0']])
     grid = np.r_[grid[0]-.01, grid, grid[-1]+.01]
     jd = grid+JD_TO_MJD
-    xyz = model.get_observer_displacement(grid)
+    xyz = np.asarray(model.get_observer_displacement(grid))
+    # Only the sky-plane displacement shifts the trajectory. VBM 5.7 also reads
+    # a light travel time from the line-of-sight part, which Gulls never applied.
+    ra0, dec0 = np.deg2rad([model.raL, model.decL])
+    target = np.array([np.cos(dec0)*np.cos(ra0), np.cos(dec0)*np.sin(ra0), np.sin(dec0)])
+    xyz = xyz-np.outer(xyz @ target, target)
     distance = np.linalg.norm(xyz, axis=1)
     ra = np.rad2deg(np.arctan2(xyz[:, 1], xyz[:, 0])) % 360
     dec = np.rad2deg(np.arctan2(xyz[:, 2], np.hypot(xyz[:, 0], xyz[:, 1])))

@@ -152,7 +152,7 @@ even when its trajectory and parameters match. A controlled comparison with
 destinations;
 changing pyLIMA's shared engine would affect other models in the process.
 
-These optional routes were checked with VBMicrolensing 5.3.5, MulensModel
+These optional routes were checked with VBMicrolensing 5.3.5 and 5.7, MulensModel
 3.12.0, and pyLIMA 1.9.8. Each package is needed only for its own converter.
 All 188 events were checked at three new epochs for matching target-computed
 trajectories, including both sources. Focused flux checks covered five epochs

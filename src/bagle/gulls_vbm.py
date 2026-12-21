@@ -287,6 +287,11 @@ def export_vbm(event, directory, observer_bjd, observer_xyz, reference_xyz, refe
     co, si = .9174821430652419, .39777696911260596
     eq = np.column_stack((shift[:, 0], co*shift[:, 1]-si*shift[:, 2],
                           si*shift[:, 1]+co*shift[:, 2]))
+    # Only the sky-plane displacement shifts the trajectory. VBM 5.7 also reads
+    # a light travel time from the line-of-sight part, which Gulls never applied.
+    ra0, dec0 = np.deg2rad([ra, dec])
+    target = np.array([np.cos(dec0)*np.cos(ra0), np.cos(dec0)*np.sin(ra0), np.sin(dec0)])
+    eq = eq-np.outer(eq @ target, target)
     dist = np.linalg.norm(eq, axis=1)
     sat_ra = np.degrees(np.arctan2(eq[:, 1], eq[:, 0])) % 360
     sat_dec = np.degrees(np.arctan2(eq[:, 2], np.hypot(eq[:, 0], eq[:, 1])))
