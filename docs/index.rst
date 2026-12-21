@@ -47,6 +47,7 @@ only, astrometry only, or joint fitting of photometry and astrometry
    new_models
    gulls
    api_docs
+   changelog
    citation
 
 

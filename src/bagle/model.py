@@ -514,6 +514,8 @@ import erfa
 import copy
 
 from bagle import frame_convert as fc
+from bagle.binary_frames import (BinaryFramesMixin, KeplerianFrame,
+                                 clear_lazy_frames)
 from bagle import fspl_contour
 from bagle import orbits as orbits
 from bagle import parallax
@@ -2683,13 +2685,27 @@ class PSPL_Param(ABC):
         # (n_filters, 2), including one filter, so xS0[filt_idx]
         # is that filter's East/North origin.
         if hasattr(self, 'xS0_E') and hasattr(self, 'xS0_N'):
-            stacked = np.stack([self.xS0_E, self.xS0_N], axis=-1)
+            # A subclass may pass xS0_E / xS0_N without listing them as
+            # filter parameters; broadcast them to n_filters here.
+            comps = [np.broadcast_to(
+                np.asarray(getattr(self, name), dtype=float).ravel(),
+                (n_filters,)) for name in ('xS0_E', 'xS0_N')]
+            stacked = np.stack(comps, axis=-1)
             self.xS0 = stacked
         elif hasattr(self, 'xS0'):
             # A class that passed one East/North pair as xS0.
             arr = np.asarray(self.xS0, dtype=float)
             if arr.shape == (2,):
                 self.xS0 = arr.reshape(1, 2)
+
+        # Source positions given in the CoM (_com) or primary (_p)
+        # frame stack the same way, into xS0_com / xS0_p.
+        for prefix in ('xS0_com', 'xS0_p'):
+            if (prefix + '_E' in self.filt_param_names
+                    and hasattr(self, prefix + '_E')):
+                stacked = np.stack([getattr(self, prefix + '_E'),
+                                    getattr(self, prefix + '_N')], axis=-1)
+                setattr(self, prefix, stacked)
 
         # A scalar fixed phot parameter is repeated to (n_filters,).
         for param in self.fixed_phot_param_names:
@@ -2958,7 +2974,7 @@ class PSPL_AstromParam4(PSPL_Param):
         't0',
         'u0_amp',
         'tE',
-        'log10_thetaE',
+        'thetaE',
         'piS',
         'piE_E',
         'piE_N',
@@ -4652,7 +4668,7 @@ class PSPL_PhotAstromParam5(PSPL_Param):
     paramPhotFlag = True
 
     def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
-                 piE_E, piEN_piEE,
+                 piEN_piEE, piE_E,
                  xS0_E, xS0_N,
                  muS_E, muS_N,
                  b_sff, mag_base,
@@ -6534,7 +6550,7 @@ class PSPL_GP_PhotAstromParam4_2(PSPL_PhotAstromParam4):
 #
 # --------------------------------------------------
 
-class PSBL(PSPL):
+class PSBL(PSPL, BinaryFramesMixin):
     """
     Contains methods for model a PSBL photometry + astrometry.
     This is a Data-type class in our hierarchy. It is abstract and should not
@@ -7253,45 +7269,60 @@ class PSBL_Phot(PSBL, PSPL_Phot):
     photometryFlag = True
     astrometryFlag = False
 
-    def get_me_some_orbital_parameters(self, t0, sep, r_s, a_s, v_para, v_perp, v_rad):
-        import astropy.units as units    
-        #Get State Elements
-        s_z = r_s * sep # Units of theta_E
-        r = np.array([sep, 0, s_z]) #Units of thetaE
-        a = a_s * np.linalg.norm(r)
-        v = sep * np.array([v_para, v_perp, v_rad])#Units of thetaE * rad/yr
-        h = np.cross(r, v) #Specific angular momentum
-        
-        GM = (np.linalg.norm(v)**2)/(-1/a + 2/np.linalg.norm(r)) #Units in terms of thetaE^3 scaling and rad^2 yr^-2
-        e = np.cross(v, h)/GM - r/np.linalg.norm(r)
-        n = np.sqrt(GM/(a**3)) #in rad/year
-        eccentricity = np.linalg.norm(e)
-    
-        z_basis = h/np.linalg.norm(h)
-        x_basis = e/np.linalg.norm(e)
-        y_basis = np.cross(z_basis, x_basis)
-    
-        i = np.rad2deg(np.arccos(z_basis[1])) 
-        big_omega_sec = np.rad2deg(np.arctan2(-z_basis[0], z_basis[2]))
-        little_omega = np.rad2deg(np.arctan2(x_basis[2],y_basis[2]))
-        p = 2*np.pi/n # years
-        p_days = p * 365.25
-        
-        if eccentricity < 1e-15:
-            eccentricity = 0
-        #Reference converter to go to BAGLE Conventions
-    
-        cos_phase = np.dot(r/np.linalg.norm(r), x_basis)
-        cos_E = (cos_phase + eccentricity)/(1+eccentricity*cos_phase)
-    
-        E = np.arccos(cos_E)
-    
-        
-        tp = t0 - (E-eccentricity*np.sin(E))/n * 365.25
+    def get_me_some_orbital_parameters(self, t0, sep, alpha_rad, r_s, a_s, v_para,
+                                       v_perp, v_rad):
+        """
+        Keplerian elements of the lens orbit from the relative state at t0.
 
+        Parameters
+        ----------
+        t0 : float
+            Epoch of the state (MJD).
+        sep : float
+            Projected separation at t0 (Einstein radii).
+        alpha_rad : float
+            Position angle (rad, East of North) of the binary axis at t0,
+            secondary -> primary.
+        r_s : float
+            Line-of-sight separation at t0 divided by sep.
+        a_s : float
+            Relative-orbit semi-major axis divided by the 3D separation at t0.
+        v_para, v_perp, v_rad : float
+            ``(ds/dt)/sep``, ``d(position angle)/dt`` and ``(dz/dt)/sep`` of
+            the secondary relative to the primary at t0, all in 1/yr
+            (``v_perp`` in rad/yr). VBMicrolensing's ``w1, w2, w3`` are these
+            divided by 365.25.
+
+        Returns
+        -------
+        eccentricity, i, big_omega_sec, little_omega, p_days, tp : float
+            Elements for :class:`bagle.orbits.Orbit` (deg, days, MJD), with
+            ``little_omega`` the primary's argument of periastron.
+
+        Notes
+        -----
+        The secondary sits at position angle ``alpha + 180`` from the primary.
+        With ``s_hat`` that on-sky direction, ``pa_hat`` the direction of
+        increasing position angle and ``z_hat`` the line of sight,
+        ``r = sep (s_hat + r_s z_hat)`` and
+        ``v = sep (v_para s_hat + v_perp pa_hat + v_rad z_hat)``; see
+        :func:`bagle.orbits.relative_state_to_elements`.
+        """
+        # On-sky unit vectors (East, North, line of sight) at t0.
+        s_hat = -np.array([np.sin(alpha_rad), np.cos(alpha_rad), 0.0])
+        pa_hat = np.array([-np.cos(alpha_rad), np.sin(alpha_rad), 0.0])
+        z_hat = np.array([0.0, 0.0, 1.0])
+
+        # Relative position and velocity of the secondary (thetaE, thetaE/yr).
+        r = sep * (s_hat + r_s * z_hat)
+        v = sep * (v_para * s_hat + v_perp * pa_hat + v_rad * z_hat)
+        a = a_s * np.linalg.norm(r)
+
+        eccentricity, i, big_omega_sec, little_omega, p_days, tp = \
+            orbits.relative_state_to_elements(t0, r, v, a)
 
         return eccentricity, i, big_omega_sec, little_omega, p_days, tp
-     
+
     def get_resolved_lens_astrometry(self, t, filt_idx=0):
         """Equation of motion for just the foreground lenses, individually.
         
@@ -7311,16 +7342,9 @@ class PSBL_Phot(PSBL, PSPL_Phot):
         # the right shape.
 
         if self.orbitFlag:
-            eccentricity, i, big_omega_sec, little_omega, p, tp = self.get_me_some_orbital_parameters(self.t0, self.sep, self.r_s, self.a_s, self.v_para, self.v_perp, self.v_rad)
-            orb = orbits.Orbit()
-            orb.w = little_omega
-            orb.o = big_omega_sec
-            orb.i = i
-            orb.e = eccentricity
-            orb.tp = tp
-            orb.aleph2 = self.aleph_sec
-            orb.aleph = self.aleph
-            orb.p = p
+            # Lens orbit about the CoM, from the elements set at construction.
+            orb = keplerian_lens_orbit(self.w, self.o, self.i, self.e, self.tp, self.p,
+                                       self.aleph, self.aleph_sec)
             x, y, x2, y2 = orb.oal2xy(t)
             xL1 = np.zeros((len(t), 2), dtype=float) 
             xL2 = np.zeros((len(t), 2), dtype=float) 
@@ -7419,6 +7443,47 @@ class PSBL_Phot(PSBL, PSPL_Phot):
 
         return pos_unlensed
 
+    def get_u(self, t, filt_idx=0):
+        """
+        Unlensed source position relative to the lens origin (Einstein radii).
+
+        Parameters
+        ----------
+        t : array_like
+            Solar System barycentric times (MJD).
+        filt_idx : int, optional
+            Index of the photometric filter or data set.
+
+        Returns
+        -------
+        u : numpy array, shape = [len(t), 2]
+            Source position (E, N) relative to the lens origin.
+
+        Notes
+        -----
+        The lens origin is the frame of :meth:`get_resolved_lens_astrometry`:
+        the geometric midpoint for static lenses (track from ``t0`` / ``u0``)
+        and the center of mass for orbiting lenses (track from ``t0_com`` /
+        ``u0_com``), matching :meth:`get_complex_pos`.
+        """
+        # Closest approach about the lens origin.
+        if self.orbitFlag:
+            t_ref, u0_ref = self.t0_com, self.u0_com
+        else:
+            t_ref, u0_ref = self.t0, self.u0
+
+        # Shape of tau: [N_times, 1]; u0 and muRel_hat: [1, 2].
+        tau = ((t - t_ref) / self.tE).reshape(len(t), 1)
+        u = u0_ref.reshape(1, 2) + tau * self.muRel_hat.reshape(1, 2)
+
+        # Incorporate parallax.
+        if self.parallaxFlag:
+            parallax_vec = parallax.parallax_in_direction(
+                self.raL, self.decL, t, obsLocation = self.obsLocation[filt_idx])
+            u -= self.piE_amp * parallax_vec
+
+        return u
+
     def get_complex_pos(self, t, filt_idx=0):
         """Get the positions of the lenses and source as complex numbers.
 
@@ -7448,17 +7513,30 @@ class PSBL_Phot(PSBL, PSPL_Phot):
             real = east component, imaginary = north component
         filt_idx : int, optional
             Filter index.
+
+        Notes
+        -----
+        Static lenses are placed about the geometric midpoint, so the source
+        track uses ``t0`` / ``u0``. Orbiting lenses orbit the center of mass,
+        so the track uses the CoM closest approach ``t0_com`` / ``u0_com``.
         """
         if not isinstance(t, np.ndarray):
             raise RuntimeError("time must be a 1D numpy array")
 
-        # Calculate the position of the source w.r.t. lens (in Einstein radii)
+        # Source position w.r.t. the lens origin (Einstein radii). Static
+        # lenses sit about the geometric midpoint; orbiting lenses orbit the
+        # CoM, so their source track uses the CoM closest approach.
+        if self.orbitFlag:
+            t_ref, u0_ref = self.t0_com, self.u0_com
+        else:
+            t_ref, u0_ref = self.t0, self.u0
+
         # Distance along muRel direction
-        tau = (t - self.t0) / self.tE
+        tau = (t - t_ref) / self.tE
         tau = tau.reshape(len(tau), 1)
 
         # Distance along u0 direction -- always constant with time.
-        u0 = self.u0.reshape(1, len(self.u0))
+        u0 = u0_ref.reshape(1, len(u0_ref))
         thetaE_hat = self.thetaE_hat.reshape(1, len(self.thetaE_hat))
 
         # Total distance
@@ -7593,9 +7671,10 @@ class PSBL_PhotAstrom(PSBL, PSPL_PhotAstrom):
             # Get resolved position for orbit-case instead.
             if self.orbitFlag == 'linear' or self.orbitFlag == 'accelerated':
                 dt_in_years = (t - self.t0) / days_per_year
-                # Get positions assuming binary origin at primary.
-                xL1 = self.get_lens_origin_astrometry(t, filt_idx=filt_idx) - offset  # parallax applied
-                xL2 = xL1 + (2 * offset)
+                # Geometric midpoint origin; primary on +alpha (same as static).
+                xL = self.get_lens_origin_astrometry(t, filt_idx=filt_idx)
+                xL1 = xL + offset  # primary
+                xL2 = xL - offset  # secondary
                 # Apply velocity difference.
                 xL2 += np.outer(dt_in_years, self.muL_sec - self.muL) * 1e-3
                 # Apply acceleration difference.
@@ -8375,11 +8454,11 @@ class PSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         Masses of the lenses (Msun)
     t0_com : float
         Time of closest approach between the source and binary lens system's COM
-    xS0_E : array
+    xS0_com_E : array
         R.A. of source position on the sky at t = t0_com (arcseconds) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
+    xS0_com_N : array
         Dec. of source position on the sky at t = t0_com (arcseconds) in an
         arbitrary ref. frame.
         One entry per filter.
@@ -8434,14 +8513,43 @@ class PSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_com``, ``beta_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in
+    the lens center-of-mass (CoM) frame: the source passes the lens CoM at
+    ``t0_com`` with impact parameter ``beta_com``, and ``xS0_com`` is the
+    source position at ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM frame. ``t0``,
+      ``u0_amp`` / ``u0``, ``beta``, ``xL0`` and ``xS0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com``, ``xL0_com`` and ``xS0_com``.
+      ``t0_com`` is the only true closest approach: the lens CoM moves on a
+      straight line, and the lens orbits are evaluated about it.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      source relative to the geometric midpoint of the lenses. The midpoint
+      orbits the CoM, so they are defined at an instant: at ``t0_mid`` the
+      source minus the midpoint (at that instant) is perpendicular to the
+      relative proper motion. They are a reference epoch, not a closest
+      approach, and are root-solved on first access.
+      ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` do the same for the
+      primary lens.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         'mLp',
         'mLs',
         't0_com',
-        'xS0_E',
-        'xS0_N',
-        'beta',
+        'xS0_com_E',
+        'xS0_com_N',
+        'beta_com',
         'muL_E',
         'muL_N',
         'omega_pri',
@@ -8458,14 +8566,15 @@ class PSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         'mag_src',
         'dmag_Lp_Ls',
     ]
-    filt_param_names = ['xS0_E', 'xS0_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
+    filt_param_names = ['xS0_com_E', 'xS0_com_N', 'b_sff', 'mag_src',
+                        'dmag_Lp_Ls']
     filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
 
     paramAstromFlag = True
     paramPhotFlag = True
     orbitFlag = 'Keplerian'
 
-    def __init__(self, mLp, mLs, t0_com, xS0_E, xS0_N,
+    def __init__(self, mLp, mLs, t0_com, xS0_com_E, xS0_com_N,
                  beta_com, muL_E, muL_N,
                  omega_pri, big_omega_sec, i, e, tp, a, muS_E, muS_N, dL, dS,
                  b_sff, mag_src, dmag_Lp_Ls,
@@ -8473,8 +8582,11 @@ class PSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         self.mLp = mLp  # Msun
         self.mLs = mLs  # Msun
         self.t0_com = t0_com
-        self.xS0_E = xS0_E
-        self.xS0_N = xS0_N
+        self.xS0_com_E = xS0_com_E
+        self.xS0_com_N = xS0_com_N
+        # Internal source position: at t0 = t0_com (option C).
+        self.xS0_E = xS0_com_E
+        self.xS0_N = xS0_com_N
         self.beta_com = beta_com
 
         self.muL = np.array([muL_E, muL_N])
@@ -8527,20 +8639,10 @@ class PSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         p = (2 * np.pi * np.sqrt(self.a_AU ** 3 / (const.G * mL))).to('day')
         self.p = p.value  # Period in Days
 
-        orb = orbits.Orbit()
-        orb.w = self.omega_pri
-        orb.o = self.big_omega_sec
-        orb.i = self.i
-        orb.e = self.e
-        orb.tp = (self.tp)
-        orb.aleph = self.aleph *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_sec *1e-3
-        orb.p = self.p
-
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alpha = np.rad2deg(self.alpha_rad)
+        # Lens orbit about the CoM (offsets in arcsec).
+        orb = keplerian_lens_orbit(self.omega_pri, self.big_omega_sec, self.i,
+                                   self.e, self.tp, self.p,
+                                   self.aleph * 1e-3, self.aleph_sec * 1e-3)
 
         # Calculate the Einstein radius
         # AFAICT, thetaE for binary lenses is calculated from the total lens mass.
@@ -8589,38 +8691,18 @@ class PSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         # Calculate the Einstein crossing time. (days)
         self.tE = (self.thetaE_amp / self.muRel_amp) * days_per_year
 
-        # Calculate t0 and beta for geometric center of lens
-        self.phi_rad = self.alpha_rad - np.arctan2(self.piE_E, self.piE_N)
+        # Internal frame = lens CoM (the input frame); the midpoint and
+        # primary pairs are root-solved lazily (see Notes).
         self.q = self.mLs / self.mLp
+        self.xS0_com = np.array(self.xS0)
+        set_keplerian_com_frame(self, orb, None, self.xS0_com)
 
-        u0_x_out, u0_y_out, t0_out = fc.convert_u0_t0_psbl(t0_in=self.t0_com, u0_x_in=self.u0_com[0],
-                                                           u0_y_in=self.u0_com[1],
-                                                           tE=self.tE, theta_E=self.thetaE_amp, q=self.q,
-                                                           phi=self.phi_rad, sep=self.sep, mu_rel_x=self.muRel[0],
-                                                           mu_rel_y=self.muRel[1], coords_in='COM',
-                                                           coords_out='geom_mid')
-
-        self.u0 = np.array([u0_x_out, u0_y_out])  # Geometric u0
-        self.u0_amp = np.sqrt(self.u0[0] ** 2 + self.u0[1] ** 2)  # Geometric u0_amp
-        self.t0 = t0_out  # Geometric t0
-        self.beta = self.u0_amp * self.thetaE_amp  # Geometric beta
-
-        # Angular separation vector between source and lens (vector from lens to source)
-        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
-
-        # Lens CoM at t0_com, from the input source position (at t0_com).
-        thetaS0_com = self.u0_com * self.thetaE_amp
-        self.xL0_com = self.xS0 - (thetaS0_com * 1e-3)
-
-        # Source tracks run from self.t0, so carry xS0 from t0_com to t0.
-        self.xS0 = shift_source_reference(self.xS0, self.muS,
-                                          self.t0_com, self.t0)
-
-        # Calculate the position of the lens on the sky at time, t0
-        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
-        # xL0 matches xS0: always (n_filters, 2).
-        self.xL0_E = self.xL0[:, 0]
-        self.xL0_N = self.xL0[:, 1]
+        # Binary axis (secondary -> primary) and projected separation at t0.
+        self.alpha_rad, sep_t0 = keplerian_binary_axis(orb, self.t0)
+        self.alpha = np.rad2deg(self.alpha_rad)
+        self.sep_t0 = sep_t0 * 1e3  # mas
+        self.phi_rad = self.alpha_rad - np.arctan2(self.piE_E, self.piE_N)
+        self.phi = np.rad2deg(self.phi_rad)
 
         return
 
@@ -8637,11 +8719,11 @@ class PSBL_PhotAstrom_CircOrbs_Param1(PSBL_PhotAstrom_EllOrbs_Param1):
         Masses of the lenses (Msun)
     t0_com : float
         Time of closest approach between the source and binary lens system's COM
-    xS0_E : array
+    xS0_com_E : array
         R.A. of source position on the sky at t = t0_com (arcseconds) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
+    xS0_com_N : array
         Dec. of source position on the sky at t = t0_com (arcseconds) in an
         arbitrary ref. frame.
         One entry per filter.
@@ -8694,14 +8776,43 @@ class PSBL_PhotAstrom_CircOrbs_Param1(PSBL_PhotAstrom_EllOrbs_Param1):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_com``, ``beta_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in
+    the lens center-of-mass (CoM) frame: the source passes the lens CoM at
+    ``t0_com`` with impact parameter ``beta_com``, and ``xS0_com`` is the
+    source position at ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM frame. ``t0``,
+      ``u0_amp`` / ``u0``, ``beta``, ``xL0`` and ``xS0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com``, ``xL0_com`` and ``xS0_com``.
+      ``t0_com`` is the only true closest approach: the lens CoM moves on a
+      straight line, and the lens orbits are evaluated about it.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      source relative to the geometric midpoint of the lenses. The midpoint
+      orbits the CoM, so they are defined at an instant: at ``t0_mid`` the
+      source minus the midpoint (at that instant) is perpendicular to the
+      relative proper motion. They are a reference epoch, not a closest
+      approach, and are root-solved on first access.
+      ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` do the same for the
+      primary lens.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         'mLp',
         'mLs',
         't0_com',
-        'xS0_E',
-        'xS0_N',
-        'beta',
+        'xS0_com_E',
+        'xS0_com_N',
+        'beta_com',
         'muL_E',
         'muL_N',
         'omega_pri',
@@ -8717,20 +8828,20 @@ class PSBL_PhotAstrom_CircOrbs_Param1(PSBL_PhotAstrom_EllOrbs_Param1):
         'mag_src',
         'dmag_Lp_Ls',
     ]
-    filt_param_names = ['xS0_E', 'xS0_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
+    filt_param_names = ['xS0_com_E', 'xS0_com_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
     filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
 
     paramAstromFlag = True
     paramPhotFlag = True
     orbitFlag = 'Keplerian'
 
-    def __init__(self, mLp, mLs, t0_com, xS0_E, xS0_N,
+    def __init__(self, mLp, mLs, t0_com, xS0_com_E, xS0_com_N,
                  beta_com, muL_E, muL_N,
                  omega_pri, big_omega_sec, i, tp, a, muS_E, muS_N, dL, dS,
                  b_sff, mag_src, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
         e = 0
-        super().__init__(mLp, mLs, t0_com, xS0_E, xS0_N,
+        super().__init__(mLp, mLs, t0_com, xS0_com_E, xS0_com_N,
                          beta_com, muL_E, muL_N,
                          omega_pri, big_omega_sec, i, e, tp, a, muS_E, muS_N, dL, dS,
                          b_sff, mag_src, dmag_Lp_Ls,
@@ -9186,10 +9297,11 @@ class PSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
     Attributes
     ----------
     t0 : float
-        Time of photometric peak, as seen from Earth (MJD.DDD)
+        Reference epoch (MJD.DDD) of the geometric-midpoint frame; not a
+        closest-approach time (see Notes).
     u0_amp : float
         Angular distance between the source and the GEOMETRIC center of the lenses
-        on the plane of the sky at closest approach in units of thetaE. Can be
+        on the plane of the sky at t0 in units of thetaE (see Notes). Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
     tE : float
@@ -9251,6 +9363,32 @@ class PSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
         Declination of the lens in decimal degrees.
     obsLocation: str or list[str], optional
         The observers location for each photometric dataset (def=['earth'])
+
+    Notes
+    -----
+    Inputs ``t0``, ``u0_amp`` and ``xS0_E`` / ``xS0_N`` are in the lens
+    geometric-midpoint frame, defined at an instant: at ``t0`` the source
+    minus the midpoint (at that instant) is perpendicular to the relative
+    proper motion, ``u0_amp`` is that offset, and ``xS0`` is the source
+    position at ``t0``. ``t0`` is a reference epoch, not a closest approach.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The input midpoint pair is the internal frame: ``t0_mid``, ``u0_amp_mid``,
+      ``beta_mid`` and ``xL0_mid`` equal ``t0``, ``u0_amp``, ``beta`` and ``xL0``.
+    * ``t0_com`` is the only true closest approach. The lens CoM moves on a
+      straight line, and the source passes it at ``t0_com`` with impact
+      parameter ``u0_amp_com`` (vector ``u0_com``, ``beta_com`` in mas);
+      ``xL0_com`` and ``xS0_com`` are the lens CoM and the source at
+      ``t0_com``. The lens orbits are evaluated about the CoM.
+    * ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` describe the primary lens at an
+      instant and are root-solved on first access.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         't0',
@@ -9395,33 +9533,34 @@ class PSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
         p = (2 * np.pi * np.sqrt(self.a_AU ** 3 / (const.G * mL))).to('day')
         self.p = p.value  # Period in Days
 
-        orb = orbits.Orbit()
-        orb.w = self.omega_pri
-        orb.o = self.big_omega_sec
-        orb.i = self.i
-        orb.e = self.e
-        orb.tp = (self.tp)
-        orb.aleph = self.aleph *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_sec *1e-3
-        orb.p = self.p
+        # Lens orbit about the CoM (offsets in arcsec).
+        orb = keplerian_lens_orbit(self.omega_pri, self.big_omega_sec, self.i,
+                                   self.e, self.tp, self.p,
+                                   self.aleph * 1e-3, self.aleph_sec * 1e-3)
 
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
+        # Binary axis (secondary -> primary) and projected separation at t0.
+        self.alpha_rad, sep_t0 = keplerian_binary_axis(orb, self.t0)
         self.alpha = np.rad2deg(self.alpha_rad)
+        self.sep_t0 = sep_t0 * 1e3  # mas
         self.phi_rad = self.alpha_rad - np.arctan2(self.piE[0], self.piE[1])
+        self.phi = np.rad2deg(self.phi_rad)
 
-        qeff = (1 - self.q) / (1 + self.q)
-        self.t0_com = self.t0 + 0.5 * qeff * self.tE * self.sep * np.cos(self.phi_rad) / self.thetaE_amp
-        self.u0_amp_com = self.u0_amp + 0.5 * qeff * self.sep * np.sin(self.phi_rad) / self.thetaE_amp
-        self.beta_com = self.u0_amp_com * self.thetaE_amp
-        self.u0_hat_com = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta_com)
-        self.u0_com = np.abs(self.u0_amp_com) * self.u0_hat_com
-        self.thetaS0_com = self.u0_com * self.thetaE_amp  # mas
-        # xS0 is the source at t0; the lens CoM is anchored at t0_com.
+        # Geometric midpoint at t0 (the input frame) -> CoM closest approach.
+        self.t0_com, self.u0_amp_com = fc.convert_u0_amp_t0_psbl_orbit(
+            self.t0, self.u0_amp, self.tE, self.thetaE_hat, orb,
+            self.thetaE_amp * 1e-3, 'geom_mid', 'COM')
+
+        # xS0 is the source at t0; the CoM frame is anchored at t0_com.
         xS0_at_com = shift_source_reference(self.xS0, self.muS,
                                             self.t0, self.t0_com)
-        self.xL0_com = xS0_at_com - (self.thetaS0_com * 1e-3)
+        set_keplerian_com_frame(self, orb, None, xS0_at_com,
+                                set_internal=False)
+
+        # The input midpoint pair stays the internal frame (no root solve).
+        self.t0_mid = self.t0
+        self.u0_amp_mid = self.u0_amp
+        self.beta_mid = self.beta
+        self.xL0_mid = self.xL0
 
         return
 
@@ -9435,10 +9574,11 @@ class PSBL_PhotAstrom_CircOrbs_Param2(PSBL_PhotAstrom_EllOrbs_Param2):
     Attributes
     ----------
     t0 : float
-        Time of photometric peak, as seen from Earth (MJD.DDD)
+        Reference epoch (MJD.DDD) of the geometric-midpoint frame; not a
+        closest-approach time (see Notes).
     u0_amp : float
         Angular distance between the source and the GEOMETRIC center of the lenses
-        on the plane of the sky at closest approach in units of thetaE. Can be
+        on the plane of the sky at t0 in units of thetaE (see Notes). Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
     tE : float
@@ -9498,6 +9638,32 @@ class PSBL_PhotAstrom_CircOrbs_Param2(PSBL_PhotAstrom_EllOrbs_Param2):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0``, ``u0_amp`` and ``xS0_E`` / ``xS0_N`` are in the lens
+    geometric-midpoint frame, defined at an instant: at ``t0`` the source
+    minus the midpoint (at that instant) is perpendicular to the relative
+    proper motion, ``u0_amp`` is that offset, and ``xS0`` is the source
+    position at ``t0``. ``t0`` is a reference epoch, not a closest approach.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The input midpoint pair is the internal frame: ``t0_mid``, ``u0_amp_mid``,
+      ``beta_mid`` and ``xL0_mid`` equal ``t0``, ``u0_amp``, ``beta`` and ``xL0``.
+    * ``t0_com`` is the only true closest approach. The lens CoM moves on a
+      straight line, and the source passes it at ``t0_com`` with impact
+      parameter ``u0_amp_com`` (vector ``u0_com``, ``beta_com`` in mas);
+      ``xL0_com`` and ``xS0_com`` are the lens CoM and the source at
+      ``t0_com``. The lens orbits are evaluated about the CoM.
+    * ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` describe the primary lens at an
+      instant and are root-solved on first access.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         't0',
@@ -10014,10 +10180,11 @@ class PSBL_PhotAstrom_EllOrbs_Param3(PSBL_PhotAstromParam3):
     Attributes
     ----------
     t0 : float
-        Time of closest approach between source and the GEOMETRIC center of the lens.
+        Reference epoch (MJD.DDD) of the geometric-midpoint frame; not a
+        closest-approach time (see Notes).
     u0_amp : float
         Angular distance between the source and the GEOMETRIC center of the lenses
-        on the plane of the sky at closest approach in units of thetaE. Can
+        on the plane of the sky at t0 in units of thetaE (see Notes). Can
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
     tE : float
@@ -10031,11 +10198,11 @@ class PSBL_PhotAstrom_EllOrbs_Param3(PSBL_PhotAstromParam3):
     piE_N : float
         The microlensing parallax in the North direction in units of thetaE
     xS0_E : array
-        R.A. of source position on sky at t = t0_com (arcsec) in an
+        R.A. of source position on sky at t = t0 (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
     xS0_N : array
-        Dec. of source position on sky at t = t0_com (arcsec) in an
+        Dec. of source position on sky at t = t0 (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
     omega_pri: float
@@ -10082,6 +10249,32 @@ class PSBL_PhotAstrom_EllOrbs_Param3(PSBL_PhotAstromParam3):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0``, ``u0_amp`` and ``xS0_E`` / ``xS0_N`` are in the lens
+    geometric-midpoint frame, defined at an instant: at ``t0`` the source
+    minus the midpoint (at that instant) is perpendicular to the relative
+    proper motion, ``u0_amp`` is that offset, and ``xS0`` is the source
+    position at ``t0``. ``t0`` is a reference epoch, not a closest approach.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The input midpoint pair is the internal frame: ``t0_mid``, ``u0_amp_mid``,
+      ``beta_mid`` and ``xL0_mid`` equal ``t0``, ``u0_amp``, ``beta`` and ``xL0``.
+    * ``t0_com`` is the only true closest approach. The lens CoM moves on a
+      straight line, and the source passes it at ``t0_com`` with impact
+      parameter ``u0_amp_com`` (vector ``u0_com``, ``beta_com`` in mas);
+      ``xL0_com`` and ``xS0_com`` are the lens CoM and the source at
+      ``t0_com``. The lens orbits are evaluated about the CoM.
+    * ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` describe the primary lens at an
+      instant and are root-solved on first access.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         't0',
@@ -10162,21 +10355,14 @@ class PSBL_PhotAstrom_EllOrbs_Param3(PSBL_PhotAstromParam3):
         self.e = e
         self.tp = tp
 
-        orb = orbits.Orbit()
-        orb.w = self.omega_pri
-        orb.o = self.big_omega_sec
-        orb.i = self.i
-        orb.e = self.e
-        orb.tp = (self.tp)
-        orb.aleph = self.aleph *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_sec *1e-3
-        orb.p = self.p
+        # Lens orbit about the CoM (offsets in arcsec).
+        orb = keplerian_lens_orbit(self.omega_pri, self.big_omega_sec, self.i,
+                                   self.e, self.tp, self.p,
+                                   self.aleph * 1e-3, self.aleph_sec * 1e-3)
 
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alpha = np.rad2deg(self.alpha_rad) # Defined at tp
-
+        # Binary axis (secondary -> primary) and projected separation at t0.
+        self.alpha_rad, sep_t0 = keplerian_binary_axis(orb, t0)
+        self.alpha = np.rad2deg(self.alpha_rad)
 
         super().__init__(t0, u0_amp, tE, log10_thetaE, piS,
                  piE_E, piE_N, xS0_E, xS0_N, muS_E, muS_N,
@@ -10184,24 +10370,30 @@ class PSBL_PhotAstrom_EllOrbs_Param3(PSBL_PhotAstromParam3):
                  b_sff, mag_base, dmag_Lp_Ls,
                  raL=raL, decL=decL, obsLocation=obsLocation, root_tol=root_tol)
 
-        #Orbital parameters
-
-
+        # The static parent sets sep = a; keep it, and record the separation at t0.
+        self.sep_t0 = sep_t0 * 1e3  # mas
         self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
-        qeff = (1 - q) / (1 + q)
-        self.t0_com = self.t0 + 0.5 * qeff * self.tE * self.sep * np.cos(self.phi_rad) / self.thetaE_amp
-        self.u0_amp_com = self.u0_amp + 0.5 * qeff * self.sep * np.sin(self.phi_rad) / self.thetaE_amp
+        self.phi = np.rad2deg(self.phi_rad)
 
-        self.beta_com = self.u0_amp_com * self.thetaE_amp
-        self.u0_hat_com = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta_com)
-        self.u0_com = np.abs(self.u0_amp_com) * self.u0_hat_com
-        self.thetaS0_com = self.u0_com * self.thetaE_amp  # mas
-        self.xL0_com = self.xS0 - (self.thetaS0_com * 1e-3)
+        # Geometric midpoint at t0 (the input frame) -> CoM closest approach.
+        self.t0_com, self.u0_amp_com = fc.convert_u0_amp_t0_psbl_orbit(
+            self.t0, self.u0_amp, self.tE, self.thetaE_hat, orb,
+            self.thetaE_amp * 1e-3, 'geom_mid', 'COM')
 
-        # Source tracks run from self.t0, so carry xS0 from t0_com to t0.
-        self.xS0 = shift_source_reference(self.xS0, self.muS,
-                                          self.t0_com, self.t0)
+        # Lens midpoint at t0.
         self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+
+        # xS0 is the source at the input t0; the CoM frame is at t0_com.
+        xS0_at_com = shift_source_reference(self.xS0, self.muS,
+                                            self.t0, self.t0_com)
+        set_keplerian_com_frame(self, orb, None, xS0_at_com,
+                                set_internal=False)
+
+        # The input midpoint pair stays the internal frame (no root solve).
+        self.t0_mid = self.t0
+        self.u0_amp_mid = self.u0_amp
+        self.beta_mid = self.beta
+        self.xL0_mid = self.xL0
 
         PSPL_Param().__init__()
         return
@@ -10215,10 +10407,11 @@ class PSBL_PhotAstrom_CircOrbs_Param3(PSBL_PhotAstrom_EllOrbs_Param3):
     Attributes
     ----------
     t0 : float
-        Time of closest approach between source and the GEOMETRIC center of the lens.
+        Reference epoch (MJD.DDD) of the geometric-midpoint frame; not a
+        closest-approach time (see Notes).
     u0_amp : float
         Angular distance between the source and the GEOMETRIC center of the lenses
-        on the plane of the sky at closest approach in units of thetaE. Can
+        on the plane of the sky at t0 in units of thetaE (see Notes). Can
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -10233,11 +10426,11 @@ class PSBL_PhotAstrom_CircOrbs_Param3(PSBL_PhotAstrom_EllOrbs_Param3):
     piE_N : float
         The microlensing parallax in the North direction in units of thetaE
     xS0_E : array
-        R.A. of source position on sky at t = t0_com (arcsec) in an
+        R.A. of source position on sky at t = t0 (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
     xS0_N : array
-        Dec. of source position on sky at t = t0_com (arcsec) in an
+        Dec. of source position on sky at t = t0 (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
     omega_pri: float
@@ -10283,6 +10476,32 @@ class PSBL_PhotAstrom_CircOrbs_Param3(PSBL_PhotAstrom_EllOrbs_Param3):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0``, ``u0_amp`` and ``xS0_E`` / ``xS0_N`` are in the lens
+    geometric-midpoint frame, defined at an instant: at ``t0`` the source
+    minus the midpoint (at that instant) is perpendicular to the relative
+    proper motion, ``u0_amp`` is that offset, and ``xS0`` is the source
+    position at ``t0``. ``t0`` is a reference epoch, not a closest approach.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The input midpoint pair is the internal frame: ``t0_mid``, ``u0_amp_mid``,
+      ``beta_mid`` and ``xL0_mid`` equal ``t0``, ``u0_amp``, ``beta`` and ``xL0``.
+    * ``t0_com`` is the only true closest approach. The lens CoM moves on a
+      straight line, and the source passes it at ``t0_com`` with impact
+      parameter ``u0_amp_com`` (vector ``u0_com``, ``beta_com`` in mas);
+      ``xL0_com`` and ``xS0_com`` are the lens CoM and the source at
+      ``t0_com``. The lens orbits are evaluated about the CoM.
+    * ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` describe the primary lens at an
+      instant and are root-solved on first access.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         't0',
@@ -10404,10 +10623,22 @@ class PSBL_PhotAstromParam4(PSPL_Param):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_com`` / ``u0_amp_com`` are the closest approach to the lens
+    center of mass (CoM). They are converted to the geometric midpoint.
+
+    ``t0``, ``u0_amp``, ``u0``, ``beta`` and ``xL0`` always refer to the
+    geometric midpoint of the lenses. The static lenses sit at
+    ``xL0 +/- (sep / 2) * (sin(alpha), cos(alpha))`` (primary on the ``+``
+    side), and the CoM at ``xL0 + (1 - q) / (1 + q) * (sep / 2) *
+    (sin(alpha), cos(alpha))``. Frames are converted with
+    :func:`bagle.model.convert_u0_amp_t0_psbl`.
     """
     fitter_param_names = [
-        't0',
-        'u0_amp',
+        't0_com',
+        'u0_amp_com',
         'tE',
         'thetaE',
         'piS',
@@ -10467,9 +10698,11 @@ class PSBL_PhotAstromParam4(PSPL_Param):
 
         # Derived quantities
         self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
-        qeff = (1 - q) / (1 + q)
-        self.t0 = self.t0_com - 0.5 * qeff * self.tE * self.sep * np.cos(self.phi_rad) / self.thetaE_amp
-        self.u0_amp = self.u0_amp_com - 0.5 * qeff * self.sep * np.sin(self.phi_rad) / self.thetaE_amp
+        # Shift the CoM closest approach to the geometric midpoint.
+        self.t0, self.u0_amp = convert_u0_amp_t0_psbl(
+            self.t0_com, self.u0_amp_com, self.tE, self.thetaE_amp,
+            self.piE / np.linalg.norm(self.piE), self.q, self.sep, self.phi_rad,
+            'COM')
 
         self.beta = self.u0_amp * self.thetaE_amp
         self.piE_amp = np.linalg.norm(self.piE)
@@ -10552,7 +10785,7 @@ class PSBL_PhotAstrom_EllOrbs_Param4(PSBL_PhotAstromParam4):
         Time of closest approach between the source and the CoM of the lenses, as seen from Earth (MJD.DDD)
     u0_amp_com : float
         Angular distance between the source and the binary lens COM
-        on the plane of the sky at closest approach in units of thetaE. Can be
+        on the plane of the sky at t0 in units of thetaE (see Notes). Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -10567,11 +10800,11 @@ class PSBL_PhotAstrom_EllOrbs_Param4(PSBL_PhotAstromParam4):
     piE_N : float
         The microlensing parallax in the North direction in units of thetaE
 
-    xS0_E : array
+    xS0_com_E : array
         R.A. of source position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
+    xS0_com_N : array
         Dec. of source position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
@@ -10619,6 +10852,35 @@ class PSBL_PhotAstrom_EllOrbs_Param4(PSBL_PhotAstromParam4):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_com``, ``u0_amp_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in
+    the lens center-of-mass (CoM) frame: the source passes the lens CoM at
+    ``t0_com`` with impact parameter ``u0_amp_com``, and ``xS0_com`` is the
+    source position at ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM frame. ``t0``,
+      ``u0_amp`` / ``u0``, ``beta``, ``xL0`` and ``xS0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com``, ``xL0_com`` and ``xS0_com``.
+      ``t0_com`` is the only true closest approach: the lens CoM moves on a
+      straight line, and the lens orbits are evaluated about it.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      source relative to the geometric midpoint of the lenses. The midpoint
+      orbits the CoM, so they are defined at an instant: at ``t0_mid`` the
+      source minus the midpoint (at that instant) is perpendicular to the
+      relative proper motion. They are a reference epoch, not a closest
+      approach, and are root-solved on first access.
+      ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` do the same for the
+      primary lens.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         't0_com',
@@ -10628,8 +10890,8 @@ class PSBL_PhotAstrom_EllOrbs_Param4(PSBL_PhotAstromParam4):
         'piS',
         'piE_E',
         'piE_N',
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'omega_pri',
         'big_omega_sec',
         'i',
@@ -10643,7 +10905,7 @@ class PSBL_PhotAstrom_EllOrbs_Param4(PSBL_PhotAstromParam4):
         'mag_src',
         'dmag_Lp_Ls',
     ]
-    filt_param_names = ['xS0_E', 'xS0_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
+    filt_param_names = ['xS0_com_E', 'xS0_com_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
     filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
     additional_param_names = ['mL', 'piL', 'piRel',
                               'muL_E', 'muL_N',
@@ -10655,7 +10917,8 @@ class PSBL_PhotAstrom_EllOrbs_Param4(PSBL_PhotAstromParam4):
 
 
     def __init__(self, t0_com, u0_amp_com, tE, thetaE, piS,
-                 piE_E, piE_N, xS0_E, xS0_N, omega_pri, big_omega_sec, i, e, tp, a, muS_E, muS_N,
+                 piE_E, piE_N, xS0_com_E, xS0_com_N, omega_pri, big_omega_sec,
+                 i, e, tp, a, muS_E, muS_N,
                  q,
                  b_sff, mag_src, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
@@ -10696,42 +10959,46 @@ class PSBL_PhotAstrom_EllOrbs_Param4(PSBL_PhotAstromParam4):
         self.e = e
         self.tp = tp
 
-        orb = orbits.Orbit()
-        orb.w = self.omega_pri
-        orb.o = self.big_omega_sec
-        orb.i = self.i
-        orb.e = self.e
-        orb.tp = (self.tp)
-        orb.aleph = self.aleph *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_sec *1e-3
-        orb.p = self.p
+        # Lens orbit about the CoM (offsets in arcsec).
+        orb = keplerian_lens_orbit(self.omega_pri, self.big_omega_sec, self.i,
+                                   self.e, self.tp, self.p,
+                                   self.aleph * 1e-3, self.aleph_sec * 1e-3)
 
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alpha = np.rad2deg(self.alpha_rad) #Defined at tp
+        # Provisional axis for the static parent (replaced by the axis at t0).
+        self.alpha_rad, _ = keplerian_binary_axis(orb, t0_com)
+        self.alpha = np.rad2deg(self.alpha_rad)
 
         self.b_sff = b_sff
         self.mag_src = mag_src
         self.dmag_Lp_Ls = dmag_Lp_Ls
+        # Input source position at t0_com (stacked to xS0_com).
+        self.xS0_com_E = xS0_com_E
+        self.xS0_com_N = xS0_com_N
 
+        # The static parent takes the baseline magnitude.
+        mag_base = (np.asarray(mag_src, dtype=float)
+                    + 2.5 * np.log10(np.asarray(b_sff, dtype=float)))
         super().__init__(t0_com, u0_amp_com, tE, thetaE, piS,
-                         piE_E, piE_N, xS0_E, xS0_N, muS_E, muS_N,
+                         piE_E, piE_N, xS0_com_E, xS0_com_N, muS_E, muS_N,
                          q, self.a, self.alpha,
-                         b_sff, mag_src, dmag_Lp_Ls,
+                         b_sff, mag_base, dmag_Lp_Ls,
                          raL=raL, decL=decL, obsLocation=obsLocation, root_tol=root_tol)
 
-        # Orbital parameters
-        self.beta_com = self.u0_amp_com * self.thetaE_amp
-        self.u0_hat_com = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta_com)
-        self.u0_com = np.abs(self.u0_amp_com) * self.u0_hat_com
-        self.thetaS0_com = self.u0_com * self.thetaE_amp  # mas
-        self.xL0_com = self.xS0 - (self.thetaS0_com * 1e-3) #arcseconds
+        # Internal frame = lens CoM (the input frame); the midpoint and
+        # primary pairs are root-solved lazily (see Notes). This replaces
+        # the static parent's fixed-axis midpoint conversion.
+        set_keplerian_com_frame(self, orb, None, self.xS0_com)
+        self.xS0 = np.array(self.xS0_com)
+        self.xS0_E = self.xS0[:, 0]
+        self.xS0_N = self.xS0[:, 1]
 
-        # Source tracks run from self.t0, so carry xS0 from t0_com to t0.
-        self.xS0 = shift_source_reference(self.xS0, self.muS,
-                                          self.t0_com, self.t0)
-        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+        # Binary axis (secondary -> primary) and projected separation at t0.
+        self.alpha_rad, sep_t0 = keplerian_binary_axis(orb, self.t0)
+        self.alpha = np.rad2deg(self.alpha_rad)
+        self.sep_t0 = sep_t0 * 1e3  # mas
+        self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
+        self.phi = np.rad2deg(self.phi_rad)
+
 
         PSPL_Param().__init__()
         return
@@ -10749,7 +11016,7 @@ class PSBL_PhotAstrom_CircOrbs_Param4(PSBL_PhotAstrom_EllOrbs_Param4):
         Time of closest approach between the source and the CoM of the lenses, as seen from Earth (MJD.DDD)
     u0_amp_com : float
         Angular distance between the source and the binary lens COM
-        on the plane of the sky at closest approach in units of thetaE. Can be
+        on the plane of the sky at t0 in units of thetaE (see Notes). Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -10764,11 +11031,11 @@ class PSBL_PhotAstrom_CircOrbs_Param4(PSBL_PhotAstrom_EllOrbs_Param4):
     piE_N : float
         The microlensing parallax in the North direction in units of thetaE
 
-    xS0_E : array
+    xS0_com_E : array
         R.A. of source position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
+    xS0_com_N : array
         Dec. of source position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
@@ -10816,6 +11083,35 @@ class PSBL_PhotAstrom_CircOrbs_Param4(PSBL_PhotAstrom_EllOrbs_Param4):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_com``, ``u0_amp_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in
+    the lens center-of-mass (CoM) frame: the source passes the lens CoM at
+    ``t0_com`` with impact parameter ``u0_amp_com``, and ``xS0_com`` is the
+    source position at ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM frame. ``t0``,
+      ``u0_amp`` / ``u0``, ``beta``, ``xL0`` and ``xS0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com``, ``xL0_com`` and ``xS0_com``.
+      ``t0_com`` is the only true closest approach: the lens CoM moves on a
+      straight line, and the lens orbits are evaluated about it.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      source relative to the geometric midpoint of the lenses. The midpoint
+      orbits the CoM, so they are defined at an instant: at ``t0_mid`` the
+      source minus the midpoint (at that instant) is perpendicular to the
+      relative proper motion. They are a reference epoch, not a closest
+      approach, and are root-solved on first access.
+      ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` do the same for the
+      primary lens.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         't0_com',
@@ -10825,8 +11121,8 @@ class PSBL_PhotAstrom_CircOrbs_Param4(PSBL_PhotAstrom_EllOrbs_Param4):
         'piS',
         'piE_E',
         'piE_N',
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'omega_pri',
         'big_omega_sec',
         'i',
@@ -10839,7 +11135,7 @@ class PSBL_PhotAstrom_CircOrbs_Param4(PSBL_PhotAstrom_EllOrbs_Param4):
         'mag_src',
         'dmag_Lp_Ls',
     ]
-    filt_param_names = ['xS0_E', 'xS0_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
+    filt_param_names = ['xS0_com_E', 'xS0_com_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
     filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
     additional_param_names = ['mL', 'piL', 'piRel',
                               'muL_E', 'muL_N',
@@ -10850,14 +11146,14 @@ class PSBL_PhotAstrom_CircOrbs_Param4(PSBL_PhotAstrom_EllOrbs_Param4):
     orbitFlag = 'Keplerian'
 
     def __init__(self, t0_com, u0_amp_com, tE, thetaE, piS,
-                 piE_E, piE_N, xS0_E, xS0_N,
+                 piE_E, piE_N, xS0_com_E, xS0_com_N,
                  omega_pri, big_omega_sec, i, tp, a, muS_E, muS_N,
                  q,
                  b_sff, mag_src, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
         e=0
         super().__init__(t0_com, u0_amp_com, tE, thetaE, piS,
-                         piE_E, piE_N, xS0_E, xS0_N,
+                         piE_E, piE_N, xS0_com_E, xS0_com_N,
                          omega_pri, big_omega_sec, i, e, tp, a, muS_E, muS_N,
                          q,
                          b_sff, mag_src, dmag_Lp_Ls,
@@ -10934,6 +11230,18 @@ class PSBL_PhotAstromParam5(PSPL_Param):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_prim`` / ``u0_amp_prim`` are the closest approach to the
+    primary lens. They are converted to the geometric midpoint.
+
+    ``t0``, ``u0_amp``, ``u0``, ``beta`` and ``xL0`` always refer to the
+    geometric midpoint of the lenses. The static lenses sit at
+    ``xL0 +/- (sep / 2) * (sin(alpha), cos(alpha))`` (primary on the ``+``
+    side), and the CoM at ``xL0 + (1 - q) / (1 + q) * (sep / 2) *
+    (sin(alpha), cos(alpha))``. Frames are converted with
+    :func:`bagle.model.convert_u0_amp_t0_psbl`.
     """
     fitter_param_names = [
         't0_prim',
@@ -11000,8 +11308,11 @@ class PSBL_PhotAstromParam5(PSPL_Param):
         # Derived quantities
         self.mag_src = self.mag_base - 2.5 * np.log10(self.b_sff)
         self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
-        self.t0 = self.t0_prim - 0.5 * self.tE * self.sep * np.cos(self.phi_rad) / self.thetaE_amp
-        self.u0_amp = self.u0_amp_prim - 0.5 * self.sep * np.sin(self.phi_rad) / self.thetaE_amp
+        # Shift the primary closest approach to the geometric midpoint.
+        self.t0, self.u0_amp = convert_u0_amp_t0_psbl(
+            self.t0_prim, self.u0_amp_prim, self.tE, self.thetaE_amp,
+            self.piE / np.linalg.norm(self.piE), self.q, self.sep, self.phi_rad,
+            'prim_center')
 
         self.beta = self.u0_amp * self.thetaE_amp
         self.piE_amp = np.linalg.norm(self.piE)
@@ -11137,10 +11448,23 @@ class PSBL_PhotAstromParam6(PSPL_Param):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    The fitter names ``t0`` / ``u0_amp`` are the closest approach to the
+    PRIMARY lens; they are stored as ``t0_prim`` / ``u0_amp_prim`` and
+    converted to the midpoint ``t0`` / ``u0_amp``.
+
+    ``t0``, ``u0_amp``, ``u0``, ``beta`` and ``xL0`` always refer to the
+    geometric midpoint of the lenses. The static lenses sit at
+    ``xL0 +/- (sep / 2) * (sin(alpha), cos(alpha))`` (primary on the ``+``
+    side), and the CoM at ``xL0 + (1 - q) / (1 + q) * (sep / 2) *
+    (sin(alpha), cos(alpha))``. Frames are converted with
+    :func:`bagle.model.convert_u0_amp_t0_psbl`.
     """
     fitter_param_names = [
-        't0',
-        'u0_amp',
+        't0_prim',
+        'u0_amp_prim',
         'tE',
         'thetaE',
         'piS',
@@ -11168,15 +11492,15 @@ class PSBL_PhotAstromParam6(PSPL_Param):
     orbitFlag=False
 
 
-    def __init__(self, t0, u0_amp, tE, thetaE, piS,
+    def __init__(self, t0_prim, u0_amp_prim, tE, thetaE, piS,
                  piE_E, piE_N, xS0_E, xS0_N, muS_E, muS_N,
                  q, sep, alpha,
                  b_sff, mag_src, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
-        self.t0_prim = t0
-        self.t0 = t0
-        self.u0_amp_prim = u0_amp
-        self.u0_amp = u0_amp
+        self.t0_prim = t0_prim
+        self.t0 = t0_prim
+        self.u0_amp_prim = u0_amp_prim
+        self.u0_amp = u0_amp_prim
         self.tE = tE
         self.piE = np.array([piE_E, piE_N])
         self.thetaE_amp = thetaE
@@ -11202,8 +11526,11 @@ class PSBL_PhotAstromParam6(PSPL_Param):
 
         # Derived quantities
         self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
-        self.t0 = self.t0_prim - 0.5 * self.tE * self.sep * np.cos(self.phi_rad) / self.thetaE_amp
-        self.u0_amp = self.u0_amp_prim - 0.5 * self.sep * np.sin(self.phi_rad) / self.thetaE_amp
+        # Shift the primary closest approach to the geometric midpoint.
+        self.t0, self.u0_amp = convert_u0_amp_t0_psbl(
+            self.t0_prim, self.u0_amp_prim, self.tE, self.thetaE_amp,
+            self.piE / np.linalg.norm(self.piE), self.q, self.sep, self.phi_rad,
+            'prim_center')
 
         self.beta = self.u0_amp * self.thetaE_amp
         self.piE_amp = np.linalg.norm(self.piE)
@@ -11346,8 +11673,8 @@ class PSBL_PhotAstrom_AccOrbs_Param6(PSBL_PhotAstromParam6):
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
     """
     fitter_param_names = [
-        't0',
-        'u0_amp',
+        't0_prim',
+        'u0_amp_prim',
         'tE',
         'thetaE',
         'piS',
@@ -11465,8 +11792,8 @@ class PSBL_PhotAstrom_LinOrbs_Param6(PSBL_PhotAstrom_AccOrbs_Param6):
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
     """
     fitter_param_names = [
-        't0',
-        'u0_amp',
+        't0_prim',
+        'u0_amp_prim',
         'tE',
         'thetaE',
         'piS',
@@ -11495,13 +11822,13 @@ class PSBL_PhotAstrom_LinOrbs_Param6(PSBL_PhotAstrom_AccOrbs_Param6):
     paramPhotFlag = True
     orbitFlag = 'linear'
 
-    def __init__(self, t0, u0_amp, tE, thetaE, piS,
+    def __init__(self, t0_prim, u0_amp_prim, tE, thetaE, piS,
                  piE_E, piE_N, xS0_E, xS0_N,
                  delta_muL_sec_E, delta_muL_sec_N, muS_E, muS_N,
                  q, sep, alpha,
                  b_sff, mag_src, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
-        super().__init__(t0, u0_amp, tE, thetaE, piS,
+        super().__init__(t0_prim, u0_amp_prim, tE, thetaE, piS,
                          piE_E, piE_N, xS0_E, xS0_N,
                          delta_muL_sec_E, delta_muL_sec_N, 0, 0, muS_E, muS_N,
                          q, sep, alpha,
@@ -11573,6 +11900,18 @@ class PSBL_PhotAstromParam7(PSPL_Param):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_p`` / ``beta_p`` (mas) are the closest approach to the primary
+    lens. They are converted to the geometric midpoint.
+
+    ``t0``, ``u0_amp``, ``u0``, ``beta`` and ``xL0`` always refer to the
+    geometric midpoint of the lenses. The static lenses sit at
+    ``xL0 +/- (sep / 2) * (sin(alpha), cos(alpha))`` (primary on the ``+``
+    side), and the CoM at ``xL0 + (1 - q) / (1 + q) * (sep / 2) *
+    (sin(alpha), cos(alpha))``. Frames are converted with
+    :func:`bagle.model.convert_u0_amp_t0_psbl`.
     """
     fitter_param_names = [
         'mLp',
@@ -11704,7 +12043,9 @@ class PSBL_PhotAstromParam7(PSPL_Param):
                                                            mu_rel_x=self.muRel[0], mu_rel_y=self.muRel[1],
                                                            coords_in='prim_center', coords_out='geom_mid')
         self.u0 = np.array([u0_x_out, u0_y_out])
-        self.u0_amp = np.sqrt(self.u0[0] ** 2 + self.u0[1] ** 2)
+
+        # Signed amplitude, projected onto the positive-u0_amp direction.
+        self.u0_amp = np.dot(self.u0, u0_hat_from_thetaE_hat(self.thetaE_hat, 1.0))
         self.t0 = t0_out
         self.beta = self.u0_amp * self.thetaE_amp
 
@@ -11953,18 +12294,19 @@ class PSBL_PhotAstrom_EllOrbs_Param7(PSPL_Param):
     mLp, mLs : float
         Masses of the lenses (Msun)
     t0_p : float
-        Time of closest approach between source and PRIMARY LENS (MJD.DDD)
-    xS0_E : array
-        R.A. of source position on sky at t = t0 (arcsec) in an
+        Reference epoch (MJD.DDD) of the primary frame; not a closest-approach
+        time (see Notes).
+    xS0_p_E : array
+        R.A. of source position on sky at t = t0_p (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
-        Dec. of source position on sky at t = t0 (arcsec) in an
+    xS0_p_N : array
+        Dec. of source position on sky at t = t0_p (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
     beta_p : float
         Angular distance between the source and the PRIMARY LENS
-        of the lenses on the plane of the sky (mas) at t0. Can be
+        of the lenses on the plane of the sky (mas) at t0_p. Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -12018,13 +12360,42 @@ class PSBL_PhotAstrom_EllOrbs_Param7(PSPL_Param):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_p``, ``beta_p`` and ``xS0_p_E`` / ``xS0_p_N`` are in the
+    primary-lens frame, defined at an instant: at ``t0_p`` the source minus
+    the primary lens (at that instant) is perpendicular to the relative
+    proper motion, ``beta_p`` is that offset, and ``xS0_p`` is the source
+    position at ``t0_p``. ``t0_p`` is a reference epoch, not a closest
+    approach.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM frame. ``t0``,
+      ``u0_amp`` / ``u0``, ``beta``, ``xL0`` and ``xS0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com``, ``xL0_com`` and ``xS0_com``.
+      ``t0_com`` is the only true closest approach: the lens CoM moves on a
+      straight line, and the lens orbits are evaluated about it.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      source relative to the geometric midpoint of the lenses. The midpoint
+      orbits the CoM, so they are defined at an instant: at ``t0_mid`` the
+      source minus the midpoint (at that instant) is perpendicular to the
+      relative proper motion. They are a reference epoch, not a closest
+      approach, and are root-solved on first access.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         'mLp',
         'mLs',
         't0_p',
-        'xS0_E',
-        'xS0_N',
+        'xS0_p_E',
+        'xS0_p_N',
         'beta_p',
         'muL_E',
         'muL_N',
@@ -12042,14 +12413,14 @@ class PSBL_PhotAstrom_EllOrbs_Param7(PSPL_Param):
         'mag_src',
         'dmag_Lp_Ls',
     ]
-    filt_param_names = ['xS0_E', 'xS0_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
+    filt_param_names = ['xS0_p_E', 'xS0_p_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
     filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
 
     paramAstromFlag = True
     orbitFlag='Keplerian'
     paramPhotFlag = True
 
-    def __init__(self, mLp, mLs, t0_p, xS0_E, xS0_N,
+    def __init__(self, mLp, mLs, t0_p, xS0_p_E, xS0_p_N,
                  beta_p, muL_E, muL_N, omega_pri, big_omega_sec, i, e, tp, a, muS_E, muS_N, dL, dS,
                  b_sff, mag_src, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
@@ -12057,8 +12428,11 @@ class PSBL_PhotAstrom_EllOrbs_Param7(PSPL_Param):
         self.mLp = mLp  # Msun
         self.mLs = mLs  # Msun
         self.t0_p = t0_p
-        self.xS0_E = xS0_E
-        self.xS0_N = xS0_N
+        self.xS0_p_E = xS0_p_E
+        self.xS0_p_N = xS0_p_N
+        # Stacked into xS0 by PSPL_Param; moved to t0_com below.
+        self.xS0_E = xS0_p_E
+        self.xS0_N = xS0_p_N
         self.beta_p = beta_p
         self.muL = np.array([muL_E, muL_N])
         self.muS = np.array([muS_E, muS_N])
@@ -12128,27 +12502,14 @@ class PSBL_PhotAstrom_EllOrbs_Param7(PSPL_Param):
         self.i = i
         self.e = e
         self.tp = tp
-        orb = orbits.Orbit()
-        orb.w = self.omega_pri
-        orb.o = self.big_omega_sec
-        orb.i = self.i
-        orb.e = self.e
-        orb.tp = (self.tp)
-        orb.aleph = self.aleph *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_sec *1e-3
-        orb.p = self.p
-                     
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
+        # Lens orbit about the CoM (offsets in arcsec).
+        orb = keplerian_lens_orbit(self.omega_pri, self.big_omega_sec, self.i,
+                                   self.e, self.tp, self.p,
+                                   self.aleph * 1e-3, self.aleph_sec * 1e-3)
 
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alpha = np.rad2deg(self.alpha_rad) # Defined at tp
-                     
-                     
-        # Calculate other angles
+        # Position angle of piE (phi, the binary-axis angle, is set at t0 below).
         self.phi_piE_rad = np.arctan2(self.piE[0], self.piE[1])
         self.phi_piE = self.phi_piE_rad * 180.0 / np.pi
-        self.phi_rad = self.alpha_rad - self.phi_piE_rad
-        self.phi = self.phi_rad * 180.0 / np.pi
 
         # Comment on sign conventions:
         # thetaS0 = xS0 - xL0
@@ -12171,42 +12532,28 @@ class PSBL_PhotAstrom_EllOrbs_Param7(PSPL_Param):
         self.u0_amp_p = self.beta_p / self.thetaE_amp  # in Einstein units
         self.u0_p = np.abs(self.u0_amp_p) * self.u0_hat_p
 
-        # Calculate t0 and beta for geometric center of lens
+        # Primary at t0_p -> CoM closest approach (explicit).
         self.q = self.mLs / self.mLp
-        u0_x_out, u0_y_out, t0_out = fc.convert_u0_t0_psbl(t0_in=self.t0_p, u0_x_in=self.u0_p[0], u0_y_in=self.u0_p[1],
-                                                           tE=self.tE, theta_E=self.thetaE_amp,
-                                                           q=self.q, phi=self.phi_rad, sep=self.sep,
-                                                           mu_rel_x=self.muRel[0], mu_rel_y=self.muRel[1],
-                                                           coords_in='prim_center', coords_out='geom_mid')
-        self.u0 = np.array([u0_x_out, u0_y_out])
-        self.u0_amp = np.sqrt(self.u0[0] ** 2 + self.u0[1] ** 2)
-        self.t0 = t0_out
-        self.beta = self.u0_amp * self.thetaE_amp
+        self.t0_com, self.u0_amp_com = fc.convert_u0_amp_t0_psbl_orbit(
+            self.t0_p, self.u0_amp_p, self.tE, self.thetaE_hat, orb,
+            self.thetaE_amp * 1e-3, 'prim_center', 'COM')
 
-        # Angular separation vector between source and lens (vector from lens to source)
-        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
+        # xS0_p is the source at the input t0_p; carry it to t0_com.
+        xS0_at_com = shift_source_reference(self.xS0_p, self.muS,
+                                            self.t0_p, self.t0_com)
 
-        # Calculate the position of the lens on the sky at time, t0
-        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+        # Internal frame = lens CoM; the midpoint pair is root-solved lazily.
+        set_keplerian_com_frame(self, orb, None, xS0_at_com)
+        self.xS0 = np.array(xS0_at_com)
+        self.xS0_E = self.xS0[:, 0]
+        self.xS0_N = self.xS0[:, 1]
 
-        u0_x_com, u0_y_com, t0_com = fc.convert_u0_t0_psbl(t0_in=self.t0, u0_x_in=self.u0[0], u0_y_in=self.u0[1],
-                                                           tE=self.tE, theta_E=self.thetaE_amp,
-                                                           q=self.q, phi=self.phi_rad, sep=self.a,
-                                                           mu_rel_x=self.muRel[0], mu_rel_y=self.muRel[1],
-                                                           coords_in='geom_mid', coords_out='COM')
-
-
-        self.t0_com = t0_com
-        self.u0_com = np.array([u0_x_com, u0_y_com])
-        self.u0_amp_com = np.sqrt(self.u0_com[0] ** 2 + self.u0_com[1] ** 2)
-        self.beta_com = self.u0_amp_com * self.thetaE_amp
-        self.u0_hat_com = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta_com)
-        self.u0_com = np.abs(self.u0_amp_com) * self.u0_hat_com
-        self.thetaS0_com = self.u0_com * self.thetaE_amp  # mas
-        # xS0 is the source at t0; the lens CoM is anchored at t0_com.
-        xS0_at_com = shift_source_reference(self.xS0, self.muS,
-                                            self.t0, self.t0_com)
-        self.xL0_com = xS0_at_com - (self.thetaS0_com * 1e-3) #arcseconds
+        # Binary axis (secondary -> primary) and projected separation at t0.
+        self.alpha_rad, sep_t0 = keplerian_binary_axis(orb, self.t0)
+        self.alpha = np.rad2deg(self.alpha_rad)
+        self.sep_t0 = sep_t0 * 1e3  # mas
+        self.phi_rad = self.alpha_rad - self.phi_piE_rad
+        self.phi = np.rad2deg(self.phi_rad)
 
         return
 
@@ -12221,18 +12568,19 @@ class PSBL_PhotAstrom_CircOrbs_Param7(PSBL_PhotAstrom_EllOrbs_Param7):
     mLp, mLs : float
         Masses of the lenses (Msun)
     t0_p : float
-        Time of closest approach between source and PRIMARY LENS (MJD.DDD)
-    xS0_E : array
-        R.A. of source position on sky at t = t0 (arcsec) in an
+        Reference epoch (MJD.DDD) of the primary frame; not a closest-approach
+        time (see Notes).
+    xS0_p_E : array
+        R.A. of source position on sky at t = t0_p (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
-        Dec. of source position on sky at t = t0 (arcsec) in an
+    xS0_p_N : array
+        Dec. of source position on sky at t = t0_p (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
     beta_p : float
         Angular distance between the source and the PRIMARY LENS
-        of the lenses on the plane of the sky (mas) at t0. Can be
+        of the lenses on the plane of the sky (mas) at t0_p. Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -12284,13 +12632,42 @@ class PSBL_PhotAstrom_CircOrbs_Param7(PSBL_PhotAstrom_EllOrbs_Param7):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_p``, ``beta_p`` and ``xS0_p_E`` / ``xS0_p_N`` are in the
+    primary-lens frame, defined at an instant: at ``t0_p`` the source minus
+    the primary lens (at that instant) is perpendicular to the relative
+    proper motion, ``beta_p`` is that offset, and ``xS0_p`` is the source
+    position at ``t0_p``. ``t0_p`` is a reference epoch, not a closest
+    approach.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM frame. ``t0``,
+      ``u0_amp`` / ``u0``, ``beta``, ``xL0`` and ``xS0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com``, ``xL0_com`` and ``xS0_com``.
+      ``t0_com`` is the only true closest approach: the lens CoM moves on a
+      straight line, and the lens orbits are evaluated about it.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      source relative to the geometric midpoint of the lenses. The midpoint
+      orbits the CoM, so they are defined at an instant: at ``t0_mid`` the
+      source minus the midpoint (at that instant) is perpendicular to the
+      relative proper motion. They are a reference epoch, not a closest
+      approach, and are root-solved on first access.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         'mLp',
         'mLs',
         't0_p',
-        'xS0_E',
-        'xS0_N',
+        'xS0_p_E',
+        'xS0_p_N',
         'beta_p',
         'muL_E',
         'muL_N',
@@ -12307,20 +12684,20 @@ class PSBL_PhotAstrom_CircOrbs_Param7(PSBL_PhotAstrom_EllOrbs_Param7):
         'mag_src',
         'dmag_Lp_Ls',
     ]
-    filt_param_names = ['xS0_E', 'xS0_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
+    filt_param_names = ['xS0_p_E', 'xS0_p_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
     filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
 
     paramAstromFlag = True
     orbitFlag='Keplerian'
     paramPhotFlag = True
 
-    def __init__(self, mLp, mLs, t0_p, xS0_E, xS0_N,
+    def __init__(self, mLp, mLs, t0_p, xS0_p_E, xS0_p_N,
                  beta_p, muL_E, muL_N, omega_pri, big_omega_sec, i, tp, a, muS_E, muS_N, dL, dS,
                  b_sff, mag_src, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
         e = 0
         super().__init__(
-            mLp, mLs, t0_p, xS0_E, xS0_N,
+            mLp, mLs, t0_p, xS0_p_E, xS0_p_N,
             beta_p, muL_E, muL_N, omega_pri, big_omega_sec, i, e, tp, a,
             muS_E, muS_N, dL, dS,
             b_sff, mag_src, dmag_Lp_Ls,
@@ -12397,6 +12774,18 @@ class PSBL_PhotAstromParam8(PSPL_Param):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_com`` / ``u0_amp_com`` are the closest approach to the lens
+    center of mass (CoM). They are converted to the geometric midpoint.
+
+    ``t0``, ``u0_amp``, ``u0``, ``beta`` and ``xL0`` always refer to the
+    geometric midpoint of the lenses. The static lenses sit at
+    ``xL0 +/- (sep / 2) * (sin(alpha), cos(alpha))`` (primary on the ``+``
+    side), and the CoM at ``xL0 + (1 - q) / (1 + q) * (sep / 2) *
+    (sin(alpha), cos(alpha))``. Frames are converted with
+    :func:`bagle.model.convert_u0_amp_t0_psbl`.
     """
     fitter_param_names = [
         't0_com',
@@ -12460,9 +12849,11 @@ class PSBL_PhotAstromParam8(PSPL_Param):
 
         # Derived quantities
         self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
-        qeff = (1 - q) / (1 + q)
-        self.t0 = self.t0_com - 0.5 * qeff * self.tE * self.sep * np.cos(self.phi_rad) / self.thetaE_amp
-        self.u0_amp = self.u0_amp_com - 0.5 * qeff * self.sep * np.sin(self.phi_rad) / self.thetaE_amp
+        # Shift the CoM closest approach to the geometric midpoint.
+        self.t0, self.u0_amp = convert_u0_amp_t0_psbl(
+            self.t0_com, self.u0_amp_com, self.tE, self.thetaE_amp,
+            self.piE / np.linalg.norm(self.piE), self.q, self.sep, self.phi_rad,
+            'COM')
 
         self.beta = self.u0_amp * self.thetaE_amp
         self.piE_amp = np.linalg.norm(self.piE)
@@ -12545,7 +12936,7 @@ class PSBL_PhotAstrom_EllOrbs_Param8(PSBL_PhotAstromParam8):
         Time of closest approach between the source and the CoM of the lenses, as seen from Earth (MJD.DDD)
     u0_amp_com : float
         Angular distance between the source and the binary lens COM
-        on the plane of the sky at closest approach in units of thetaE. Can be
+        on the plane of the sky at t0 in units of thetaE (see Notes). Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -12559,11 +12950,11 @@ class PSBL_PhotAstrom_EllOrbs_Param8(PSBL_PhotAstromParam8):
         The microlensing parallax in the East direction in units of thetaE
     piE_N : float
         The microlensing parallax in the North direction in units of thetaE
-    xS0_E : array
+    xS0_com_E : array
         R.A. of source position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
+    xS0_com_N : array
         Dec. of source position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
@@ -12610,6 +13001,35 @@ class PSBL_PhotAstrom_EllOrbs_Param8(PSBL_PhotAstromParam8):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_com``, ``u0_amp_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in
+    the lens center-of-mass (CoM) frame: the source passes the lens CoM at
+    ``t0_com`` with impact parameter ``u0_amp_com``, and ``xS0_com`` is the
+    source position at ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM frame. ``t0``,
+      ``u0_amp`` / ``u0``, ``beta``, ``xL0`` and ``xS0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com``, ``xL0_com`` and ``xS0_com``.
+      ``t0_com`` is the only true closest approach: the lens CoM moves on a
+      straight line, and the lens orbits are evaluated about it.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      source relative to the geometric midpoint of the lenses. The midpoint
+      orbits the CoM, so they are defined at an instant: at ``t0_mid`` the
+      source minus the midpoint (at that instant) is perpendicular to the
+      relative proper motion. They are a reference epoch, not a closest
+      approach, and are root-solved on first access.
+      ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` do the same for the
+      primary lens.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         't0_com',
@@ -12619,8 +13039,8 @@ class PSBL_PhotAstrom_EllOrbs_Param8(PSBL_PhotAstromParam8):
         'piS',
         'piE_E',
         'piE_N',
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'omega_pri',
         'big_omega_sec',
         'i',
@@ -12634,7 +13054,7 @@ class PSBL_PhotAstrom_EllOrbs_Param8(PSBL_PhotAstromParam8):
         'mag_src',
         'dmag_Lp_Ls',
     ]
-    filt_param_names = ['xS0_E', 'xS0_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
+    filt_param_names = ['xS0_com_E', 'xS0_com_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
     filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
     additional_param_names = ['mL', 'piL', 'piRel',
                               'muL_E', 'muL_N',
@@ -12645,7 +13065,7 @@ class PSBL_PhotAstrom_EllOrbs_Param8(PSBL_PhotAstromParam8):
     orbitFlag = 'Keplerian'
 
     def __init__(self, t0_com, u0_amp_com, tE, log10_thetaE, piS,
-                 piE_E, piE_N, xS0_E, xS0_N,
+                 piE_E, piE_N, xS0_com_E, xS0_com_N,
                  omega_pri, big_omega_sec, i, e, tp, a, muS_E, muS_N,
                  q,
                  b_sff, mag_src, dmag_Lp_Ls,
@@ -12686,38 +13106,40 @@ class PSBL_PhotAstrom_EllOrbs_Param8(PSBL_PhotAstromParam8):
         self.e = e
         self.tp = tp
 
-        orb = orbits.Orbit()
-        orb.w = self.omega_pri
-        orb.o = self.big_omega_sec
-        orb.i = self.i
-        orb.e = self.e
-        orb.tp = (self.tp)
-        orb.aleph = self.aleph * 1e-3  # arcseconds
-        orb.aleph2 = self.aleph_sec * 1e-3
-        orb.p = self.p
+        # Lens orbit about the CoM (offsets in arcsec).
+        orb = keplerian_lens_orbit(self.omega_pri, self.big_omega_sec, self.i,
+                                   self.e, self.tp, self.p,
+                                   self.aleph * 1e-3, self.aleph_sec * 1e-3)
 
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-
-        self.alpha_rad = np.arctan2(x - x2, y - y2)[0]
+        # Provisional axis for the static parent (replaced by the axis at t0).
+        self.alpha_rad, _ = keplerian_binary_axis(orb, t0_com)
         self.alpha = np.rad2deg(self.alpha_rad)
 
+        # Input source position at t0_com (stacked to xS0_com).
+        self.xS0_com_E = xS0_com_E
+        self.xS0_com_N = xS0_com_N
+
         super().__init__(t0_com, u0_amp_com, tE, log10_thetaE, piS,
-                         piE_E, piE_N, xS0_E, xS0_N, muS_E, muS_N,
+                         piE_E, piE_N, xS0_com_E, xS0_com_N, muS_E, muS_N,
                          q, self.a, self.alpha,
                          b_sff, mag_src, dmag_Lp_Ls,
                          raL=raL, decL=decL, obsLocation=obsLocation, root_tol=root_tol)
 
-        # Orbital parameters
-        self.beta_com = self.u0_amp_com * self.thetaE_amp
-        self.u0_hat_com = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta_com)
-        self.u0_com = np.abs(self.u0_amp_com) * self.u0_hat_com
-        self.thetaS0_com = self.u0_com * self.thetaE_amp  # mas
-        self.xL0_com = self.xS0 - (self.thetaS0_com * 1e-3)
+        # Internal frame = lens CoM (the input frame); the midpoint and
+        # primary pairs are root-solved lazily (see Notes). This replaces
+        # the static parent's fixed-axis midpoint conversion.
+        set_keplerian_com_frame(self, orb, None, self.xS0_com)
+        self.xS0 = np.array(self.xS0_com)
+        self.xS0_E = self.xS0[:, 0]
+        self.xS0_N = self.xS0[:, 1]
 
-        # Source tracks run from self.t0, so carry xS0 from t0_com to t0.
-        self.xS0 = shift_source_reference(self.xS0, self.muS,
-                                          self.t0_com, self.t0)
-        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+        # Binary axis (secondary -> primary) and projected separation at t0.
+        self.alpha_rad, sep_t0 = keplerian_binary_axis(orb, self.t0)
+        self.alpha = np.rad2deg(self.alpha_rad)
+        self.sep_t0 = sep_t0 * 1e3  # mas
+        self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
+        self.phi = np.rad2deg(self.phi_rad)
+
 
         PSPL_Param().__init__()
         return
@@ -12735,7 +13157,7 @@ class PSBL_PhotAstrom_CircOrbs_Param8(PSBL_PhotAstrom_EllOrbs_Param8):
         Time of closest approach between the source and the CoM of the lenses, as seen from Earth (MJD.DDD)
     u0_amp_com : float
         Angular distance between the source and the binary lens COM
-        on the plane of the sky at closest approach in units of thetaE. Can be
+        on the plane of the sky at t0 in units of thetaE (see Notes). Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -12750,11 +13172,11 @@ class PSBL_PhotAstrom_CircOrbs_Param8(PSBL_PhotAstrom_EllOrbs_Param8):
         The microlensing parallax in the East direction in units of thetaE
     piE_N : float
         The microlensing parallax in the North direction in units of thetaE
-    xS0_E : array
+    xS0_com_E : array
         R.A. of source position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
+    xS0_com_N : array
         Dec. of source position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
@@ -12805,18 +13227,46 @@ class PSBL_PhotAstrom_CircOrbs_Param8(PSBL_PhotAstrom_EllOrbs_Param8):
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
 
+    Notes
+    -----
+    Inputs ``t0_com``, ``u0_amp_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in
+    the lens center-of-mass (CoM) frame: the source passes the lens CoM at
+    ``t0_com`` with impact parameter ``u0_amp_com``, and ``xS0_com`` is the
+    source position at ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM frame. ``t0``,
+      ``u0_amp`` / ``u0``, ``beta``, ``xL0`` and ``xS0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com``, ``xL0_com`` and ``xS0_com``.
+      ``t0_com`` is the only true closest approach: the lens CoM moves on a
+      straight line, and the lens orbits are evaluated about it.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      source relative to the geometric midpoint of the lenses. The midpoint
+      orbits the CoM, so they are defined at an instant: at ``t0_mid`` the
+      source minus the midpoint (at that instant) is perpendicular to the
+      relative proper motion. They are a reference epoch, not a closest
+      approach, and are root-solved on first access.
+      ``t0_p``, ``u0_amp_p``, ``beta_p`` and ``xS0_p`` do the same for the
+      primary lens.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary) and ``sep_t0``
+      (projected separation) are evaluated at ``t0``. ``sep`` is the
+      semi-major axis ``a``.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
 
     fitter_param_names = [
-        't0',
-        'u0_amp',
+        't0_com',
+        'u0_amp_com',
         'tE',
         'log10_thetaE',
         'piS',
         'piE_E',
         'piE_N',
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'omega_pri',
         'big_omega_sec',
         'i',
@@ -12829,7 +13279,7 @@ class PSBL_PhotAstrom_CircOrbs_Param8(PSBL_PhotAstrom_EllOrbs_Param8):
         'mag_src',
         'dmag_Lp_Ls',
     ]
-    filt_param_names = ['xS0_E', 'xS0_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
+    filt_param_names = ['xS0_com_E', 'xS0_com_N', 'b_sff', 'mag_src', 'dmag_Lp_Ls']
     filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
     additional_param_names = ['mL', 'piL', 'piRel',
                               'muL_E', 'muL_N',
@@ -12840,14 +13290,14 @@ class PSBL_PhotAstrom_CircOrbs_Param8(PSBL_PhotAstrom_EllOrbs_Param8):
     orbitFlag = 'Keplerian'
 
     def __init__(self, t0_com, u0_amp_com, tE, log10_thetaE, piS,
-                 piE_E, piE_N, xS0_E, xS0_N,
+                 piE_E, piE_N, xS0_com_E, xS0_com_N,
                  omega_pri, big_omega_sec, i, tp, a, muS_E, muS_N,
                  q,
                  b_sff, mag_src, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
         e=0
         super().__init__(t0_com, u0_amp_com, tE, log10_thetaE, piS,
-                         piE_E, piE_N, xS0_E, xS0_N,
+                         piE_E, piE_N, xS0_com_E, xS0_com_N,
                          omega_pri, big_omega_sec, i, e, tp, a, muS_E, muS_N,
                          q,
                          b_sff, mag_src, dmag_Lp_Ls,
@@ -13015,62 +13465,107 @@ class PSBL_PhotParam1(PSPL_Param):
 
 class PSBL_Phot_EllOrbs_Param1(PSPL_Param):
     """
-    Point source binary lens, photometry only with orbital motion.
-
-    Note that this is a non-STATIC binary lens, i.e. there is orbital motion.
+    Point source binary lens, photometry only, with Keplerian orbital motion.
 
     Attributes
     ----------
-    t0: float
-        Time (MJD.DDD) of closest projected approach between source and lens
-        as seen in Solar System barycentric coordinates. This should be close,
-        but not exactly aligned with the photometric peak, as seen
-        from Earth or a Solar System satellite.
-    u0_amp: float
-        Angular distance between the lens and source on the plane of the
-        sky at closest approach in units of thetaE. It can be
+    t0 : float
+        Reference epoch (MJD.DDD) of the geometric-midpoint frame, in Solar
+        System barycentric coordinates; not a closest-approach time (see
+        Notes). The orbital state below is given at t0.
+    u0_amp : float
+        Angular distance between the source and the lens geometric midpoint
+        at t0 in units of thetaE (see Notes). It can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
-    tE: float
-        Einstein crossing time based on the system mass. [MJD]
-    piE_E: float
-        The microlensing parallax in the East direction in units of thetaE
-    piE_N: float
-        The microlensing parallax in the North direction in units of thetaE
-    q: float
-        Mass ratio (low-mass / high-mass)
-    sep: float
-        Angular separation of the two lenses in units of thetaE where
-        thetaE is defined with the total binary mass.
-    b_sff: array or list
+    tE : float
+        Einstein crossing time of the total lens mass (days).
+    piE_E : float
+        The microlensing parallax in the East direction in units of thetaE.
+    piE_N : float
+        The microlensing parallax in the North direction in units of thetaE.
+    q : float
+        Mass ratio (low-mass / high-mass).
+    sep : float
+        Projected separation of the two lenses at t0 in units of thetaE
+        (thetaE of the total lens mass).
+    phi : float
+        Angle (deg) between the binary axis at t0 and the relative proper
+        motion, as in :class:`PSBL_PhotParam1`: the axis (secondary ->
+        primary) has position angle ``alpha = PA(piE) + phi``.
+    v_para : float
+        ``(ds/dt) / sep`` at t0, in 1/yr: fractional rate of change of the
+        projected separation.
+    v_perp : float
+        ``d(position angle)/dt`` of the secondary relative to the primary at
+        t0 (position angle East of North), in 1/yr (i.e. rad/yr); equal to
+        the on-sky velocity perpendicular to the separation divided by sep.
+    v_rad : float
+        ``(dz/dt) / sep`` at t0, in 1/yr, with z the line-of-sight
+        separation of the secondary relative to the primary.
+    r_s : float
+        Line-of-sight separation at t0 divided by sep (``z / sep``).
+    a_s : float
+        Semi-major axis of the relative orbit divided by the 3D separation
+        at t0 (> 0.5 for a bound orbit).
+    b_sff : array or list
         The ratio of the source flux to the total (source + neighbors + lens)
-        :math:`b_sff = f_S / (f_S + f_L + f_N)`. This must be passed in as a list or
-        array, with one entry for each photometric filter.
-    mag_src:  array or list
+        :math:`b_sff = f_S / (f_S + f_L + f_N)`. This must be passed in as a
+        list or array, with one entry for each photometric filter.
+    mag_src : array or list
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
-    aleph: float
-        This is the semi-major axis of the primary lens in mas.
-    aleph_sec: float
-        This is the semi-major axis of the secondary lens in mas.
-    v_para: float
-        Parallel velocity component of the secondary lens relative to the primary lens in units of rad/year
-    v_rad: float
-        Radial velocity component of the secondary lens relative to the primary lens in units of rad/year
-    v_perp: float
-        Perpendicular velocity component of the secondary lens relative to the primary lens in units of rad/year
-    r_s:
-        The ratio of radial separation with projected separation.
-    a_s:
-        The ratio of the semimajor axis with the current separation at t0.
-    raL: float, optional
+    raL : float, optional
         Right ascension of the lens in decimal degrees.
-    decL: float, optional
+    decL : float, optional
         Declination of the lens in decimal degrees.
-    obsLocation: str or list[str], optional
-        The observers location for each photometric dataset (def=['earth'])
-    root_tol : float
-        Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+    obsLocation : str or list[str], optional
+        The observers location for each photometric dataset (def=['earth']).
+    root_tol : float, optional
+        Tolerance in comparing the polynomial roots to the physical
+        solutions. Default = 1e-8.
+
+    Notes
+    -----
+    The orbit is set by the state of the secondary relative to the primary
+    at ``t0`` (:meth:`PSBL_Phot.get_me_some_orbital_parameters`). With
+    ``s_hat`` the on-sky separation direction (position angle
+    ``alpha + 180``), ``pa_hat`` the direction of increasing position angle
+    and ``z_hat`` the line of sight:
+
+    * ``r = sep * (s_hat + r_s * z_hat)``,
+    * ``v = sep * (v_para * s_hat + v_perp * pa_hat + v_rad * z_hat)``.
+
+    The relative orbit has semi-major axis ``a = a_s * |r|``, split between
+    the primary and secondary orbits about the CoM as
+    ``aleph = a * q / (1 + q)`` and ``aleph_sec = a / (1 + q)``; the period
+    follows from vis-viva. The relative velocity is
+    ``sep * (v_para, v_perp, v_rad)`` in thetaE/yr (along ``s_hat``,
+    ``pa_hat`` and ``z_hat``). VBMicrolensing's Kepler parameters ``w1``,
+    ``w2`` and ``w3`` are these rates divided by 365.25 (VBM uses per-day
+    rates), and its ``sz/s`` and ``a/r`` are ``r_s`` and ``a_s``. The lens
+    light is not modeled (``dmag_Lp_Ls`` is zero), as in the static
+    phot-only classes.
+
+    Reference epochs (Einstein units, before parallax):
+
+    * ``t0_com`` is the only true closest approach. The lens CoM moves on a
+      straight line, and the unlensed source passes it at ``t0_com`` with
+      impact parameter ``u0_amp_com`` (vector ``u0_com``). The lenses orbit
+      the CoM, so ``get_complex_pos`` and ``get_u`` run the source track
+      from these.
+    * ``t0`` is a reference epoch, not a closest-approach time. It is the
+      instant at which the unlensed source minus the geometric midpoint of
+      the lenses (at that same instant) is perpendicular to the relative
+      proper motion; that offset is ``u0_amp`` (vector ``u0``). ``t0``
+      differs from ``t0_com`` because the midpoint orbits the CoM.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary), ``sep``,
+      ``v_*``, ``r_s`` and ``a_s`` all refer to ``t0``; ``sep_t0`` is the
+      projected separation of the resulting orbit at ``t0`` (equal to
+      ``sep``).
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_psbl_orbit`.
     """
     fitter_param_names = [
         't0',
@@ -13080,40 +13575,37 @@ class PSBL_Phot_EllOrbs_Param1(PSPL_Param):
         'piE_N',
         'q',
         'sep',
+        'phi',
         'v_para',
-        'v_rad',
         'v_perp',
+        'v_rad',
         'r_s',
         'a_s',
-        'dmag_Lp_Ls',
         'b_sff',
         'mag_src',
     ]
-    filt_param_names = ['dmag_Lp_Ls', 'b_sff', 'mag_src']
-    filt_param_usage = ['both', 'both', 'phot']
+    filt_param_names = ['b_sff', 'mag_src']
+    filt_param_usage = ['both', 'phot']
 
     paramAstromFlag = False
     paramPhotFlag = True
-    orbitFlag=True
+    orbitFlag = True
 
-
-    def __init__(self, t0, aleph, aleph_sec, r_s, a_s, v_para, v_perp, v_rad, u0_amp, tE, piE_E, piE_N, q,
-                 b_sff, mag_src,dmag_Lp_Ls,
-                 raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
+    def __init__(self, t0, u0_amp, tE, piE_E, piE_N, q, sep, phi, v_para, v_perp,
+                 v_rad, r_s, a_s, b_sff, mag_src, raL=None, decL=None,
+                 obsLocation='earth', root_tol=1e-8):
         self.t0 = t0
-        self.aleph = aleph
-        self.aleph_sec = aleph_sec
-        self.r_s = r_s
-        self.a_s = a_s
-        self.v_para = v_para
-        self.v_perp = v_perp
-        self.v_rad = v_rad
-
         self.u0_amp = u0_amp
         self.tE = tE
         self.piE = np.array([piE_E, piE_N])
         self.q = q
-        self.sep = aleph+aleph_sec
+        self.sep = sep
+        self.phi = phi
+        self.v_para = v_para
+        self.v_perp = v_perp
+        self.v_rad = v_rad
+        self.r_s = r_s
+        self.a_s = a_s
         self.b_sff = b_sff
         self.mag_src = mag_src
 
@@ -13125,135 +13617,148 @@ class PSBL_Phot_EllOrbs_Param1(PSPL_Param):
         # Check variable formatting.
         super().__init__()
 
-        # Calculate the microlensing parallax amplitude
+        # Calculate the microlensing parallax amplitude and direction.
         self.piE_amp = np.linalg.norm(self.piE)
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
 
+        # Binary axis at t0 (secondary -> primary): alpha = PA(piE) + phi.
+        self.phi_rad = np.deg2rad(self.phi)
+        self.phi_piE_rad = np.arctan2(self.piE[0], self.piE[1])
+        self.alpha_rad = self.phi_piE_rad + self.phi_rad
+        self.alpha = np.rad2deg(self.alpha_rad)
+        self.phi_rho1_rad = self.alpha_rad
 
+        # Relative-orbit semi-major axis from the 3D separation at t0, split
+        # between the primary and secondary orbits about the CoM (thetaE).
+        self.a = self.a_s * self.sep * np.sqrt(1.0 + self.r_s ** 2)
+        self.aleph_sec = self.a / (1.0 + self.q)
+        self.aleph = self.a - self.aleph_sec
 
-        eccentricity, i, big_omega_sec, little_omega, p, tp = self.get_me_some_orbital_parameters(self.t0, self.sep, self.r_s, self.a_s, self.v_para, self.v_perp, self.v_rad)
-
-        orb = orbits.Orbit()
-        orb.w = little_omega
-        orb.o = big_omega_sec
-        orb.i = i
-        orb.e = eccentricity
-        orb.tp = tp
-        orb.aleph2 = self.aleph_sec
-        orb.aleph = self.aleph
-        orb.p = p
-
+        # Orbital elements from the relative position and velocity at t0.
+        eccentricity, i, big_omega_sec, little_omega, p, tp = \
+            self.get_me_some_orbital_parameters(self.t0, self.sep, self.alpha_rad,
+                                                self.r_s, self.a_s, self.v_para,
+                                                self.v_perp, self.v_rad)
         self.w = little_omega
         self.o = big_omega_sec
         self.i = i
         self.e = eccentricity
         self.tp = tp
         self.aleph2 = self.aleph_sec
-        self.aleph = self.aleph
         self.p = p
 
+        # Lens orbit about the CoM (offsets in Einstein radii); its projected
+        # separation at t0 reproduces sep.
+        orb = keplerian_lens_orbit(little_omega, big_omega_sec, i, eccentricity,
+                                   tp, p, self.aleph, self.aleph_sec)
+        _, self.sep_t0 = keplerian_binary_axis(orb, self.t0)
 
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alpha = np.rad2deg(self.alpha_rad) # Defined at tp
-        self.phi_rho1_rad = self.alpha
-
-        self.phi_piE_rad = np.arctan2(self.piE[0], self.piE[1])
-
-        # Calculate the angle between muRel and the binary axis
-        # in radians.
-
-        self.phi_rad = self.phi_rho1_rad - self.phi_piE_rad
-        self.phi = np.rad2deg(self.phi_rad)
-        self.thetaE_hat = self.piE / self.piE_amp
-        self.muRel_hat = self.thetaE_hat
-
-        # Comment on sign conventions:
-        # thetaS0 = xS0 - xL0
-        # (difference in positions on sky, Solar System barycentric, at t0)
-        # u0 = thetaS0 / thetaE -- so u0 is source - lens position vector
-        # if u0_E > 0 then the Source is to the East of the lens
-        # if u0_E < 0 then the source is to the West of the lens
-        # We adopt the following sign convention (same as Gould:2004):
-        #    u0_amp > 0 means u0_E > 0
-        #    u0_amp < 0 means u0_E < 0
-        # Note that we assume beta = u0_amp (with same signs).
-
-        # Calculate the closest approach vector. Define beta sign convention
-        # same as of Andy Gould does with beta > 0 means u0_E > 0
-        # (lens passes to the right of the source as seen from Earth or Sun).
-        # The function u0_hat_from_thetaE_hat is programmed to use thetaE_hat and beta, but
-        # the sign of beta is always the same as the sign of u0_amp. Therefore this
-        # usage of the function with u0_amp works exactly the same.
+        # Closest-approach vector about the midpoint; u0_amp > 0 means
+        # u0_E > 0 (Gould 2004 sign convention, see u0_hat_from_thetaE_hat).
         self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
         self.u0 = np.abs(self.u0_amp) * self.u0_hat
 
-        # Calculate m1 and m2 (see PSBL writeup). Note this is no longer the
-        # individual einstein radius**2... but rather the fractional
-        # einstein radius for each component of the binary. Thus these
-        # should only be used in phot models where everything has been
-        # divided by the Einstein radius.
+        # Geometric midpoint at t0 -> CoM closest approach. The source track
+        # in get_complex_pos runs about the CoM, which the lenses orbit.
+        self.t0_com, self.u0_amp_com = fc.convert_u0_amp_t0_psbl_orbit(
+            self.t0, self.u0_amp, self.tE, self.thetaE_hat, orb, 1.0,
+            'geom_mid', 'COM')
+        self.u0_hat_com = u0_hat_from_thetaE_hat(self.thetaE_hat, self.u0_amp_com)
+        self.u0_com = np.abs(self.u0_amp_com) * self.u0_hat_com
+
+        # Fractional Einstein radii of the two lenses (phot-only units).
         self.m1 = 1.0 / (1.0 + self.q)
         self.m2 = self.q / (1.0 + self.q)
+
+        # Lens light is not modeled in phot-only fits.
         self.dmag_Lp_Ls = np.zeros(len(self.mag_src))
 
         return
 
 
-
 class PSBL_Phot_CircOrbs_Param1(PSBL_Phot_EllOrbs_Param1):
     """
-    Point source binary lens, photometry only.
-
-    Note that this is a non-STATIC binary lens, i.e. there is orbital motion.
+    Point source binary lens, photometry only, with circular orbital motion.
 
     Attributes
     ----------
-    t0: float
-        Time (MJD.DDD) of closest projected approach between source and lens
-        as seen in Solar System barycentric coordinates. This should be close,
-        but not exactly aligned with the photometric peak, as seen
-        from Earth or a Solar System satellite.
-    u0_amp: float
-        Angular distance between the lens and source on the plane of the
-        sky at closest approach in units of thetaE. It can be
+    t0 : float
+        Reference epoch (MJD.DDD) of the geometric-midpoint frame, in Solar
+        System barycentric coordinates; not a closest-approach time (see
+        Notes). The orbital state below is given at t0.
+    u0_amp : float
+        Angular distance between the source and the lens geometric midpoint
+        at t0 in units of thetaE (see Notes). It can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
-    tE: float
-        Einstein crossing time based on the system mass. [MJD]
-    piE_E: float
-        The microlensing parallax in the East direction in units of thetaE
-    piE_N: float
-        The microlensing parallax in the North direction in units of thetaE
-    q: float
-        Mass ratio (low-mass / high-mass)
-    sep: float
-        Angular separation of the two lenses in units of thetaE where
-        thetaE is defined with the total binary mass.
-    b_sff: array or list
+    tE : float
+        Einstein crossing time of the total lens mass (days).
+    piE_E : float
+        The microlensing parallax in the East direction in units of thetaE.
+    piE_N : float
+        The microlensing parallax in the North direction in units of thetaE.
+    q : float
+        Mass ratio (low-mass / high-mass).
+    sep : float
+        Projected separation of the two lenses at t0 in units of thetaE
+        (thetaE of the total lens mass).
+    phi : float
+        Angle (deg) between the binary axis at t0 and the relative proper
+        motion, as in :class:`PSBL_PhotParam1`: the axis (secondary ->
+        primary) has position angle ``alpha = PA(piE) + phi``.
+    v_para : float
+        ``(ds/dt) / sep`` at t0, in 1/yr: fractional rate of change of the
+        projected separation.
+    v_perp : float
+        ``d(position angle)/dt`` of the secondary relative to the primary at
+        t0 (position angle East of North), in 1/yr (i.e. rad/yr); equal to
+        the on-sky velocity perpendicular to the separation divided by sep.
+    v_rad : float
+        ``(dz/dt) / sep`` at t0, in 1/yr, with z the line-of-sight
+        separation of the secondary relative to the primary.
+    b_sff : array or list
         The ratio of the source flux to the total (source + neighbors + lens)
-        :math:`b_sff = f_S / (f_S + f_L + f_N)`. This must be passed in as a list or
-        array, with one entry for each photometric filter.
-    mag_src:  array or list
+        :math:`b_sff = f_S / (f_S + f_L + f_N)`. This must be passed in as a
+        list or array, with one entry for each photometric filter.
+    mag_src : array or list
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
-    aleph: float
-        This is the semi-major axis of the primary lens in mas.
-    aleph_sec: float
-        This is the semi-major axis of the secondary lens in mas.
-    v_para: float
-        Parallel velocity component of the secondary lens relative to the primary lens in units of rad/year
-    v_rad: float
-        Radial velocity component of the secondary lens relative to the primary lens in units of rad/year
-    v_perp: float
-        Perpendicular velocity component of the secondary lens relative to the primary lens in units of rad/year
-    raL: float, optional
+    raL : float, optional
         Right ascension of the lens in decimal degrees.
-    decL: float, optional
+    decL : float, optional
         Declination of the lens in decimal degrees.
-    obsLocation: str or list[str], optional
-        The observers location for each photometric dataset (def=['earth'])
-    root_tol : float
-        Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+    obsLocation : str or list[str], optional
+        The observers location for each photometric dataset (def=['earth']).
+    root_tol : float, optional
+        Tolerance in comparing the polynomial roots to the physical
+        solutions. Default = 1e-8.
+
+    Notes
+    -----
+    Circular orbits: ``r_s = -v_para / v_rad`` (velocity perpendicular to
+    the separation) and ``a_s = 1`` (the orbit radius is the 3D separation
+    at ``t0``). See :class:`PSBL_Phot_EllOrbs_Param1` for the orbit setup.
+
+    Reference epochs (Einstein units, before parallax):
+
+    * ``t0_com`` is the only true closest approach. The lens CoM moves on a
+      straight line, and the unlensed source passes it at ``t0_com`` with
+      impact parameter ``u0_amp_com`` (vector ``u0_com``). The lenses orbit
+      the CoM, so ``get_complex_pos`` and ``get_u`` run the source track
+      from these.
+    * ``t0`` is a reference epoch, not a closest-approach time. It is the
+      instant at which the unlensed source minus the geometric midpoint of
+      the lenses (at that same instant) is perpendicular to the relative
+      proper motion; that offset is ``u0_amp`` (vector ``u0``). ``t0``
+      differs from ``t0_com`` because the midpoint orbits the CoM.
+    * ``alpha`` / ``phi`` (binary axis, secondary -> primary), ``sep``,
+      ``v_*``, ``r_s`` and ``a_s`` all refer to ``t0``; ``sep_t0`` is the
+      projected separation of the resulting orbit at ``t0`` (equal to
+      ``sep``).
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_psbl_orbit`.
     """
     fitter_param_names = [
         't0',
@@ -13263,34 +13768,34 @@ class PSBL_Phot_CircOrbs_Param1(PSBL_Phot_EllOrbs_Param1):
         'piE_N',
         'q',
         'sep',
+        'phi',
         'v_para',
-        'v_rad',
         'v_perp',
-        'dmag_Lp_Ls',
+        'v_rad',
         'b_sff',
         'mag_src',
     ]
-    filt_param_names = ['dmag_Lp_Ls', 'b_sff', 'mag_src']
-    filt_param_usage = ['both', 'both', 'phot']
+    filt_param_names = ['b_sff', 'mag_src']
+    filt_param_usage = ['both', 'phot']
 
     paramAstromFlag = False
     paramPhotFlag = True
-    orbitFlag=True
+    orbitFlag = True
 
+    def __init__(self, t0, u0_amp, tE, piE_E, piE_N, q, sep, phi, v_para, v_perp,
+                 v_rad, b_sff, mag_src, raL=None, decL=None,
+                 obsLocation='earth', root_tol=1e-8):
+        # Circular orbit: velocity perpendicular to the 3D separation, which
+        # is then the orbit radius.
+        r_s = -v_para / v_rad
+        a_s = 1.0
 
-    def __init__(self, t0, aleph, aleph_sec, v_para, v_perp, v_rad, u0_amp, tE, piE_E, piE_N, q,
-                 b_sff, mag_src,dmag_Lp_Ls,
-                 raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
-        r_s = -v_para/v_rad
-        a_s = 1
-        super().__init__(t0, aleph, aleph_sec, r_s, a_s, v_para, v_perp, v_rad,
-                         u0_amp, tE, piE_E, piE_N, q,
-                         b_sff, mag_src,dmag_Lp_Ls,
-                         raL=raL, decL=decL, obsLocation=obsLocation, root_tol=root_tol)
-
+        super().__init__(t0, u0_amp, tE, piE_E, piE_N, q, sep, phi, v_para,
+                         v_perp, v_rad, r_s, a_s, b_sff, mag_src,
+                         raL=raL, decL=decL, obsLocation=obsLocation,
+                         root_tol=root_tol)
 
         return
-
 
 
 class PSBL_GP_PhotParam1(PSBL_PhotParam1):
@@ -13379,7 +13884,7 @@ class PSBL_GP_PhotAstromParam2(PSBL_PhotAstromParam2):
 ######################################################
 # Ported from origin/jax_dex (Dex Bhadra / 10ay; 2df0010, ea87c40)
 # with multi-location, fitter-param, and defect fixes from
-# docs/finite_source_jax_plan.md section 3.1 / A.2.5.
+# docs/dev/finite_source_jax_plan.md section 3.1 / A.2.5.
 # --------------------------------------------------
 #
 # Data Class Family - PSTL
@@ -16827,8 +17332,13 @@ class BSPL(PSPL):
             u_sec = (xS2_unlens - xL)/thetaE_amp
 
         else:
+            # Phot-only: one epoch (primary CA). Secondary is a static
+            # offset (sep, phi) from the primary, including the along-track
+            # piece, so both share tau_pri.
             u_pri = self.u0_pri[np.newaxis, :] + tau_pri[:, np.newaxis] * self.muRel_hat[np.newaxis, :]
-            u_sec = self.u0_sec[np.newaxis, :] + tau_pri[:, np.newaxis] * self.muRel_hat[np.newaxis, :]
+            sep_vec = self.sep * np.array((np.sin(self.phi_rho1_rad),
+                                           np.cos(self.phi_rho1_rad)))
+            u_sec = u_pri + sep_vec[np.newaxis, :]
 
             if self.parallaxFlag:
                 parallax_vec = parallax.parallax_in_direction(self.raL, self.decL, t,
@@ -17877,12 +18387,14 @@ class BSPL_PhotParam1(PSPL_Param):
         self.u0_amp_pri = self.u0_amp
         self.u0_pri = self.u0
 
-        # Secondary
+        # Secondary: static offset from the primary (Einstein radii).
+        # u0_sec is the secondary's lens-relative position at t0_pri (not a
+        # closest-approach vector). u0_amp_sec is the signed impact parameter
+        # of the secondary at its own closest approach (derived only).
         sep_vec = self.sep * np.array((np.sin(self.phi_rho1_rad),
-                                       np.cos(self.phi_rho1_rad)))  # mas
-        # Closest approach time
+                                       np.cos(self.phi_rho1_rad)))
+        self.u0_sec = self.u0_pri + sep_vec
         self.u0_amp_sec = self.u0_amp_pri + np.dot(sep_vec, self.u0_hat)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
 
         return
 
@@ -20104,13 +20616,6 @@ class BSPL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         orb.aleph2 = self.aleph_sec *1e-3
         orb.p = self.p
 
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alpha = np.rad2deg(self.alpha_rad) # Defined at tp
-
-
-
         # Must call after setting parameters.
         # This checks for proper parameter formatting.
         super().__init__()
@@ -20188,39 +20693,21 @@ class BSPL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         # Calculate the Einstein crossing time. (days)
         self.tE = (self.thetaE_amp / self.muRel_amp) * days_per_year
 
-        #####
-        # Derived binary source parameters.
-        #####
-        # Primary -- at origin
-        self.t0_pri = self.t0
-        self.xS0_pri = self.xS0
-        self.u0_amp_pri = self.u0_amp
-        self.u0_pri = self.u0
-
-        # Secondary
-        sep_vec = self.sep * np.array((np.sin(self.alpha_rad),
-                                       np.cos(self.alpha_rad)))  # mas
-
-        # Closest approach time
-        self.u0_amp_sec = self.u0_amp_pri + (np.dot(sep_vec, self.u0_hat) / self.thetaE_amp)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
-        self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
-
-        # CoM
-        com_vec = self.aleph * np.array((np.sin(self.alpha_rad),
-                                         np.cos(self.alpha_rad)))  # mas
-
+        # Primary at input xS0 / t0; CoM and secondary from the orbit at t0.
+        set_bspl_keplerian_sources_at_t0(self, orb)
 
         self.phi_rad = self.alpha_rad - np.arctan2(self.piE_E, self.piE_N)
         self.sep_AU = self.dS * (self.sep * 1e-3) * units.AU
-        self.mass_sources = ((4 * np.pi ** 2 * self.sep_AU ** 3) / (const.G * (self.p * units.day) ** 2)).to('Msun')
-        self.mass_source_primary = (self.aleph_sec / self.sep) * self.mass_sources.value  # Msun
-        self.mass_source_secondary = self.mass_sources.value - self.mass_source_primary  # Msun
-        q_source = self.mass_source_primary / self.mass_source_secondary
+        self.mS = ((4 * np.pi ** 2 * self.sep_AU ** 3)
+                   / (const.G * (self.p * units.day) ** 2)).to('Msun').value
+        self.mSp = (self.aleph_sec / self.sep) * self.mS  # Msun
+        self.mSs = self.mS - self.mSp  # Msun
+        self.qS = self.mSs / self.mSp
+        q_source = self.mSp / self.mSs
         qeff_source = (1 - q_source) / (1 + q_source)
-        self.t0_com = self.t0 + (self.tE * np.cos(self.phi_rad) * self.sep / self.thetaE_amp) * (qeff_source - 1 / 2)
-
-        self.xS0_com = self.xS0_pri + com_vec *1e-3
+        self.t0_com = self.t0 + (self.tE * np.cos(self.phi_rad)
+                                 * self.sep_t0 / self.thetaE_amp) * (
+            qeff_source - 1 / 2)
 
         return
 
@@ -20399,11 +20886,6 @@ class BSPL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
         orb.aleph2 = self.aleph_sec *1e-3
         orb.p = self.p
 
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alpha = np.rad2deg(self.alpha_rad) # Defined at tp
-
         self.fratio_bin = np.array(fratio_bin)
         fb = np.asarray(self.fratio_bin, dtype=float).reshape(-1)
         self.mag_src_pri = mag_base - 2.5 * np.log10(b_sff) + 2.5 * np.log10(1.0 + fb)
@@ -20451,38 +20933,21 @@ class BSPL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
 
         self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
 
+        # Primary at input xS0 / t0; CoM and secondary from the orbit at t0.
+        set_bspl_keplerian_sources_at_t0(self, orb)
 
         self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
         self.sep_AU = self.dS * (self.sep * 1e-3) * units.AU
-        self.mass_sources = ((4 * np.pi ** 2 * self.sep_AU ** 3) / (const.G * (self.p * units.day) ** 2)).to('Msun')
-        self.mass_source_primary = (self.aleph_sec / self.sep) * self.mass_sources.value  # Msun
-        self.mass_source_secondary = self.mass_sources.value - self.mass_source_primary  # Msun
-        q_source = self.mass_source_primary / self.mass_source_secondary
+        self.mS = ((4 * np.pi ** 2 * self.sep_AU ** 3)
+                   / (const.G * (self.p * units.day) ** 2)).to('Msun').value
+        self.mSp = (self.aleph_sec / self.sep) * self.mS  # Msun
+        self.mSs = self.mS - self.mSp  # Msun
+        self.qS = self.mSs / self.mSp
+        q_source = self.mSp / self.mSs
         qeff_source = (1 - q_source) / (1 + q_source)
-        self.t0_com = self.t0 + (self.tE * np.cos(self.phi_rad) * self.sep / self.thetaE_amp) * (qeff_source - 1 / 2)
-
-        # Derived binary source parameters.
-        #####
-        # Primary -- at origin
-        self.t0_pri = self.t0
-        self.xS0_pri = self.xS0
-        self.u0_amp_pri = self.u0_amp
-        self.u0_pri = self.u0
-
-        # Secondary
-        sep_vec = self.sep * np.array((np.sin(self.alpha_rad),
-                                       np.cos(self.alpha_rad)))  # mas
-
-        # Closest approach time
-        self.u0_amp_sec = self.u0_amp_pri + (np.dot(sep_vec, self.u0_hat) / self.thetaE_amp)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
-        self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
-
-        # CoM
-        com_vec = self.aleph * np.array((np.sin(self.alpha_rad),
-                                         np.cos(self.alpha_rad)))  # mas
-
-        self.xS0_com = self.xS0_pri + com_vec * 1e-3
+        self.t0_com = self.t0 + (self.tE * np.cos(self.phi_rad)
+                                 * self.sep_t0 / self.thetaE_amp) * (
+            qeff_source - 1 / 2)
 
         return
 
@@ -20659,12 +21124,6 @@ class BSPL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
         orb.aleph2 = self.aleph_sec *1e-3
         orb.p = self.p
 
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alpha = np.rad2deg(self.alpha_rad) # Defined at tp
-
-
         self.fratio_bin = np.array(fratio_bin)
 
         self.mag_src_pri = self.mag_base \
@@ -20675,9 +21134,6 @@ class BSPL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
                            + 2.5 * np.log10(1.0 + (1.0 / self.fratio_bin))
 
         self.sep = aleph + aleph_sec
-        # Must call after setting parameters.
-        # This checks for proper parameter formatting.
-
         # Must call after setting parameters.
         # This checks for proper parameter formatting.
         super().__init__()
@@ -20742,37 +21198,21 @@ class BSPL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
         # Calculate the position of the lens on the sky at time, t0
         self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
 
+        # Primary at input xS0 / t0; CoM and secondary from the orbit at t0.
+        set_bspl_keplerian_sources_at_t0(self, orb)
+
         self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
         self.sep_AU = self.dS * (self.sep * 1e-3) * units.AU
-        self.mass_sources = ((4 * np.pi ** 2 * self.sep_AU ** 3) / (const.G * (self.p * units.day) ** 2)).to('Msun')
-        self.mass_source_primary = (self.aleph_sec / self.sep) * self.mass_sources.value  # Msun
-        self.mass_source_secondary = self.mass_sources.value - self.mass_source_primary  # Msun
-        q_source = self.mass_source_primary / self.mass_source_secondary
+        self.mS = ((4 * np.pi ** 2 * self.sep_AU ** 3)
+                   / (const.G * (self.p * units.day) ** 2)).to('Msun').value
+        self.mSp = (self.aleph_sec / self.sep) * self.mS  # Msun
+        self.mSs = self.mS - self.mSp  # Msun
+        self.qS = self.mSs / self.mSp
+        q_source = self.mSp / self.mSs
         qeff_source = (1 - q_source) / (1 + q_source)
-        self.t0_com = self.t0 + (self.tE * np.cos(self.phi_rad) * self.sep / self.thetaE_amp) * (qeff_source - 1 / 2)
-
-        # Derived binary source parameters.
-        #####
-        # Primary -- at origin
-        self.t0_pri = self.t0
-        self.xS0_pri = self.xS0
-        self.u0_amp_pri = self.u0_amp
-        self.u0_pri = self.u0
-
-        # Secondary
-        sep_vec = self.sep * np.array((np.sin(self.alpha_rad),
-                                       np.cos(self.alpha_rad)))  # mas
-
-        # Closest approach time
-        self.u0_amp_sec = self.u0_amp_pri + (np.dot(sep_vec, self.u0_hat) / self.thetaE_amp)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
-        self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
-
-        # CoM
-        com_vec = self.aleph * np.array((np.sin(self.alpha_rad),
-                                         np.cos(self.alpha_rad)))  # mas
-
-        self.xS0_com = self.xS0_pri + com_vec * 1e-3
+        self.t0_com = self.t0 + (self.tE * np.cos(self.phi_rad)
+                                 * self.sep_t0 / self.thetaE_amp) * (
+            qeff_source - 1 / 2)
 
         return
 
@@ -20848,11 +21288,8 @@ class BSPL_PhotAstrom_EllOrbs_Param4(PSPL_Param):
     log10_a : float
         This is the log10_a of the semi-major axis a, where a is in mas.
 
-    mass_source_p: float
-        Mass of the primary source in units of Msun
-
-    mass_source_s: float
-        Mass of the secondary source in units of Msun
+    mSp, mSs : float
+        Masses of the primary and secondary sources (Msun).
 
     mag_src_pri: array or list
         Photometric magnitude of the first (primary) source. This must be passed in as a
@@ -20894,8 +21331,8 @@ class BSPL_PhotAstrom_EllOrbs_Param4(PSPL_Param):
         'e',
         'tp',
         'log_a',
-        'mass_source_p',
-        'mass_source_s',
+        'mSp',
+        'mSs',
         'mag_src_pri',
         'mag_src_sec',
         'b_sff',
@@ -20916,13 +21353,15 @@ class BSPL_PhotAstrom_EllOrbs_Param4(PSPL_Param):
                  muL_E, muL_N,
                  muS_E, muS_N,
                  omega_pri, big_omega_sec, i,
-                 e, tp, log_a, mass_source_p, mass_source_s,
+                 e, tp, log_a, mSp, mSs,
                  mag_src_pri, mag_src_sec,
                  b_sff,
                  raL=None, decL=None, obsLocation='earth'):
         self.t0 = t0  # time of closest approach for system=primary pos
 
         self.mL = mL
+        self.mSp = mSp  # Msun
+        self.mSs = mSs  # Msun
         self.xS0_E = xS0_E
         self.xS0_N = xS0_N
         self.beta = beta
@@ -20948,7 +21387,7 @@ class BSPL_PhotAstrom_EllOrbs_Param4(PSPL_Param):
 
 
 
-        self.aleph_sec = (mass_source_p)/(mass_source_p+mass_source_s) * self.a
+        self.aleph_sec = (mSp)/(mSp+mSs) * self.a
         self.aleph = self.a  - self.aleph_sec  # mas
 
 
@@ -20967,9 +21406,9 @@ class BSPL_PhotAstrom_EllOrbs_Param4(PSPL_Param):
 
         self.a_AU = self.dS * (self.a * 1e-3) * units.AU # AU semi-major
 
-        mass_sources = (mass_source_p + mass_source_s) * units.Msun
+        mS = (mSp + mSs) * units.Msun
 
-        p = (2 * np.pi * np.sqrt(self.a_AU ** 3 / (const.G * mass_sources))).to('day')
+        p = (2 * np.pi * np.sqrt(self.a_AU ** 3 / (const.G * mS))).to('day')
 
         self.p = p.value  # Period in Days
 
@@ -20983,13 +21422,6 @@ class BSPL_PhotAstrom_EllOrbs_Param4(PSPL_Param):
         orb.aleph = self.aleph *1e-3 #arcseconds
         orb.aleph2 = self.aleph_sec *1e-3
         orb.p = self.p
-
-        (x, y, x2, y2) = orb.oal2xy(np.array([tp]))
-
-        self.alpha_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alpha = np.rad2deg(self.alpha_rad)
-
-
 
         # Must call after setting parameters.
         # This checks for proper parameter formatting.
@@ -21068,39 +21500,21 @@ class BSPL_PhotAstrom_EllOrbs_Param4(PSPL_Param):
         # Calculate the Einstein crossing time. (days)
         self.tE = (self.thetaE_amp / self.muRel_amp) * days_per_year
 
-        #####
-        # Derived binary source parameters.
-        #####
-        # Primary -- at origin
-        self.t0_pri = self.t0
-        self.xS0_pri = self.xS0
-        self.u0_amp_pri = self.u0_amp
-        self.u0_pri = self.u0
-
-        # Secondary
-        sep_vec = self.sep * np.array((np.sin(self.alpha_rad),
-                                       np.cos(self.alpha_rad)))  # mas
-
-        # Closest approach time
-        self.u0_amp_sec = self.u0_amp_pri + (np.dot(sep_vec, self.u0_hat) / self.thetaE_amp)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
-        self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
-
-        # CoM
-        com_vec = self.aleph * np.array((np.sin(self.alpha_rad),
-                                         np.cos(self.alpha_rad)))  # mas
-
+        # Primary at input xS0 / t0; CoM and secondary from the orbit at t0.
+        set_bspl_keplerian_sources_at_t0(self, orb)
 
         self.phi_rad = self.alpha_rad - np.arctan2(self.piE_E, self.piE_N)
         self.sep_AU = self.dS * (self.sep * 1e-3) * units.AU
-        self.mass_sources = ((4 * np.pi ** 2 * self.sep_AU ** 3) / (const.G * (self.p * units.day) ** 2)).to('Msun')
-        self.mass_source_primary = (self.aleph_sec / self.sep) * self.mass_sources.value  # Msun
-        self.mass_source_secondary = self.mass_sources.value - self.mass_source_primary  # Msun
-        q_source = self.mass_source_primary / self.mass_source_secondary
+        self.mS = ((4 * np.pi ** 2 * self.sep_AU ** 3)
+                   / (const.G * (self.p * units.day) ** 2)).to('Msun').value
+        self.mSp = (self.aleph_sec / self.sep) * self.mS  # Msun
+        self.mSs = self.mS - self.mSp  # Msun
+        self.qS = self.mSs / self.mSp
+        q_source = self.mSp / self.mSs
         qeff_source = (1 - q_source) / (1 + q_source)
-        self.t0_com = self.t0 + (self.tE * np.cos(self.phi_rad) * self.sep / self.thetaE_amp) * (qeff_source - 1 / 2)
-
-        self.xS0_com = self.xS0_pri + com_vec *1e-3
+        self.t0_com = self.t0 + (self.tE * np.cos(self.phi_rad)
+                                 * self.sep_t0 / self.thetaE_amp) * (
+            qeff_source - 1 / 2)
 
         return
 
@@ -21202,7 +21616,7 @@ class BSPL_PhotAstrom_CircOrbs_Param1(BSPL_PhotAstrom_EllOrbs_Param1):
 
     fitter_param_names = [
         'mL',
-        't0_com',
+        't0',
         'beta',
         'dL',
         'dL_dS',
@@ -21642,6 +22056,26 @@ class BSPL_GP_PhotAstrom_LinOrbs_Param1(BSPL_GP_PhotAstromParam1):
         locations are identical. Otherwise, array of same length as mag_src
         or b_sff (e.g. other photometric parameters).
     """
+    fitter_param_names = [
+        'mL',
+        't0',
+        'beta',
+        'dL',
+        'dL_dS',
+        'xS0_E',
+        'xS0_N',
+        'muL_E',
+        'muL_N',
+        'muS_E',
+        'muS_N',
+        'delta_muS_sec_E',
+        'delta_muS_sec_N',
+        'sep',
+        'alpha',
+        'mag_src_pri',
+        'mag_src_sec',
+        'b_sff',
+    ]
 
     orbitFlag = 'linear'
     phot_optional_param_names = ['gp_log_sigma', 'gp_rho', 'gp_log_omega04_S0', 'gp_log_omega0']
@@ -21769,6 +22203,28 @@ class BSPL_GP_PhotAstrom_AccOrbs_Param1(BSPL_GP_PhotAstrom_LinOrbs_Param1):
         locations are identical. Otherwise, array of same length as mag_src
         or b_sff (e.g. other photometric parameters).
     """
+    fitter_param_names = [
+        'mL',
+        't0',
+        'beta',
+        'dL',
+        'dL_dS',
+        'xS0_E',
+        'xS0_N',
+        'muL_E',
+        'muL_N',
+        'muS_E',
+        'muS_N',
+        'delta_muS_sec_E',
+        'delta_muS_sec_N',
+        'accSsec_E',
+        'accSsec_N',
+        'sep',
+        'alpha',
+        'mag_src_pri',
+        'mag_src_sec',
+        'b_sff',
+    ]
 
     orbitFlag = 'accelerated'
     phot_optional_param_names = ['gp_log_sigma', 'gp_rho', 'gp_log_omega04_S0', 'gp_log_omega0']
@@ -21896,6 +22352,26 @@ class BSPL_GP_PhotAstrom_LinOrbs_Param2(BSPL_GP_PhotAstromParam2):
         locations are identical. Otherwise, array of same length as mag_src
         or b_sff (e.g. other photometric parameters).
     """
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'thetaE',
+        'piS',
+        'piE_E',
+        'piE_N',
+        'xS0_E',
+        'xS0_N',
+        'muS_E',
+        'muS_N',
+        'delta_muS_sec_E',
+        'delta_muS_sec_N',
+        'sep',
+        'alpha',
+        'fratio_bin',
+        'mag_base',
+        'b_sff',
+    ]
     orbitFlag = 'linear'
     phot_optional_param_names = ['gp_log_sigma', 'gp_rho', 'gp_log_omega04_S0', 'gp_log_omega0']
 
@@ -22023,6 +22499,28 @@ class BSPL_GP_PhotAstrom_AccOrbs_Param2(BSPL_GP_PhotAstrom_LinOrbs_Param2):
         locations are identical. Otherwise, array of same length as mag_src
         or b_sff (e.g. other photometric parameters).
     """
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'thetaE',
+        'piS',
+        'piE_E',
+        'piE_N',
+        'xS0_E',
+        'xS0_N',
+        'muS_E',
+        'muS_N',
+        'delta_muS_sec_E',
+        'delta_muS_sec_N',
+        'accSsec_E',
+        'accSsec_N',
+        'sep',
+        'alpha',
+        'fratio_bin',
+        'mag_base',
+        'b_sff',
+    ]
     orbitFlag = 'accelerated'
     phot_optional_param_names = ['gp_log_sigma', 'gp_rho', 'gp_log_omega04_S0', 'gp_log_omega0']
 
@@ -22139,6 +22637,26 @@ class BSPL_GP_PhotAstrom_LinOrbs_Param3(BSPL_GP_PhotAstromParam3):
         locations are identical. Otherwise, array of same length as mag_src
         or b_sff (e.g. other photometric parameters).
     """
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'log10_thetaE',
+        'piS',
+        'piE_E',
+        'piE_N',
+        'xS0_E',
+        'xS0_N',
+        'muS_E',
+        'muS_N',
+        'delta_muS_sec_E',
+        'delta_muS_sec_N',
+        'sep',
+        'alpha',
+        'fratio_bin',
+        'mag_base',
+        'b_sff',
+    ]
     orbitFlag = 'linear'
     phot_optional_param_names = ['gp_log_sigma', 'gp_rho', 'gp_log_omega04_S0', 'gp_log_omega0']
 
@@ -22261,6 +22779,28 @@ class BSPL_GP_PhotAstrom_AccOrbs_Param3(BSPL_GP_PhotAstrom_LinOrbs_Param3):
         locations are identical. Otherwise, array of same length as mag_src
         or b_sff (e.g. other photometric parameters).
     """
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'log10_thetaE',
+        'piS',
+        'piE_E',
+        'piE_N',
+        'xS0_E',
+        'xS0_N',
+        'muS_E',
+        'muS_N',
+        'delta_muS_sec_E',
+        'delta_muS_sec_N',
+        'accSsec_E',
+        'accSsec_N',
+        'sep',
+        'alpha',
+        'fratio_bin',
+        'mag_base',
+        'b_sff',
+    ]
     orbitFlag = 'accelerated'
     phot_optional_param_names = ['gp_log_sigma', 'gp_rho', 'gp_log_omega04_S0', 'gp_log_omega0']
 
@@ -22339,9 +22879,10 @@ class BSBL(PSBL):
             # Get resolved position for orbit-case instead.
             if self.orbitFlag == 'linear' or self.orbitFlag == 'accelerated':
                 dt_in_years = (t - self.t0) / days_per_year
-                # Get positions assuming binary origin at primary.
-                xL1 = self.get_lens_origin_astrometry(t, filt_idx=filt_idx) - offset # parallax applied
-                xL2 = xL1 + (2 * offset)
+                # Geometric midpoint origin; primary on +alphaL (same as static).
+                xL = self.get_lens_origin_astrometry(t, filt_idx=filt_idx)
+                xL1 = xL + offset  # primary
+                xL2 = xL - offset  # secondary
                 # Apply velocity difference.
                 xL2 += np.outer(dt_in_years, self.muL_sec - self.muL) * 1e-3
                 # Apply acceleration difference.
@@ -22471,8 +23012,13 @@ class BSBL(PSBL):
             u_sec = (xS2_unlens - xL)/thetaE_amp
 
         else:
+            # Phot-only: one epoch (primary CA). Secondary is a static
+            # offset (sep, phi) from the primary, including the along-track
+            # piece, so both share tau_pri.
             u_pri = self.u0_pri[np.newaxis, :] + tau_pri[:, np.newaxis] * self.muRel_hat[np.newaxis, :]
-            u_sec = self.u0_sec[np.newaxis, :] + tau_pri[:, np.newaxis] * self.muRel_hat[np.newaxis, :]
+            sep_vec = self.sep * np.array((np.sin(self.phi_rho1_rad),
+                                           np.cos(self.phi_rho1_rad)))
+            u_sec = u_pri + sep_vec[np.newaxis, :]
 
             if self.parallaxFlag:
                 parallax_vec = parallax.parallax_in_direction(self.raL, self.decL, t,
@@ -23436,15 +23982,15 @@ class BSBL_PhotParam1(PSPL_Param):
         self.sep = self.sep_S
         self.phi_rho1_rad = self.phi_S_rho1_rad
 
-        # Primary source at the system origin; secondary offset in the u0
-        # direction (same convention as BSPL_PhotParam1).
+        # Primary source at the system origin; secondary is a static offset
+        # (sep_S, phi_S) at t0_pri, including the along-track piece.
         self.t0_pri = self.t0
         self.u0_amp_pri = self.u0_amp
         self.u0_pri = self.u0
         sep_vec = self.sep_S * np.array(
             (np.sin(self.phi_S_rho1_rad), np.cos(self.phi_S_rho1_rad)))
+        self.u0_sec = self.u0_pri + sep_vec
         self.u0_amp_sec = self.u0_amp_pri + np.dot(sep_vec, self.u0_hat)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
 
         return
 
@@ -23689,14 +24235,14 @@ class BSBL_PhotAstromParam1(PSPL_Param):
         self.u0_amp_pri = self.u0_amp
         self.u0_pri = self.u0
 
-        # Secondary
+        # Secondary: static sky offset from the primary; u0_sec is the
+        # lens-relative position at t0_pri (Einstein radii).
         sepS_vec = self.sepS * np.array((np.sin(self.alphaS_rad),
                                          np.cos(self.alphaS_rad)))  # mas
-
-        # Closest approach time
-        self.u0_amp_sec = self.u0_amp_pri + (np.dot(sepS_vec, self.u0_hat) / self.thetaE_amp)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
         self.xS0_sec = self.xS0_pri + (sepS_vec * 1e-3)
+        self.u0_sec = self.u0_pri + sepS_vec / self.thetaE_amp
+        self.u0_amp_sec = self.u0_amp_pri + (
+            np.dot(sepS_vec, self.u0_hat) / self.thetaE_amp)
 
         return
 
@@ -23840,8 +24386,8 @@ class BSBL_PhotAstrom_LinOrbs_Param1(BSBL_PhotAstromParam1):
     def __init__(self, mLp, mLs, t0, xS0_E, xS0_N,
                  beta, muL_E, muL_N, muS_E, muS_N, dL, dS,
                  sepL, alphaL, sepS, alphaS,
-                 delta_muL_sec_E, delta_muL_sec_N,
                  delta_muS_sec_E, delta_muS_sec_N,
+                 delta_muL_sec_E, delta_muL_sec_N,
                  mag_src_pri, mag_src_sec, b_sff, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
 
@@ -24070,20 +24616,21 @@ class BSBL_PhotAstromParam2(PSPL_Param):
     mLp, mLs : float
         Masses of the lenses (Msun)
     t0_p : float
-        Time of closest approach between source and PRIMARY LENS (MJD.DDD)
-    xS0_E : array
-        R.A. of source primary position on sky at t = t0 (arcsec) in an
-        arbitrary ref. frame.
+        Time of closest approach between the PRIMARY SOURCE and the PRIMARY
+        LENS (MJD.DDD). Both binaries are static, so this is a true closest
+        approach.
+    xS0_p_E : array
+        R.A. of the primary source position on sky at t = t0_p (arcsec) in
+        an arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
-        Dec. of source primary position on sky at t = t0 (arcsec) in an
-        arbitrary ref. frame.
+    xS0_p_N : array
+        Dec. of the primary source position on sky at t = t0_p (arcsec) in
+        an arbitrary ref. frame.
         One entry per filter.
     beta_p : float
-        Angular distance between the source PRIMARY position
-        and the PRIMARY center of the lenses on the plane of the sky (mas). 
-        Can be
-          * positive (u0_amp > 0 when u0_hat[0] > 0) or 
+        Angular distance between the PRIMARY SOURCE and the PRIMARY LENS on
+        the plane of the sky at t0_p (mas). Can be
+          * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
     muL_E : float
         Lens system proper motion in the RA direction (mas/yr)
@@ -24111,6 +24658,10 @@ class BSBL_PhotAstromParam2(PSPL_Param):
         measured in degrees East of North.
         Example, alphaL = 90 will place the source primary to the East 
         and the source secondary to the West.
+    qS : float
+        Source mass ratio, secondary / primary (mSs / mSp). Only used to
+        place the source center of mass for the ``_com`` attributes; it does
+        not change the light curve.
     mag_src_pri: array or list
         Photometric magnitude of the first (primary) source. This must be passed in as a
         list or array, with one entry for each photometric filter.
@@ -24137,13 +24688,29 @@ class BSBL_PhotAstromParam2(PSPL_Param):
         such as 'jwst' or 'spitzer'. Can be a single string if all observer
         locations are identical. Otherwise, array of same length as mag_src
         or b_sff (e.g. other photometric parameters).
+
+    Notes
+    -----
+    Inputs ``t0_p``, ``beta_p`` and ``xS0_p_E`` / ``xS0_p_N`` are in the
+    primary-primary frame (primary source and primary lens).
+
+    * The internal frame is the primary source relative to the lens
+      geometric midpoint: ``t0``, ``u0_amp`` / ``u0``, ``beta``, ``xL0`` and
+      ``xS0`` (the primary source at ``t0``). ``t0_mid``, ``u0_amp_mid``,
+      ``beta_mid`` and ``xL0_mid`` are aliases of these.
+    * ``t0_com``, ``u0_amp_com`` / ``u0_com`` and ``beta_com`` are the
+      closest approach of the source CoM to the lens CoM; ``xS0_com`` and
+      ``xL0_com`` are the two CoMs at ``t0_com``. The source CoM uses
+      ``qS``, the lens CoM uses ``mLp`` / ``mLs``.
+    * Both binaries are static, so every pair is a true closest approach
+      and all conversions are explicit.
     """
     fitter_param_names = [
         'mLp',
         'mLs',
         't0_p',
-        'xS0_E',
-        'xS0_N',
+        'xS0_p_E',
+        'xS0_p_N',
         'beta_p',
         'muL_E',
         'muL_N',
@@ -24155,14 +24722,15 @@ class BSBL_PhotAstromParam2(PSPL_Param):
         'alphaL',
         'sepS',
         'alphaS',
+        'qS',
         'mag_src_pri',
         'mag_src_sec',
         'b_sff',
         'dmag_Lp_Ls',
     ]
     filt_param_names = [
-        'xS0_E',
-        'xS0_N',
+        'xS0_p_E',
+        'xS0_p_N',
         'mag_src_pri',
         'mag_src_sec',
         'b_sff',
@@ -24174,16 +24742,19 @@ class BSBL_PhotAstromParam2(PSPL_Param):
     paramPhotFlag = True
     orbitFlag = False
 
-    def __init__(self, mLp, mLs, t0_p, xS0_E, xS0_N,
+    def __init__(self, mLp, mLs, t0_p, xS0_p_E, xS0_p_N,
                  beta_p, muL_E, muL_N, muS_E, muS_N, dL, dS,
-                 sepL, alphaL, sepS, alphaS,
+                 sepL, alphaL, sepS, alphaS, qS,
                  mag_src_pri, mag_src_sec, b_sff, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
         self.mLp = mLp  # Msun
         self.mLs = mLs  # Msun
         self.t0_p = t0_p
-        self.xS0_E = xS0_E
-        self.xS0_N = xS0_N
+        self.xS0_p_E = xS0_p_E
+        self.xS0_p_N = xS0_p_N
+        # Stacked into xS0 by PSPL_Param; moved from t0_p to t0 below.
+        self.xS0_E = xS0_p_E
+        self.xS0_N = xS0_p_N
         self.beta_p = beta_p
         self.muL = np.array([muL_E, muL_N])
         self.muS = np.array([muS_E, muS_N])
@@ -24195,6 +24766,7 @@ class BSBL_PhotAstromParam2(PSPL_Param):
         self.sepS = sepS
         self.alphaS = alphaS
         self.alphaS_rad = self.alphaS * np.pi / 180.0
+        self.qS = qS
         self.mag_src_pri = np.array([mag_src_pri])
         self.mag_src_sec = np.array([mag_src_sec])
         self.b_sff = b_sff
@@ -24288,9 +24860,12 @@ class BSBL_PhotAstromParam2(PSPL_Param):
                                                            mu_rel_y=self.muRel[1], coords_in='prim_center',
                                                            coords_out='geom_mid')
         self.u0 = np.array([u0_x_out, u0_y_out])
-        self.u0_amp = np.sqrt(self.u0[0] ** 2 + self.u0[1] ** 2)
-        self.u0_hat = self.u0 / self.u0_amp
         self.t0 = t0_out
+
+        # Signed amplitude (Gould convention) along the positive-u0 direction.
+        u0_hat_pos = u0_hat_from_thetaE_hat(self.thetaE_hat, 1.0)
+        self.u0_amp = np.dot(self.u0, u0_hat_pos)
+        self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
         self.beta = self.u0_amp * self.thetaE_amp
 
         # Angular separation vector between source and lens (vector from lens to source).
@@ -24298,6 +24873,12 @@ class BSBL_PhotAstromParam2(PSPL_Param):
         # source primary position. Apologies for the mixed systems, but this is best
         # for fitting purposes.
         self.thetaS0 = self.u0 * self.thetaE_amp  # mas
+
+        # xS0_p is the primary source at t0_p; carry it to the internal t0.
+        self.xS0 = shift_source_reference(self.xS0_p, self.muS,
+                                          self.t0_p, self.t0)
+        self.xS0_E = self.xS0[:, 0]
+        self.xS0_N = self.xS0[:, 1]
 
         # Calculate the position of the lens on the sky at time, t0
         self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
@@ -24316,14 +24897,44 @@ class BSBL_PhotAstromParam2(PSPL_Param):
         self.u0_amp_pri = self.u0_amp
         self.u0_pri = self.u0
 
-        # Secondary
+        # Secondary: static sky offset from the primary; u0_sec is the
+        # lens-relative position at t0_pri (Einstein radii).
         sepS_vec = self.sepS * np.array((np.sin(self.alphaS_rad),
                                          np.cos(self.alphaS_rad)))  # mas
-
-        # Closest approach time
-        self.u0_amp_sec = self.u0_amp_pri + (np.dot(sepS_vec, self.u0_hat) / self.thetaE_amp)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
         self.xS0_sec = self.xS0_pri + (sepS_vec * 1e-3)
+        self.u0_sec = self.u0_pri + sepS_vec / self.thetaE_amp
+        self.u0_amp_sec = self.u0_amp_pri + (
+            np.dot(sepS_vec, self.u0_hat) / self.thetaE_amp)
+
+        #####
+        # CoM-CoM frame (both binaries static, so explicit).
+        #####
+        # Source CoM: qS / (1 + qS) of the way from the primary to the
+        # secondary source (mas).
+        dS_com = (self.qS / (1.0 + self.qS)) * sepS_vec
+
+        # Lens CoM relative to the lens midpoint: the primary sits at
+        # +sepL / 2 along alphaL (mas).
+        sepL_hat = np.array((np.sin(self.alphaL_rad), np.cos(self.alphaL_rad)))
+        dL_com = 0.5 * (1.0 - self.q) / (1.0 + self.q) * self.sepL * sepL_hat
+
+        # Source CoM minus lens CoM at t0 (Einstein units), then its
+        # closest approach along the relative motion.
+        u_com = self.u0 + (dS_com - dL_com) / self.thetaE_amp
+        along = np.dot(u_com, self.thetaE_hat)
+        self.t0_com = self.t0 - self.tE * along
+        self.u0_com = u_com - along * self.thetaE_hat
+        self.u0_amp_com = np.dot(self.u0_com, u0_hat_pos)
+        self.u0_hat_com = u0_hat_from_thetaE_hat(self.thetaE_hat,
+                                                 self.u0_amp_com)
+        self.beta_com = self.u0_amp_com * self.thetaE_amp
+        self.thetaS0_com = self.u0_com * self.thetaE_amp  # mas
+
+        # Source CoM and lens CoM positions at t0_com (arcsec).
+        xS_com_t0 = self.xS0_pri + (dS_com * 1e-3)
+        self.xS0_com = shift_source_reference(xS_com_t0, self.muS,
+                                              self.t0, self.t0_com)
+        self.xL0_com = self.xS0_com - (self.thetaS0_com * 1e-3)
 
         return
 
@@ -24344,19 +24955,19 @@ class BSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
     mLp, mLs : float
         Masses of the lenses (Msun)
     t0_com : float
-        Time of closest approach between source COM and Lens COM (MJD.DDD)
-    xS0_E : array
-        R.A. of source COM position on sky at t = t0 (arcsec) in an
+        Time of closest approach between the source CoM and the lens CoM
+        (MJD.DDD).
+    xS0_com_E : array
+        R.A. of the source CoM position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
-        Dec. of source COM position on sky at t = t0 (arcsec) in an
+    xS0_com_N : array
+        Dec. of the source CoM position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    beta: float
-        Angular distance between the primary source
-        and the lens geometric center on the plane of the sky (mas).
-        Can be
+    beta_com : float
+        Angular distance between the source CoM and the lens CoM on the
+        plane of the sky at t0_com (mas). Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
     muL_E : float
@@ -24425,14 +25036,45 @@ class BSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+
+    Notes
+    -----
+    Inputs ``t0_com``, ``beta_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in the
+    CoM-CoM frame: the source CoM passes the lens CoM at ``t0_com`` with
+    impact parameter ``beta_com``, and ``xS0_com`` is the source CoM at
+    ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM-CoM frame, the only
+      true closest approach (both CoMs move on straight lines). ``t0``,
+      ``u0_amp`` / ``u0``, ``beta`` and ``xL0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com`` and ``xL0_com`` (the lens
+      CoM at ``t0_com``); ``xS0`` and ``xS0_com`` are the source CoM there.
+      ``xS0_pri`` / ``xS0_sec`` are the two sources at ``t0``.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      primary source relative to the lens geometric midpoint, and ``t0_p``,
+      ``u0_amp_p``, ``beta_p`` and ``xS0_p`` the primary source relative to
+      the primary lens. Both points orbit, so these are defined at an
+      instant (the source - point offset is perpendicular to the relative
+      proper motion), are reference epochs rather than closest approaches,
+      and are root-solved on first access.
+    * ``alphaL`` (secondary -> primary lens) and ``alphaS`` (primary ->
+      secondary source), ``sepL_t0`` and ``sepS_t0`` are evaluated at
+      ``t0``. ``sepL = aL`` and ``sepS`` are the semi-major axes.
+    * ``qS = mSs / mSp`` is the source mass ratio; ``mS``, ``mSp`` and
+      ``mSs`` are the source masses (Msun).
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         'mLp',
         'mLs',
         't0_com',
-        'xS0_E',
-        'xS0_N',
-        'beta',
+        'xS0_com_E',
+        'xS0_com_N',
+        'beta_com',
         'muL_E',
         'muL_N',
         'muS_E',
@@ -24459,8 +25101,8 @@ class BSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         'dmag_Lp_Ls',
     ]
     filt_param_names = [
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'mag_src_pri',
         'mag_src_sec',
         'b_sff',
@@ -24471,20 +25113,27 @@ class BSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
     paramPhotFlag = True
     orbitFlag = 'Keplerian'
 
-    def __init__(self, mLp, mLs, t0_com, xS0_E, xS0_N,
-                 beta, muL_E, muL_N, muS_E, muS_N, dL, dS,
+    def __init__(self, mLp, mLs, t0_com, xS0_com_E, xS0_com_N,
+                 beta_com, muL_E, muL_N, muS_E, muS_N, dL, dS,
                  omegaL_pri, big_omegaL_sec, iL, eL, tpL, aL,
                  omegaS_pri, big_omegaS_sec, iS, eS, pS, tpS, alephS, aleph_secS,
                  mag_src_pri, mag_src_sec, b_sff, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
+        """
+        Set up a Keplerian BSBL model from CoM-CoM inputs.
+
+        Parameters are described in the class docstring.
+
+        Returns
+        -------
+        None
+        """
         self.mLp = mLp  # Msun
         self.mLs = mLs  # Msun
         self.t0_com = t0_com
-        self.xS0_E = xS0_E
-        self.xS0_N = xS0_N
-        self.xS0_E = xS0_E
-        self.xS0_N = xS0_N
-        self.beta = beta
+        self.xS0_com_E = xS0_com_E
+        self.xS0_com_N = xS0_com_N
+        self.beta_com = beta_com
 
         self.muL = np.array([muL_E, muL_N])
         self.muS = np.array([muS_E, muS_N])
@@ -24495,9 +25144,9 @@ class BSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         self.aL = aL
         self.sepS = alephS + aleph_secS
 
-    
-        self.mL = mLp + mLs
-        self.sepL_AU = dL * (self.sepL * 1e-3) * units.AU
+        # Lens orbit: period from Kepler's third law (aL in mas at dL).
+        self.mL = self.mLp + self.mLs
+        self.sepL_AU = self.dL * (self.sepL * 1e-3) * units.AU
         mL = self.mL * units.Msun
         pL = (2 * np.pi * np.sqrt(self.sepL_AU ** 3 / (const.G * mL))).to('day')
         self.pL = pL.value  # Period in Days
@@ -24507,26 +25156,12 @@ class BSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         self.iL = iL
         self.eL = eL
         self.tpL = tpL
-        
 
-        # Calculate period, and semi-major axes
-        self.aleph_secL = (self.mLp / (self.mLp + self.mLs)) * self.sepL  # mas
-        self.alephL = self.sepL - self.aleph_secL  # mas
+        # Semi-major axes of the lenses about their CoM (mas).
+        self.aleph_secL = (self.mLp / (self.mLp + self.mLs)) * self.sepL
+        self.alephL = self.sepL - self.aleph_secL
 
-        orb = orbits.Orbit()
-        orb.w = self.omegaL_pri
-        orb.o = self.big_omegaL_sec
-        orb.i = self.iL
-        orb.e = self.eL
-        orb.tp = (self.tpL)
-        orb.aleph = self.alephL *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_secL *1e-3
-        orb.p = self.pL
-        (x, y, x2, y2) = orb.oal2xy(np.array([tpL]))
-        self.alphaL_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alphaL = np.rad2deg(self.alphaL_rad)
-
-
+        # Source orbit.
         self.omegaS_pri = omegaS_pri
         self.big_omegaS_sec = big_omegaS_sec
         self.iS = iS
@@ -24535,20 +25170,6 @@ class BSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         self.tpS = tpS
         self.alephS = alephS
         self.aleph_secS = aleph_secS
-                     
-        orb = orbits.Orbit()
-        orb.w = self.omegaS_pri
-        orb.o = self.big_omegaS_sec
-        orb.i = self.iS
-        orb.e = self.eS
-        orb.tp = (self.tpS)
-        orb.aleph = self.alephS *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_secS *1e-3
-        orb.p = self.pS
-                     
-        (x, y, x2, y2) = orb.oal2xy(np.array([tpS]))
-        self.alphaS_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alphaS = np.rad2deg(self.alphaS_rad)
 
         self.mag_src_pri = np.array([mag_src_pri])
         self.mag_src_sec = np.array([mag_src_sec])
@@ -24609,71 +25230,29 @@ class BSBL_PhotAstrom_EllOrbs_Param1(PSPL_Param):
         self.m2 = m2.to(units.arcsec ** 2).value
 
         # Calculate the microlensing parallax
-        self.piE = (self.piRel / self.thetaE_amp) * self.thetaE_hat
-
-        # Comment on sign conventions:
-        # thetaS0 = xS0 - xL0
-        # (difference in positions on sky, Solar System barycentric, at t0)
-        # u0 = thetaS0 / thetaE -- so u0 is source - lens position vector
-        # if u0_E > 0 then the Source is to the East of the lens
-        # if u0_E < 0 then the source is to the West of the lens
-        # We adopt the following sign convention (same as Gould:2004):
-        #    u0_amp > 0 means u0_E > 0
-        #    u0_amp < 0 means u0_E < 0
-        # Note that we assume beta = u0_amp (with same signs).
-
-        # Calculate the closest approach vector. Define beta sign convention
-        # same as of Andy Gould does with beta > 0 means u0_E > 0
-        # (lens passes to the right of the source as seen from Earth or Sun).
-        # The function u0_hat_from_thetaE_hat is programmed to use thetaE_hat and beta, but
-        # the sign of beta is always the same as the sign of u0_amp. Therefore this
-        # usage of the function with u0_amp works exactly the same.
-        self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta)
-        self.u0_amp = self.beta / self.thetaE_amp  # in Einstein units
-        self.u0 = np.abs(self.u0_amp) * self.u0_hat
-
-        # Calculate the microlensing parallax
         self.piE_amp = self.piRel / self.thetaE_amp
         self.piE = self.piE_amp * self.thetaE_hat
         self.piE_E, self.piE_N = self.piE
 
         # Calculate the Einstein crossing time. (days)
         self.tE = (self.thetaE_amp / self.muRel_amp) * days_per_year
-
-        # Calculate t0 (time of closest approach between geometric center of lens and the primary source)
-        self.phi_radL = self.alphaL_rad - np.arctan2(self.piE_E, self.piE_N)
         self.q = self.mLs / self.mLp
-        qeff_lens = (1 - self.q) / (1 + self.q)
-        t0_geom_temp = t0_com - self.tE * self.sepL / self.thetaE_amp * qeff_lens * np.cos(self.phi_radL)
-        self.t0_geo = t0_geom_temp
-        self.phi_radS = self.alphaS_rad - np.arctan2(self.piE_E, self.piE_N)
-        self.sepS_AU = self.dS * (self.sepS * 1e-3) * units.AU
-        self.mass_sources = ((4 * np.pi ** 2 * self.sepS_AU ** 3) / (const.G * (self.pS * units.day) ** 2)).to('Msun')
-        self.mass_source_primary = (self.aleph_secS / self.sepS) * self.mass_sources.value  # Msun
-        self.mass_source_secondary = self.mass_sources.value - self.mass_source_primary  # Msun
-        q_source = self.mass_source_primary / self.mass_source_secondary
-        qeff_source = (1 - q_source) / (1 + q_source)
-        self.t0 = t0_geom_temp - (self.tE * np.cos(self.phi_radS) * self.sepS / self.thetaE_amp) * (qeff_source - 1 / 2)
 
-        # Angular separation vector between source and lens (vector from lens to source).
-        # Note this is the angle between the geometric center of the lens and the
-        # source geometric center. Apologies for the mixed systems, but this is best
-        # for fitting purposes.
-        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
+        # Source masses from Kepler's third law (aS in mas at dS); the
+        # semi-major axes about the CoM give qS = mSs / mSp.
+        aS_AU = self.dS * (self.sepS * 1e-3) * units.AU
+        mS = (4 * np.pi ** 2 * aS_AU ** 3
+              / (const.G * (self.pS * units.day) ** 2)).to('Msun')
+        self.mS = mS.value
+        self.mSp = (self.aleph_secS / self.sepS) * self.mS
+        self.mSs = self.mS - self.mSp
+        self.qS = self.alephS / self.aleph_secS
 
-        # Calculate the position of the lens on the sky at time, t0
-        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
-        # xL0 matches xS0: always (n_filters, 2).
-        self.xL0_E = self.xL0[:, 0]
-        self.xL0_N = self.xL0[:, 1]
+        # Inputs are the CoM-CoM pair, which is also the internal frame.
+        u0_amp_com = self.beta_com / self.thetaE_amp
+        set_bsbl_keplerian_frames(self, self.t0_com, u0_amp_com,
+                                  self.xS0_com, 'COM', 'COM')
 
-
-        com_vec = self.alephS * np.array((np.sin(self.alphaS_rad),
-                                       np.cos(self.alphaS_rad)))  # mas
-        self.xL0_com = self.xL0
-
-        self.xS0_com = self.xS0
-                     
         return
 
 
@@ -24691,19 +25270,19 @@ class BSBL_PhotAstrom_CircOrbs_Param1(BSBL_PhotAstrom_EllOrbs_Param1):
     mLp, mLs : float
         Masses of the lenses (Msun)
     t0_com : float
-        Time of closest approach between source COM and Lens COM (MJD.DDD)
-    xS0_E : array
-        R.A. of source COM position on sky at t = t0 (arcsec) in an
+        Time of closest approach between the source CoM and the lens CoM
+        (MJD.DDD).
+    xS0_com_E : array
+        R.A. of the source CoM position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
-        Dec. of source COM position on sky at t = t0 (arcsec) in an
+    xS0_com_N : array
+        Dec. of the source CoM position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    beta: float
-        Angular distance between the source PRIMARY position
-        and the GEOMETRIC center of the lenses on the plane of the sky (mas).
-        Can be
+    beta_com : float
+        Angular distance between the source CoM and the lens CoM on the
+        plane of the sky at t0_com (mas). Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -24770,14 +25349,45 @@ class BSBL_PhotAstrom_CircOrbs_Param1(BSBL_PhotAstrom_EllOrbs_Param1):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8        
+
+    Notes
+    -----
+    Inputs ``t0_com``, ``beta_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in the
+    CoM-CoM frame: the source CoM passes the lens CoM at ``t0_com`` with
+    impact parameter ``beta_com``, and ``xS0_com`` is the source CoM at
+    ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM-CoM frame, the only
+      true closest approach (both CoMs move on straight lines). ``t0``,
+      ``u0_amp`` / ``u0``, ``beta`` and ``xL0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com`` and ``xL0_com`` (the lens
+      CoM at ``t0_com``); ``xS0`` and ``xS0_com`` are the source CoM there.
+      ``xS0_pri`` / ``xS0_sec`` are the two sources at ``t0``.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      primary source relative to the lens geometric midpoint, and ``t0_p``,
+      ``u0_amp_p``, ``beta_p`` and ``xS0_p`` the primary source relative to
+      the primary lens. Both points orbit, so these are defined at an
+      instant (the source - point offset is perpendicular to the relative
+      proper motion), are reference epochs rather than closest approaches,
+      and are root-solved on first access.
+    * ``alphaL`` (secondary -> primary lens) and ``alphaS`` (primary ->
+      secondary source), ``sepL_t0`` and ``sepS_t0`` are evaluated at
+      ``t0``. ``sepL = aL`` and ``sepS`` are the semi-major axes.
+    * ``qS = mSs / mSp`` is the source mass ratio; ``mS``, ``mSp`` and
+      ``mSs`` are the source masses (Msun).
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         'mLp',
         'mLs',
         't0_com',
-        'xS0_E',
-        'xS0_N',
-        'beta',
+        'xS0_com_E',
+        'xS0_com_N',
+        'beta_com',
         'muL_E',
         'muL_N',
         'muS_E',
@@ -24802,8 +25412,8 @@ class BSBL_PhotAstrom_CircOrbs_Param1(BSBL_PhotAstrom_EllOrbs_Param1):
         'dmag_Lp_Ls',
     ]
     filt_param_names = [
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'mag_src_pri',
         'mag_src_sec',
         'b_sff',
@@ -24815,14 +25425,14 @@ class BSBL_PhotAstrom_CircOrbs_Param1(BSBL_PhotAstrom_EllOrbs_Param1):
     paramPhotFlag = True
     orbitFlag = 'Keplerian'
 
-    def __init__(self, mLp, mLs, t0_com, xS0_E, xS0_N,
-                 beta, muL_E, muL_N, muS_E, muS_N, dL, dS,
+    def __init__(self, mLp, mLs, t0_com, xS0_com_E, xS0_com_N,
+                 beta_com, muL_E, muL_N, muS_E, muS_N, dL, dS,
                  omegaL_pri, big_omegaL_sec, iL, tpL, sepL,
                  omegaS_pri, big_omegaS_sec, iS, pS, tpS, alephS, aleph_secS,
                  mag_src_pri, mag_src_sec, b_sff, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
-        super().__init__(mLp, mLs, t0_com, xS0_E, xS0_N,
-                         beta, muL_E, muL_N, muS_E, muS_N, dL, dS,
+        super().__init__(mLp, mLs, t0_com, xS0_com_E, xS0_com_N,
+                         beta_com, muL_E, muL_N, muS_E, muS_N, dL, dS,
                          omegaL_pri, big_omegaL_sec, iL, 0, tpL, sepL,
                          omegaS_pri, big_omegaS_sec, iS, 0, pS, tpS, alephS, aleph_secS,
                          mag_src_pri, mag_src_sec, b_sff, dmag_Lp_Ls,
@@ -24843,10 +25453,11 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
     Attributes
     ----------
     t0_com : float
-        Time of closest approach between the primary source and lens COM (MJD.DDD)
+        Time of closest approach between the source CoM and the lens CoM
+        (MJD.DDD).
     u0_amp_com: float
-        Angular distance between the primary source and the binary lens center of mass
-        on the plane of the sky at closest approach in units of thetaE. Can be
+        Angular distance between the source CoM and the lens CoM on the
+        plane of the sky at t0_com, in units of thetaE. Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -24864,12 +25475,12 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
     q : float
             Mass ratio (M2 / M1)
 
-    xS0_E : array
-        R.A. of primary source position on sky at t = t0_com (arcsec) in an
+    xS0_com_E : array
+        R.A. of the source CoM position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
-        Dec. of primary source position on sky at t = to_com (arcsec) in an
+    xS0_com_N : array
+        Dec. of the source CoM position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
 
@@ -24935,6 +25546,37 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8        
+
+    Notes
+    -----
+    Inputs ``t0_com``, ``u0_amp_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in the
+    CoM-CoM frame: the source CoM passes the lens CoM at ``t0_com`` with
+    impact parameter ``u0_amp_com``, and ``xS0_com`` is the source CoM at
+    ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM-CoM frame, the only
+      true closest approach (both CoMs move on straight lines). ``t0``,
+      ``u0_amp`` / ``u0``, ``beta`` and ``xL0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com`` and ``xL0_com`` (the lens
+      CoM at ``t0_com``); ``xS0`` and ``xS0_com`` are the source CoM there.
+      ``xS0_pri`` / ``xS0_sec`` are the two sources at ``t0``.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      primary source relative to the lens geometric midpoint, and ``t0_p``,
+      ``u0_amp_p``, ``beta_p`` and ``xS0_p`` the primary source relative to
+      the primary lens. Both points orbit, so these are defined at an
+      instant (the source - point offset is perpendicular to the relative
+      proper motion), are reference epochs rather than closest approaches,
+      and are root-solved on first access.
+    * ``alphaL`` (secondary -> primary lens) and ``alphaS`` (primary ->
+      secondary source), ``sepL_t0`` and ``sepS_t0`` are evaluated at
+      ``t0``. ``sepL = aL`` and ``sepS`` are the semi-major axes.
+    * ``qS = mSs / mSp`` is the source mass ratio; ``mS``, ``mSp`` and
+      ``mSs`` are the source masses (Msun).
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         't0_com',
@@ -24945,8 +25587,8 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
         'piE_E',
         'piE_N',
         'q',
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'muS_E',
         'muS_N',
         'omegaL_pri',
@@ -24969,8 +25611,8 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
         'dmag_Lp_Ls',
     ]
     filt_param_names = [
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'fratio_bin',
         'mag_base',
         'b_sff',
@@ -24981,10 +25623,21 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
     paramPhotFlag = True
     orbitFlag = 'Keplerian'
 
-    def __init__(self, t0_com, u0_amp_com, tE, thetaE, piS, piE_E, piE_N, q, xS0_E, xS0_N, muS_E, muS_N,
-                omegaL_pri, big_omegaL_sec, iL, eL, tpL, aL,
-                 omegaS_pri, big_omegaS_sec, iS, eS, pS, tpS, alephS, aleph_secS, fratio_bin, mag_base, b_sff, dmag_Lp_Ls,
+    def __init__(self, t0_com, u0_amp_com, tE, thetaE, piS, piE_E, piE_N, q,
+                 xS0_com_E, xS0_com_N, muS_E, muS_N,
+                 omegaL_pri, big_omegaL_sec, iL, eL, tpL, aL,
+                 omegaS_pri, big_omegaS_sec, iS, eS, pS, tpS, alephS, aleph_secS,
+                 fratio_bin, mag_base, b_sff, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
+        """
+        Set up a Keplerian BSBL model from CoM-CoM microlensing inputs.
+
+        Parameters are described in the class docstring.
+
+        Returns
+        -------
+        None
+        """
         self.t0_com = t0_com
         self.u0_amp_com = u0_amp_com
         self.tE = tE
@@ -24999,36 +25652,30 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
         self.muS_system = self.muS
         self.muS_E, self.muS_N = self.muS
 
+        self.xS0_com_E = xS0_com_E
+        self.xS0_com_N = xS0_com_N
 
-        self.xS0_E = xS0_E
-        self.xS0_N = xS0_N
-        self.xS0_E = xS0_E
-        self.xS0_N = xS0_N
-
-                  
+        # Lens mass and distances from thetaE, piE and piS.
         kappa_tmp = 4.0 * const.G / (const.c ** 2 * units.AU)
         kappa = kappa_tmp.to(units.mas / units.Msun,
                              equivalencies=units.dimensionless_angles()).value
         self.piE_amp = np.linalg.norm(self.piE)
         self.piRel = self.piE_amp * self.thetaE_amp
-
         self.piL = self.piRel + self.piS
 
-        # Calculate the distance to source and lens.
         dL = (self.piL * units.mas).to(units.parsec,
                                        equivalencies=units.parallax())
         dS = (self.piS * units.mas).to(units.parsec,
                                        equivalencies=units.parallax())
         self.dL = dL.to('pc').value
         self.dS = dS.to('pc').value
-                     
+
         self.mL = self.thetaE_amp ** 2 / (self.piRel * kappa)
         self.mLp = self.mL / (1.0 + self.q)
         self.mLs = self.mLp * self.q
 
-                     
-        self.aleph_secL = (self.mLp / (self.mLp + self.mLs)) * self.sepL  # mas
-        self.alephL = self.sepL - self.aleph_secL  # mas
+        # Lens orbit: period from Kepler's third law (aL in mas at dL).
+        self.mL = self.mLp + self.mLs
         self.sepL_AU = self.dL * (self.sepL * 1e-3) * units.AU
         mL = self.mL * units.Msun
         pL = (2 * np.pi * np.sqrt(self.sepL_AU ** 3 / (const.G * mL))).to('day')
@@ -25040,20 +25687,11 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
         self.eL = eL
         self.tpL = tpL
 
-        orb = orbits.Orbit()
-        orb.w = self.omegaL_pri
-        orb.o = self.big_omegaL_sec
-        orb.i = self.iL
-        orb.e = self.eL
-        orb.tp = (self.tpL)
-        orb.aleph = self.alephL *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_secL *1e-3
-        orb.p = self.pL
-        (x, y, x2, y2) = orb.oal2xy(np.array([tpL]))
-        self.alphaL_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alphaL = np.rad2deg(self.alphaL_rad)
+        # Semi-major axes of the lenses about their CoM (mas).
+        self.aleph_secL = (self.mLp / (self.mLp + self.mLs)) * self.sepL
+        self.alephL = self.sepL - self.aleph_secL
 
-
+        # Source orbit.
         self.omegaS_pri = omegaS_pri
         self.big_omegaS_sec = big_omegaS_sec
         self.iS = iS
@@ -25062,21 +25700,7 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
         self.tpS = tpS
         self.alephS = alephS
         self.aleph_secS = aleph_secS
-                     
-        orb = orbits.Orbit()
-        orb.w = self.omegaS_pri
-        orb.o = self.big_omegaS_sec
-        orb.i = self.iS
-        orb.e = self.eS
-        orb.tp = (self.tpS)
-        orb.aleph = self.alephS *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_secS *1e-3
-        orb.p = self.pS
-                     
-        (x, y, x2, y2) = orb.oal2xy(np.array([tpS]))
-        self.alphaS_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alphaS = np.rad2deg(self.alphaS_rad)
-                     
+
         self.mag_base = np.array([mag_base])
         self.b_sff = np.array([b_sff])
         self.fratio_bin = np.array([fratio_bin])
@@ -25094,76 +25718,41 @@ class BSBL_PhotAstrom_EllOrbs_Param2(PSPL_Param):
 
         # Super handles checking for properly formatted variables.
         super().__init__()
-        self.phiL_rad = self.alphaL_rad - np.arctan2(piE_E, piE_N)
-        qeff = (1 - q)/(1 + q)
-        self.t0 = self.t0_com - 0.5 * qeff * self.tE * self.sepL * np.cos(self.phiL_rad) / self.thetaE_amp #bin lens geom center to primary source
-        self.u0_amp = self.u0_amp_com - 0.5 * qeff * self.sepL * np.sin(self.phiL_rad)/self.thetaE_amp
 
-        self.beta = self.u0_amp * self.thetaE_amp
-        
+        # Relative and lens proper motions from tE and the piE direction.
         self.muRel_amp = self.thetaE_amp / (self.tE / days_per_year)
-        
-
-        # Get the directional vectors.
         self.thetaE_hat = self.piE / self.piE_amp
         self.muRel_hat = self.thetaE_hat
         self.thetaE = self.thetaE_amp * self.thetaE_hat
-
-        # Calculate the relative velocity vector. Note that this will be in the
-        # direction of theta_hat
         self.muRel = self.muRel_amp * self.thetaE_hat
         self.muRel_E, self.muRel_N = self.muRel
         self.muL = self.muS - self.muRel
         self.muL_E, self.muL_N = self.muL
+        self.piE_E, self.piE_N = self.piE
 
         self.vxL = self.muL_E * 1e-3
         self.vyL = self.muL_N * 1e-3
 
-        # Calculate m1 and m2 (see PSBL writeup) -- note these are the individual Einstein radii**2
+        # Individual Einstein radii**2 of the lenses (arcsec^2).
         inv_dist_diff = (1.0 / dL) - (1.0 / dS)
         m1 = units.rad ** 2 * (4 * const.G * self.mLp * units.Msun / const.c ** 2) * inv_dist_diff
         m2 = units.rad ** 2 * (4 * const.G * self.mLs * units.Msun / const.c ** 2) * inv_dist_diff
         self.m1 = m1.to(units.arcsec ** 2).value  # arcsec^2
         self.m2 = m2.to(units.arcsec ** 2).value
 
-        # Comment on sign conventions:
-        # thetaS0 = xS0 - xL0
-        # (difference in positions on sky, Solar System barycentric, at t0)
-        # u0 = thetaS0 / thetaE -- so u0 is source - lens position vector
-        # if u0_E > 0 then the Source is to the East of the lens
-        # if u0_E < 0 then the source is to the West of the lens
-        # We adopt the following sign convention (same as Gould:2004):
-        #    u0_amp > 0 means u0_E > 0
-        #    u0_amp < 0 means u0_E < 0
-        # Note that we assume beta = u0_amp (with same signs).
+        # Source masses from Kepler's third law (aS in mas at dS); the
+        # semi-major axes about the CoM give qS = mSs / mSp.
+        aS_AU = self.dS * (self.sepS * 1e-3) * units.AU
+        mS = (4 * np.pi ** 2 * aS_AU ** 3
+              / (const.G * (self.pS * units.day) ** 2)).to('Msun')
+        self.mS = mS.value
+        self.mSp = (self.aleph_secS / self.sepS) * self.mS
+        self.mSs = self.mS - self.mSp
+        self.qS = self.alephS / self.aleph_secS
 
-        # Calculate the closest approach vector. Define beta sign convention
-        # same as of Andy Gould does with beta > 0 means u0_E > 0
-        # (lens passes to the right of the source as seen from Earth or Sun).
-        # The function u0_hat_from_thetaE_hat is programmed to use thetaE_hat and beta, but
-        # the sign of beta is always the same as the sign of u0_amp. Therefore this
-        # usage of the function with u0_amp works exactly the same.
-        self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta)
-        self.u0 = np.abs(self.u0_amp) * self.u0_hat
-
-        self.beta_com = self.u0_amp_com * self.thetaE_amp
-
-        self.u0_com = np.abs(self.u0_amp_com) * u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta_com)
-
-        # Angular separation vector between source and lens (vector from lens to source)
-        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
-        self.thetaS0_com = self.u0_com  * self.thetaE_amp #mas
-
-        # Calculate the position of the lens on the sky at time, t0=t0_g (closest approach between geometric center of lens and primary source).
-        #self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
-        #self.xL0_E, self.xL0_N = self.xL0[0], self.xL0[1]
-
-        self.xL0_com = self.xS0  - self.thetaS0_com * 1e-3
-        com_vec = self.alephS * np.array((np.sin(self.alphaS_rad),
-                                       np.cos(self.alphaS_rad)))  # mas
-
-        self.xL0 = self.xL0_com
-        self.xS0_com = self.xS0 + com_vec *1e-3
+        # Inputs are the CoM-CoM pair, which is also the internal frame.
+        set_bsbl_keplerian_frames(self, self.t0_com, self.u0_amp_com,
+                                  self.xS0_com, 'COM', 'COM')
 
         return
 
@@ -25180,10 +25769,11 @@ class BSBL_PhotAstrom_CircOrbs_Param2(BSBL_PhotAstrom_EllOrbs_Param2):
     Attributes
     ----------
     t0_com : float
-        Time of closest approach between the primary source and lens COM (MJD.DDD)
+        Time of closest approach between the source CoM and the lens CoM
+        (MJD.DDD).
     u0_amp_com: float
-        Angular distance between the primary source and the binary lens center of mass
-        on the plane of the sky at closest approach in units of thetaE. Can be
+        Angular distance between the source CoM and the lens CoM on the
+        plane of the sky at t0_com, in units of thetaE. Can be
           * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
 
@@ -25201,12 +25791,12 @@ class BSBL_PhotAstrom_CircOrbs_Param2(BSBL_PhotAstrom_EllOrbs_Param2):
     q : float
             Mass ratio (M2 / M1)
 
-    xS0_E : array
-        R.A. of primary source position on sky at t = t0_com (arcsec) in an
+    xS0_com_E : array
+        R.A. of the source CoM position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
-        Dec. of primary source position on sky at t = to_com (arcsec) in an
+    xS0_com_N : array
+        Dec. of the source CoM position on sky at t = t0_com (arcsec) in an
         arbitrary ref. frame.
         One entry per filter.
     muS_E : float
@@ -25268,6 +25858,37 @@ class BSBL_PhotAstrom_CircOrbs_Param2(BSBL_PhotAstrom_EllOrbs_Param2):
         The observers location for each photometric dataset (def=['earth'])
     root_tol : float
         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8        
+
+    Notes
+    -----
+    Inputs ``t0_com``, ``u0_amp_com`` and ``xS0_com_E`` / ``xS0_com_N`` are in the
+    CoM-CoM frame: the source CoM passes the lens CoM at ``t0_com`` with
+    impact parameter ``u0_amp_com``, and ``xS0_com`` is the source CoM at
+    ``t0_com``.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM-CoM frame, the only
+      true closest approach (both CoMs move on straight lines). ``t0``,
+      ``u0_amp`` / ``u0``, ``beta`` and ``xL0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com`` and ``xL0_com`` (the lens
+      CoM at ``t0_com``); ``xS0`` and ``xS0_com`` are the source CoM there.
+      ``xS0_pri`` / ``xS0_sec`` are the two sources at ``t0``.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      primary source relative to the lens geometric midpoint, and ``t0_p``,
+      ``u0_amp_p``, ``beta_p`` and ``xS0_p`` the primary source relative to
+      the primary lens. Both points orbit, so these are defined at an
+      instant (the source - point offset is perpendicular to the relative
+      proper motion), are reference epochs rather than closest approaches,
+      and are root-solved on first access.
+    * ``alphaL`` (secondary -> primary lens) and ``alphaS`` (primary ->
+      secondary source), ``sepL_t0`` and ``sepS_t0`` are evaluated at
+      ``t0``. ``sepL = aL`` and ``sepS`` are the semi-major axes.
+    * ``qS = mSs / mSp`` is the source mass ratio; ``mS``, ``mSp`` and
+      ``mSs`` are the source masses (Msun).
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
 
     fitter_param_names = [
@@ -25279,8 +25900,8 @@ class BSBL_PhotAstrom_CircOrbs_Param2(BSBL_PhotAstrom_EllOrbs_Param2):
         'piE_E',
         'piE_N',
         'q',
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'muS_E',
         'muS_N',
         'omegaL_pri',
@@ -25301,8 +25922,8 @@ class BSBL_PhotAstrom_CircOrbs_Param2(BSBL_PhotAstrom_EllOrbs_Param2):
         'dmag_Lp_Ls',
     ]
     filt_param_names = [
-        'xS0_E',
-        'xS0_N',
+        'xS0_com_E',
+        'xS0_com_N',
         'fratio_bin',
         'mag_base',
         'b_sff',
@@ -25314,11 +25935,13 @@ class BSBL_PhotAstrom_CircOrbs_Param2(BSBL_PhotAstrom_EllOrbs_Param2):
     paramPhotFlag = True
     orbitFlag = 'Keplerian'
 
-    def __init__(self, t0_com, u0_amp_com, tE, thetaE, piS, piE_E, piE_N, q, xS0_E, xS0_N, muS_E, muS_N,
+    def __init__(self, t0_com, u0_amp_com, tE, thetaE, piS, piE_E, piE_N, q,
+                 xS0_com_E, xS0_com_N, muS_E, muS_N,
                  omegaL_pri, big_omegaL_sec, iL, tpL, sepL,
                  omegaS_pri, big_omegaS_sec, iS, pS, tpS, alephS, aleph_secS, fratio_bin, mag_base, b_sff, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
-        super().__init__(t0_com, u0_amp_com, tE, thetaE, piS, piE_E, piE_N, q, xS0_E, xS0_N, muS_E, muS_N,
+        super().__init__(t0_com, u0_amp_com, tE, thetaE, piS, piE_E, piE_N, q,
+                         xS0_com_E, xS0_com_N, muS_E, muS_N,
                          omegaL_pri, big_omegaL_sec, iL, 0, tpL, sepL,
                          omegaS_pri, big_omegaS_sec, iS, 0, pS, tpS, alephS, aleph_secS, fratio_bin, mag_base, b_sff, dmag_Lp_Ls,
                          raL=raL, decL=decL, obsLocation=obsLocation, root_tol=1e-8)
@@ -25343,20 +25966,20 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
     mLp, mLs : float
         Masses of the lenses (Msun)
     t0_p : float
-        Time of closest approach between source and PRIMARY LENS (MJD.DDD)
-    xS0_E : array
-        R.A. of source primary position on sky at t = t0 (arcsec) in an
-        arbitrary ref. frame.
+        Reference epoch (MJD.DDD) of the primary source - primary lens pair;
+        not a closest-approach time (see Notes).
+    xS0_p_E : array
+        R.A. of the primary source position on sky at t = t0_p (arcsec) in
+        an arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
-        Dec. of source primary position on sky at t = t0 (arcsec) in an
-        arbitrary ref. frame.
+    xS0_p_N : array
+        Dec. of the primary source position on sky at t = t0_p (arcsec) in
+        an arbitrary ref. frame.
         One entry per filter.
     beta_p : float
-        Angular distance between the source PRIMARY position
-        and the PRIMARY center of the lenses on the plane of the sky (mas). 
-        Can be
-          * positive (u0_amp > 0 when u0_hat[0] > 0) or 
+        Angular distance between the primary source and the primary lens on
+        the plane of the sky at t0_p (mas). Can be
+          * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
     muL_E : float
         Lens system proper motion in the RA direction (mas/yr)
@@ -25371,8 +25994,6 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
     dS : float
         Distance from the observer to the source (pc)
 
-
-
     omegaL_pri: float
         The argument of periastron of the primary lens's orbit in degrees.
     big_omegaL_sec: float
@@ -25382,7 +26003,6 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
         Inclination angle of the system in degrees.
     eL: float
         Eccentricity of the  Lens System
-
     tpL: float
         This is the time of the periastron of the system in days.
     aL: float
@@ -25403,10 +26023,8 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
     aS: float
         This is the semi-major axis of the binary source system 
         
-    mass_source_p: float
-        Primary source mass in Msun
-    mass_source_s: float
-        Secondary source mass in Msun
+    mSp, mSs : float
+        Masses of the primary and secondary sources (Msun).
 
     mag_src_pri: array or list
         Photometric magnitude of the first (primary) source. This must be passed in as a
@@ -25434,13 +26052,42 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
         such as 'jwst' or 'spitzer'. Can be a single string if all observer
         locations are identical. Otherwise, array of same length as mag_src
         or b_sff (e.g. other photometric parameters).
+
+    Notes
+    -----
+    Inputs ``t0_p``, ``beta_p`` and ``xS0_p_E`` / ``xS0_p_N`` are in the
+    primary-primary frame (primary source, primary lens). Both points
+    orbit, so the pair is defined at an instant: at ``t0_p`` the primary
+    source minus the primary lens is perpendicular to the relative proper
+    motion, ``beta_p`` is that offset, and ``xS0_p`` is the primary source
+    at ``t0_p``. ``t0_p`` is a reference epoch, not a closest approach.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM-CoM frame, the only
+      true closest approach (both CoMs move on straight lines in non-parallax models). 
+      ``t0``, ``u0_amp`` / ``u0``, ``beta`` and ``xL0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com`` and ``xL0_com`` (the lens
+      CoM at ``t0_com``); ``xS0`` and ``xS0_com`` are the source CoM there.
+      ``xS0_pri`` / ``xS0_sec`` are the two sources at ``t0``. The input
+      pair is converted to the CoM-CoM pair explicitly.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      primary source relative to the lens geometric midpoint at an instant;
+      they are root-solved on first access.
+    * ``alphaL`` (secondary -> primary lens) and ``alphaS`` (primary ->
+      secondary source), ``sepL_t0`` and ``sepS_t0`` are evaluated at
+      ``t0``. ``sepL = aL`` and ``sepS = aS`` are the semi-major axes.
+    * ``qS = mSs / mSp`` is the source mass ratio.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         'mLp',
         'mLs',
         't0_p',
-        'xS0_E',
-        'xS0_N',
+        'xS0_p_E',
+        'xS0_p_N',
         'beta_p',
         'muL_E',
         'muL_N',
@@ -25460,16 +26107,16 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
         'eS',
         'tpS',
         'aS',
-        'mass_source_p',
-        'mass_source_s',
+        'mSp',
+        'mSs',
         'mag_src_pri',
         'mag_src_sec',
         'b_sff',
         'dmag_Lp_Ls',
     ]
     filt_param_names = [
-        'xS0_E',
-        'xS0_N',
+        'xS0_p_E',
+        'xS0_p_N',
         'mag_src_pri',
         'mag_src_sec',
         'b_sff',
@@ -25481,19 +26128,34 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
     paramPhotFlag = True
     orbitFlag = 'Keplerian'
 
-    def __init__(self, mLp, mLs, t0_p, xS0_E, xS0_N,
-                 beta_p, muL_E, muL_N, muS_E, muS_N, dL, dS,omegaL_pri, big_omegaL_sec, iL, eL, tpL, aL,
-                 omegaS_pri, big_omegaS_sec, iS, eS, tpS, aS, mass_source_p, mass_source_s,
+    def __init__(self, mLp, mLs, t0_p, xS0_p_E, xS0_p_N,
+                 beta_p, muL_E, muL_N, muS_E, muS_N, dL, dS,
+                 omegaL_pri, big_omegaL_sec, iL, eL, tpL, aL,
+                 omegaS_pri, big_omegaS_sec, iS, eS, tpS, aS, mSp, mSs,
                  mag_src_pri, mag_src_sec, b_sff, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
+        """
+        Set up a Keplerian BSBL model from primary-primary inputs.
+
+        Parameters are described in the class docstring.
+
+        Returns
+        -------
+        None
+        """
         self.mLp = mLp  # Msun
         self.mLs = mLs  # Msun
+        self.mSp = mSp  # Msun
+        self.mSs = mSs  # Msun
+        self.mS = mSp + mSs  # Msun
+        self.qS = mSs / mSp
         self.t0_p = t0_p
-        self.xS0_E = xS0_E
-        self.xS0_N = xS0_N
+        self.xS0_p_E = xS0_p_E
+        self.xS0_p_N = xS0_p_N
         self.beta_p = beta_p
         self.muL = np.array([muL_E, muL_N])
         self.muS = np.array([muS_E, muS_N])
+        self.muS_system = self.muS
         self.dL = dL
         self.dS = dS
         self.sepL = aL
@@ -25516,6 +26178,39 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
         flux_sec = mag2flux(self.mag_src_sec)
         self.mag_base = flux2mag(flux_pri + flux_sec) + 2.5 * np.log10(self.b_sff)
 
+        # Lens orbit: period from Kepler's third law (aL in mas at dL).
+        self.mL = self.mLp + self.mLs
+        self.sepL_AU = self.dL * (self.sepL * 1e-3) * units.AU
+        mL = self.mL * units.Msun
+        pL = (2 * np.pi * np.sqrt(self.sepL_AU ** 3 / (const.G * mL))).to('day')
+        self.pL = pL.value  # Period in Days
+
+        self.omegaL_pri = omegaL_pri
+        self.big_omegaL_sec = big_omegaL_sec
+        self.iL = iL
+        self.eL = eL
+        self.tpL = tpL
+
+        # Semi-major axes of the lenses about their CoM (mas).
+        self.aleph_secL = (self.mLp / (self.mLp + self.mLs)) * self.sepL
+        self.alephL = self.sepL - self.aleph_secL
+
+        # Source orbit: period from Kepler's third law (aS in mas at dS).
+        self.a_AU = self.dS * (self.aS * 1e-3) * units.AU  # AU semi-major
+        mS = self.mS * units.Msun
+        pS = (2 * np.pi * np.sqrt(self.a_AU ** 3 / (const.G * mS))).to('day')
+        self.pS = pS.value
+        self.omegaS_pri = omegaS_pri
+        self.big_omegaS_sec = big_omegaS_sec
+        self.iS = iS
+        self.eS = eS
+        self.tpS = tpS
+
+        # Semi-major axes of the sources about their CoM (mas).
+        self.aleph_secS = (mSp / (mSp + mSs)) * self.sepS
+        self.alephS = self.sepS - self.aleph_secS
+
+        # Calculate the relative parallax
         inv_dist_diff = (1.0 / (dL * units.pc)) - (1.0 / (dS * units.pc))
         piRel = units.rad * units.au * inv_dist_diff
         self.piRel = piRel.to('mas').value
@@ -25525,79 +26220,6 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
         piL = (1.0 / self.dL) * (units.rad * units.au / units.pc)
         self.piS = piS.to('mas').value
         self.piL = piL.to('mas').value
-
-
-        self.mL = mLp + mLs
-        self.aL_AU = dL * (self.sepL * 1e-3) * units.AU
-        mL = self.mL * units.Msun
-        pL = (2 * np.pi * np.sqrt(self.aL_AU ** 3 / (const.G * mL))).to('day')
-        self.pL = pL.value  # Period in Days
-
-        self.omegaL_pri = omegaL_pri
-        self.big_omegaL_sec = big_omegaL_sec
-        self.iL = iL
-        self.eL = eL
-        self.tpL = tpL
-        
-
-        # Calculate period, and semi-major axes
-        self.aleph_secL = (self.mLp / (self.mLp + self.mLs)) * self.sepL  # mas
-        self.alephL = self.sepL - self.aleph_secL  # mas
-
-        orb = orbits.Orbit()
-        orb.w = self.omegaL_pri
-        orb.o = self.big_omegaL_sec
-        orb.i = self.iL
-        orb.e = self.eL
-        orb.tp = (self.tpL)
-        orb.aleph = self.alephL *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_secL *1e-3
-        orb.p = self.pL
-        (x, y, x2, y2) = orb.oal2xy(np.array([tpL]))
-        self.alphaL_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alphaL = np.rad2deg(self.alphaL_rad)
-
-
-                     
-        self.a_AU = self.dS * (self.aS * 1e-3) * units.AU # AU semi-major
-                     
-        mass_sources = (mass_source_p + mass_source_s) * units.Msun
-        pS = (2 * np.pi * np.sqrt(self.a_AU ** 3 / (const.G * mass_sources))).to('day')
-        self.pS = pS.value
-
-                     
-
-        self.omegaS_pri = omegaS_pri
-        self.big_omegaS_sec = big_omegaS_sec
-        self.iS = iS
-        self.eS = eS
-        self.tpS = tpS
-        self.aS = aS
-
-                     
-
-        # Calculate period, and semi-major axes
-        self.aleph_secS = (mass_source_p / (mass_source_p + mass_source_s)) * self.sepS  # mas
-        self.alephS = self.sepS - self.aleph_secS  # mas
-
-                     
-       # self.alephS = alephS
-    #    self.aleph_secS = aleph_secS
-                     
-        orb = orbits.Orbit()
-        orb.w = self.omegaS_pri
-        orb.o = self.big_omegaS_sec
-        orb.i = self.iS
-        orb.e = self.eS
-        orb.tp = (self.tpS)
-        orb.aleph = self.alephS *1e-3 #arcseconds
-        orb.aleph2 = self.aleph_secS *1e-3
-        orb.p = self.pS
-                     
-        (x, y, x2, y2) = orb.oal2xy(np.array([tpS]))
-        self.alphaS_rad = np.arctan2(x-x2, y-y2)[0]
-        self.alphaS = np.rad2deg(self.alphaS_rad)
-
 
         # Calculate the relative proper motion vector.
         # Note that this will be in the direction of theta_hat
@@ -25625,111 +26247,25 @@ class BSBL_PhotAstrom_EllOrbs_Param3(PSPL_Param):
         self.m2 = m2.to(units.arcsec ** 2).value
 
         # Calculate the microlensing parallax
-        self.piE = (self.piRel / self.thetaE_amp) * self.thetaE_hat
-
-        # Calculate other angles
-        self.phi_piE_rad = np.arctan2(self.piE[0], self.piE[1])
-        self.phi_piE = self.phi_piE_rad * 180.0 / np.pi
-        self.phiL_rad = self.alphaL_rad - self.phi_piE_rad
-        self.phiL = self.phiL_rad * 180.0 / np.pi
-
-        # Comment on sign conventions:
-        # thetaS0 = xS0 - xL0
-        # (difference in positions on sky, Solar System barycentric, at t0)
-        # u0 = thetaS0 / thetaE -- so u0 is source - lens position vector
-        # if u0_E > 0 then the Source is to the East of the lens
-        # if u0_E < 0 then the source is to the West of the lens
-        # We adopt the following sign convention (same as Gould:2004):
-        #    u0_amp > 0 means u0_E > 0
-        #    u0_amp < 0 means u0_E < 0
-        # Note that we assume beta = u0_amp (with same signs).
-
-        # Calculate the closest approach vector. Define beta sign convention
-        # same as of Andy Gould does with beta > 0 means u0_E > 0
-        # (lens passes to the right of the source as seen from Earth or Sun).
-        # The function u0_hat_from_thetaE_hat is programmed to use thetaE_hat and beta, but
-        # the sign of beta is always the same as the sign of u0_amp. Therefore this
-        # usage of the function with u0_amp works exactly the same.
-        self.u0_hat_p = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta_p)
-        self.u0_amp_p = self.beta_p / self.thetaE_amp  # in Einstein units
-        self.u0_p = np.abs(self.u0_amp_p) * self.u0_hat_p
-
-        # Calculate the Einstein crossing time. (days)
-        self.tE = (self.thetaE_amp / self.muRel_amp) * days_per_year
-
-        # Calculate t0 and beta for geometric center of lens
-        self.q = self.mLs / self.mLp
-                     
-        u0_x_out, u0_y_out, t0_out = fc.convert_u0_t0_psbl(t0_in=self.t0_p, u0_x_in=self.u0_p[0], u0_y_in=self.u0_p[1],
-                                                           tE=self.tE, theta_E=self.thetaE_amp, q=self.q,
-                                                           phi=self.phiL_rad, sep=self.sepL, mu_rel_x=self.muRel[0],
-                                                           mu_rel_y=self.muRel[1], coords_in='prim_center',
-                                                           coords_out='geom_mid')
-
-
-                     
-        self.u0 = np.array([u0_x_out, u0_y_out])
-        self.u0_amp = np.sqrt(self.u0[0] ** 2 + self.u0[1] ** 2)
-        self.u0_hat = self.u0 / self.u0_amp
-        self.t0 = t0_out
-        self.beta = self.u0_amp * self.thetaE_amp
-
-        # Angular separation vector between source and lens (vector from lens to source).
-        # Note this is the angle between the geometric center of the lens and the
-        # source primary position. Apologies for the mixed systems, but this is best
-        # for fitting purposes.
-        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
-
-        # Calculate the position of the lens on the sky at time, t0
-        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
-
-        # Calculate the microlensing parallax
         self.piE_amp = self.piRel / self.thetaE_amp
         self.piE = self.piE_amp * self.thetaE_hat
         self.piE_E, self.piE_N = self.piE
 
-        #####
-        # Derived binary source parameters. Origin is at the primary.
-        #####
-        # Primary -- at origin
-        self.t0_pri = self.t0
-        self.xS0_pri = self.xS0
-        self.u0_amp_pri = self.u0_amp
-        self.u0_pri = self.u0
+        # Calculate the Einstein crossing time. (days)
+        self.tE = (self.thetaE_amp / self.muRel_amp) * days_per_year
+        self.q = self.mLs / self.mLp
 
-        # Secondary
-        sepS_vec = self.sepS * np.array((np.sin(self.alphaS_rad),
-                                         np.cos(self.alphaS_rad)))  # mas
+        # Primary source - primary lens pair at t0_p (signed).
+        self.u0_hat_p = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta_p)
+        self.u0_amp_p = self.beta_p / self.thetaE_amp  # in Einstein units
+        self.u0_p = np.abs(self.u0_amp_p) * self.u0_hat_p
 
-        # Closest approach time
-        self.u0_amp_sec = self.u0_amp_pri + (np.dot(sepS_vec, self.u0_hat) / self.thetaE_amp)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
-        self.xS0_sec = self.xS0_pri + (sepS_vec * 1e-3)
-
-
-        u0_x_com, u0_y_com, t0_com = fc.convert_u0_t0_psbl(t0_in=self.t0, u0_x_in=self.u0[0], u0_y_in=self.u0[1],
-                                                           tE=self.tE, theta_E=self.thetaE_amp, q=self.q,
-                                                           phi=self.phiL_rad, sep=self.sepL, mu_rel_x=self.muRel[0],
-                                                           mu_rel_y=self.muRel[1], coords_in='geom_mid',
-                                                           coords_out='COM')
-        self.u0_com = np.array([u0_x_com, u0_y_com])
-        self.u0_amp_com = np.sqrt(self.u0_com[0] ** 2 + self.u0_com[1] ** 2)
-        self.u0_hat_com = self.u0_com / self.u0_amp_com
-        self.t0_com = t0_com
-        self.beta = self.u0_amp_com * self.thetaE_amp
-
-        # Angular separation vector between source and lens (vector from lens to source).
-        # Note this is the angle between the geometric center of the lens and the
-        # source primary position. Apologies for the mixed systems, but this is best
-        # for fitting purposes.
-        self.thetaS0_com = self.u0_amp_com * self.thetaE_amp  # mas
-        self.xS0_com = self.xS0
-        # Calculate the position of the lens on the sky at time, t0
-        self.xL0_com = self.xS0 - (self.thetaS0_com * 1e-3)
-
-        self.muS_system = self.muS
+        # Primary-primary pair -> CoM-CoM pair (explicit), the internal frame.
+        set_bsbl_keplerian_frames(self, self.t0_p, self.u0_amp_p,
+                                  self.xS0_p, 'prim_center', 'prim_center')
 
         return
+
 
 class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
     """BSBL model for astrometry and photometry - physical parameterization
@@ -25746,20 +26282,20 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
     mLp, mLs : float
         Masses of the lenses (Msun)
     t0_p : float
-        Time of closest approach between source and PRIMARY LENS (MJD.DDD)
-    xS0_E : array
-        R.A. of source primary position on sky at t = t0 (arcsec) in an
-        arbitrary ref. frame.
+        Reference epoch (MJD.DDD) of the primary source - primary lens pair;
+        not a closest-approach time (see Notes).
+    xS0_p_E : array
+        R.A. of the primary source position on sky at t = t0_p (arcsec) in
+        an arbitrary ref. frame.
         One entry per filter.
-    xS0_N : array
-        Dec. of source primary position on sky at t = t0 (arcsec) in an
-        arbitrary ref. frame.
+    xS0_p_N : array
+        Dec. of the primary source position on sky at t = t0_p (arcsec) in
+        an arbitrary ref. frame.
         One entry per filter.
     beta_p : float
-        Angular distance between the source PRIMARY position
-        and the PRIMARY center of the lenses on the plane of the sky (mas). 
-        Can be
-          * positive (u0_amp > 0 when u0_hat[0] > 0) or 
+        Angular distance between the primary source and the primary lens on
+        the plane of the sky at t0_p (mas). Can be
+          * positive (u0_amp > 0 when u0_hat[0] > 0) or
           * negative (u0_amp < 0 when u0_hat[0] < 0).
     muL_E : float
         Lens system proper motion in the RA direction (mas/yr)
@@ -25801,10 +26337,8 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
     aS: float
         This is the semi-major axis of the binary source system 
         
-    mass_source_p: float
-        Primary source mass in Msun
-    mass_source_s: float
-        Secondary source mass in Msun
+    mSp, mSs : float
+        Masses of the primary and secondary sources (Msun).
 
     mag_src_pri: array or list
         Photometric magnitude of the first (primary) source. This must be passed in as a
@@ -25832,13 +26366,42 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
         such as 'jwst' or 'spitzer'. Can be a single string if all observer
         locations are identical. Otherwise, array of same length as mag_src
         or b_sff (e.g. other photometric parameters).
+
+    Notes
+    -----
+    Inputs ``t0_p``, ``beta_p`` and ``xS0_p_E`` / ``xS0_p_N`` are in the
+    primary-primary frame (primary source, primary lens). Both points
+    orbit, so the pair is defined at an instant: at ``t0_p`` the primary
+    source minus the primary lens is perpendicular to the relative proper
+    motion, ``beta_p`` is that offset, and ``xS0_p`` is the primary source
+    at ``t0_p``. ``t0_p`` is a reference epoch, not a closest approach.
+
+    Reference frames (positions are before parallax, in the SSB frame):
+
+    * The internal frame of Keplerian models is the CoM-CoM frame, the only
+      true closest approach (both CoMs move on straight lines). ``t0``,
+      ``u0_amp`` / ``u0``, ``beta`` and ``xL0`` equal ``t0_com``,
+      ``u0_amp_com`` / ``u0_com``, ``beta_com`` and ``xL0_com`` (the lens
+      CoM at ``t0_com``); ``xS0`` and ``xS0_com`` are the source CoM there.
+      ``xS0_pri`` / ``xS0_sec`` are the two sources at ``t0``. The input
+      pair is converted to the CoM-CoM pair explicitly.
+    * ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and ``xL0_mid`` describe the
+      primary source relative to the lens geometric midpoint at an instant;
+      they are root-solved on first access.
+    * ``alphaL`` (secondary -> primary lens) and ``alphaS`` (primary ->
+      secondary source), ``sepL_t0`` and ``sepS_t0`` are evaluated at
+      ``t0``. ``sepL = aL`` and ``sepS = aS`` are the semi-major axes.
+    * ``qS = mSs / mSp`` is the source mass ratio.
+
+    Frames are converted with
+    :func:`bagle.frame_convert.convert_u0_amp_t0_bsbl_orbit`.
     """
     fitter_param_names = [
         'mLp',
         'mLs',
         't0_p',
-        'xS0_E',
-        'xS0_N',
+        'xS0_p_E',
+        'xS0_p_N',
         'beta_p',
         'muL_E',
         'muL_N',
@@ -25849,25 +26412,23 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
         'omegaL_pri',
         'big_omegaL_sec',
         'iL',
-        'eL',
         'tpL',
         'aL',
         'omegaS_pri',
         'big_omegaS_sec',
         'iS',
-        'eS',
-        'pS',
         'tpS',
-        'alephS',
-        'aleph_secS',
+        'aS',
+        'mSp',
+        'mSs',
         'mag_src_pri',
         'mag_src_sec',
         'b_sff',
         'dmag_Lp_Ls',
     ]
     filt_param_names = [
-        'xS0_E',
-        'xS0_N',
+        'xS0_p_E',
+        'xS0_p_N',
         'mag_src_pri',
         'mag_src_sec',
         'b_sff',
@@ -25879,18 +26440,20 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
     paramPhotFlag = True
     orbitFlag = 'Keplerian'
 
-    def __init__(self, mLp, mLs, t0_p, xS0_E, xS0_N,
+    def __init__(self, mLp, mLs, t0_p, xS0_p_E, xS0_p_N,
                  beta_p, muL_E, muL_N, muS_E, muS_N, dL, dS,
-                 omegaL_pri, big_omegaL_sec, iL, eL, tpL, aL,
-                 omegaS_pri, big_omegaS_sec, iS, eS, pS, tpS, alephS, aleph_secS,
+                 omegaL_pri, big_omegaL_sec, iL, tpL, aL,
+                 omegaS_pri, big_omegaS_sec, iS, tpS, aS, mSp, mSs,
                  mag_src_pri, mag_src_sec, b_sff, dmag_Lp_Ls,
                  raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
-
-        super().__init__(mLp, mLs, t0_p, xS0_E, xS0_N,
-                 beta_p, muL_E, muL_N, muS_E, muS_N, dL, dS,omegaL_pri, big_omegaL_sec, iL, eL, tpL, aL,
-                 omegaS_pri, big_omegaS_sec, iS, eS, pS, tpS, alephS, aleph_secS,
-                 mag_src_pri, mag_src_sec, b_sff, dmag_Lp_Ls,
-                 raL, decL, obsLocation, root_tol)
+        # Circular lens and source orbits (eL = eS = 0).
+        super().__init__(mLp, mLs, t0_p, xS0_p_E, xS0_p_N,
+                         beta_p, muL_E, muL_N, muS_E, muS_N, dL, dS,
+                         omegaL_pri, big_omegaL_sec, iL, 0, tpL, aL,
+                         omegaS_pri, big_omegaS_sec, iS, 0, tpS, aS,
+                         mSp, mSs,
+                         mag_src_pri, mag_src_sec, b_sff, dmag_Lp_Ls,
+                         raL, decL, obsLocation, root_tol)
 
         return
     # ==================================================
@@ -28214,10 +28777,14 @@ class BFSPL(PSPL):
             u_pri = (xS_unlensed[:, 0, :] - xL) / thetaE_amp
             u_sec = (xS_unlensed[:, 1, :] - xL) / thetaE_amp
         else:
+            # Phot-only: one epoch (primary CA). Secondary is a static
+            # offset (sep, phi) from the primary, including the along-track
+            # piece, so both share tau.
             tau = (t - self.t0) / self.tE
-
             u_pri = self.u0_pri[np.newaxis, :] + tau[:, np.newaxis] * self.muRel_hat[np.newaxis, :]
-            u_sec = self.u0_sec[np.newaxis, :] + tau[:, np.newaxis] * self.muRel_hat[np.newaxis, :]
+            sep_vec = self.sep * np.array((np.sin(self.phi_rho1_rad),
+                                           np.cos(self.phi_rho1_rad)))
+            u_sec = u_pri + sep_vec[np.newaxis, :]
 
             if self.parallaxFlag:
                 parallax_vec = parallax.parallax_in_direction(self.raL, self.decL, t,
@@ -28699,14 +29266,14 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
         self.u0_amp_pri = self.u0_amp
         self.u0_pri = self.u0
 
-        # Secondary
+        # Secondary: static sky offset from the primary; u0_sec is the
+        # lens-relative position at t0_pri (Einstein radii).
         sep_vec = self.sep * np.array((np.sin(self.alpha_rad),
                                        np.cos(self.alpha_rad)))  # mas
-
-        # Closest approach time and distance
         self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
-        self.u0_amp_sec = self.u0_amp_pri + (np.dot(sep_vec, self.u0_hat) / self.thetaE_amp)
-        self.u0_sec = self.u0_amp_sec * self.u0_hat
+        self.u0_sec = self.u0_pri + sep_vec / self.thetaE_amp
+        self.u0_amp_sec = self.u0_amp_pri + (
+            np.dot(sep_vec, self.u0_hat) / self.thetaE_amp)
 
         return
 
@@ -32086,6 +32653,352 @@ def u0_hat_from_thetaE_hat(thetaE_hat, beta):
             u0_hat[1] = -np.abs(thetaE_hat[0])
 
     return u0_hat
+
+
+def convert_u0_amp_t0_psbl(t0_in, u0_amp_in, tE, thetaE_amp, thetaE_hat, q, sep,
+                           phi_rad, coords_in, coords_out='geom_mid'):
+    """
+    Move a binary-lens closest approach between lens reference points.
+
+    Signed-amplitude wrapper around
+    :func:`bagle.frame_convert.convert_u0_t0_psbl`.
+
+    Parameters
+    ----------
+    t0_in : float
+        Time of closest approach to the ``coords_in`` point (MJD).
+    u0_amp_in : float
+        Signed impact parameter about the ``coords_in`` point (Einstein
+        units), with the :func:`u0_hat_from_thetaE_hat` sign convention.
+    tE : float
+        Einstein crossing time (days).
+    thetaE_amp : float
+        Angular Einstein radius (mas).
+    thetaE_hat : array_like, shape (2,)
+        Unit vector along the source-lens relative proper motion (E, N).
+    q : float
+        Mass ratio ``mLs / mLp``.
+    sep : float
+        Primary-secondary separation (mas).
+    phi_rad : float
+        Binary-axis angle relative to ``thetaE_hat`` (rad).
+    coords_in, coords_out : {'geom_mid', 'prim_center', 'COM'}
+        Input and output lens reference points.
+
+    Returns
+    -------
+    t0_out : float
+        Time of closest approach to the ``coords_out`` point (MJD).
+    u0_amp_out : float
+        Signed impact parameter about the ``coords_out`` point (Einstein
+        units).
+
+    Notes
+    -----
+    The sign of the ``u0_amp`` shift depends on which side of
+    ``thetaE_hat`` the positive-``u0_amp`` direction lies, so the shift is
+    done on the closest-approach vector, not on the signed amplitude.
+    """
+
+    # Direction of positive u0_amp.
+    u0_hat_pos = u0_hat_from_thetaE_hat(thetaE_hat, 1.0)
+
+    # Closest-approach vector about the input point; shift it along the axis.
+    u0_in = u0_amp_in * u0_hat_pos
+    u0_x, u0_y, t0_out = fc.convert_u0_t0_psbl(
+        t0_in, u0_in[0], u0_in[1], tE, thetaE_amp, q, phi_rad, sep,
+        thetaE_hat[0], thetaE_hat[1], coords_in=coords_in, coords_out=coords_out)
+
+    # The shift is perpendicular to thetaE_hat, so projecting recovers the sign.
+    u0_amp_out = u0_x * u0_hat_pos[0] + u0_y * u0_hat_pos[1]
+
+    return t0_out, u0_amp_out
+
+
+def keplerian_lens_orbit(omega_pri, big_omega_sec, i, e, tp, p, aleph, aleph_sec):
+    """
+    Keplerian binary-lens orbit, as used by the ``*_EllOrbs_*`` classes.
+
+    Parameters
+    ----------
+    omega_pri : float
+        Argument of periastron of the primary (deg).
+    big_omega_sec : float
+        Longitude of the ascending node of the secondary (deg).
+    i : float
+        Inclination (deg).
+    e : float
+        Eccentricity.
+    tp : float
+        Time of periastron (MJD).
+    p : float
+        Period (days).
+    aleph, aleph_sec : float
+        Semi-major axes of the primary and secondary orbits about the CoM.
+        Offsets from
+        :func:`bagle.frame_convert.keplerian_point_offset` come back in these units.
+
+    Returns
+    -------
+    orb : bagle.orbits.Orbit
+        Orbit whose ``oal2xy(t)`` gives the (E, N) offsets of the primary and
+        secondary from the lens center of mass.
+    """
+    orb = orbits.Orbit()
+    orb.w = omega_pri
+    orb.o = big_omega_sec
+    orb.i = i
+    orb.e = e
+    orb.tp = tp
+    orb.p = p
+    orb.aleph = aleph
+    orb.aleph2 = aleph_sec
+
+    return orb
+
+
+def keplerian_binary_axis(orb, t):
+    """
+    Instantaneous binary axis of a Keplerian lens at time t.
+
+    Parameters
+    ----------
+    orb : bagle.orbits.Orbit
+        Lens orbit (see :func:`keplerian_lens_orbit`).
+    t : float
+        Time (MJD).
+
+    Returns
+    -------
+    alpha_rad : float
+        Position angle (East of North, rad) of the secondary -> primary
+        direction, as for ``alpha`` in the static classes.
+    sep : float
+        Projected primary-secondary separation, in the units of
+        ``orb.aleph``.
+    """
+    # Secondary -> primary vector on the sky.
+    x, y, x2, y2 = orb.oal2xy(np.array([t]))
+    d_E = x[0] - x2[0]
+    d_N = y[0] - y2[0]
+
+    alpha_rad = np.arctan2(d_E, d_N)
+    sep = np.hypot(d_E, d_N)
+
+    return alpha_rad, sep
+
+
+def set_bspl_keplerian_sources_at_t0(model, orb):
+    """
+    Place BSPL Keplerian source CoM and secondary from primary ``xS0`` at ``t0``.
+
+    Parameters
+    ----------
+    model : BSPL PhotAstrom Keplerian Param instance
+        Must already carry ``t0``, ``xS0``, ``u0_amp``, ``u0``, ``u0_hat``
+        and ``thetaE_amp``. Input ``xS0`` is the primary at ``t0``.
+    orb : bagle.orbits.Orbit
+        Source orbit about the source CoM (``aleph`` in arcsec).
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    Sets ``xS0_com = xS0_pri - d_pri(t0)`` so
+    ``get_resolved_source_astrometry_unlensed(t0)`` recovers the input
+    primary. ``alpha`` / ``sep_t0`` are the projected primary -> secondary
+    axis at ``t0`` (BSPL convention). ``sep = aleph + aleph_sec`` stays the
+    relative semi-major axis and is not overwritten.
+    """
+    # Input xS0 is the primary at the input t0.
+    model.t0_pri = model.t0
+    model.xS0_pri = model.xS0
+    model.u0_amp_pri = model.u0_amp
+    model.u0_pri = model.u0
+
+    # Orbital offsets from the source CoM at t0 (arcsec).
+    x, y, x2, y2 = orb.oal2xy(np.array([model.t0]))
+    d_pri = np.array([x[0], y[0]])
+    d_sec = np.array([x2[0], y2[0]])
+
+    xS0_pri = np.atleast_2d(np.asarray(model.xS0_pri, dtype=float))
+    model.xS0_com = xS0_pri - d_pri
+    model.xS0_sec = model.xS0_com + d_sec
+
+    # Projected primary -> secondary axis at t0.
+    d_EN = d_sec - d_pri
+    model.alpha_rad = np.arctan2(d_EN[0], d_EN[1])
+    model.alpha = np.rad2deg(model.alpha_rad)
+    model.sep_t0 = np.hypot(d_EN[0], d_EN[1]) * 1e3  # mas
+
+    # Secondary lens-relative position at t0 (Einstein radii), full
+    # projected offset; u0_amp_sec remains the signed CA impact parameter.
+    sep_vec_mas = d_EN * 1e3
+    model.u0_sec = model.u0_pri + sep_vec_mas / model.thetaE_amp
+    model.u0_amp_sec = (
+        model.u0_amp_pri
+        + np.dot(sep_vec_mas, model.u0_hat) / model.thetaE_amp)
+
+    return None
+
+
+def set_keplerian_com_frame(model, orbL, orbS, xS0_com, set_internal=True):
+    """
+    Fill the CoM-CoM frame of an orbiting binary model.
+
+    Parameters
+    ----------
+    model : BAGLE Param instance
+        Must already carry ``t0_com``, ``u0_amp_com``, ``tE``,
+        ``thetaE_amp``, ``thetaE_hat``, ``muL`` and ``muS``.
+    orbL : bagle.orbits.Orbit or None
+        Lens orbit about the lens CoM (arcsec); ``None`` for one lens.
+    orbS : bagle.orbits.Orbit or None
+        Source orbit about the source CoM (arcsec); ``None`` for one
+        source.
+    xS0_com : array_like, shape (n_filters, 2)
+        Source CoM position at ``t0_com`` (arcsec).
+    set_internal : bool, optional
+        If True (Keplerian option C), the internal ``t0`` / ``u0_amp`` /
+        ``u0`` / ``beta`` / ``xL0`` become the CoM values. If False, the
+        caller keeps its own internal (midpoint) frame.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    Sets ``beta_com``, ``u0_hat_com``, ``u0_com``, ``thetaS0_com``,
+    ``xS0_com``, ``xL0_com`` (lens CoM at ``t0_com``) and ``_kep_frame``,
+    which drives the lazy ``_mid`` / ``_p`` attributes of
+    :class:`bagle.binary_frames.BinaryFramesMixin`.
+    """
+    # A re-init must not keep stale lazily cached _mid / _p values.
+    clear_lazy_frames(model)
+
+    # CoM-CoM closest approach vector (signed amplitude).
+    model.beta_com = model.u0_amp_com * model.thetaE_amp
+    model.u0_hat_com = u0_hat_from_thetaE_hat(model.thetaE_hat, model.beta_com)
+    model.u0_com = np.abs(model.u0_amp_com) * model.u0_hat_com
+    model.thetaS0_com = model.u0_com * model.thetaE_amp  # mas
+
+    # Source and lens CoM at t0_com: shape (n_filters, 2), arcsec.
+    model.xS0_com = np.atleast_2d(np.asarray(xS0_com, dtype=float))
+    model.xL0_com = model.xS0_com - (model.thetaS0_com * 1e-3)
+
+    # Lazy midpoint / primary pairs are root-solved from the CoM pair.
+    model._kep_frame = KeplerianFrame(
+        model.t0_com, model.u0_amp_com, model.tE, model.thetaE_hat,
+        model.thetaE_amp, orbL, orbS, model.xL0_com, model.xS0_com,
+        model.muL, model.muS)
+
+    if set_internal:
+        # Internal frame = CoM-CoM (the only exact closest approach).
+        model.t0 = model.t0_com
+        model.u0_amp = model.u0_amp_com
+        model.beta = model.beta_com
+        model.u0_hat = model.u0_hat_com
+        model.u0 = model.u0_com
+        model.thetaS0 = model.thetaS0_com
+        model.xL0 = model.xL0_com
+        model.xL0_E = model.xL0[:, 0]
+        model.xL0_N = model.xL0[:, 1]
+
+    return None
+
+
+def set_bsbl_keplerian_frames(model, t_in, u0_amp_in, xS0_in, lens_in, src_in):
+    """
+    Fill every frame of a Keplerian binary-source, binary-lens model.
+
+    Parameters
+    ----------
+    model : BSBL Keplerian Param instance
+        Must carry the lens orbit (``omegaL_pri``, ``big_omegaL_sec``,
+        ``iL``, ``eL``, ``tpL``, ``pL``, ``alephL``, ``aleph_secL``), the
+        source orbit (same names with ``S``), ``tE``, ``thetaE_amp``,
+        ``thetaE_hat``, ``piE``, ``muL`` and ``muS``.
+    t_in : float
+        Input reference epoch (MJD).
+    u0_amp_in : float
+        Signed input impact parameter (Einstein units) at ``t_in``.
+    xS0_in : array_like, shape (n_filters, 2)
+        Input source point at ``t_in`` (arcsec).
+    lens_in : {'COM', 'prim_center', 'geom_mid'}
+        Input lens reference point.
+    src_in : {'COM', 'prim_center'}
+        Input source reference point.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    The input pair is converted to the CoM-CoM pair explicitly, which then
+    becomes the internal frame (``t0``, ``u0_amp``, ``u0``, ``beta``,
+    ``xL0``; ``xS0`` is the source CoM). The midpoint and primary pairs are
+    lazy (:class:`bagle.binary_frames.BinaryFramesMixin`). The binary axes
+    are evaluated at ``t0``: ``alphaL`` points from the secondary lens to
+    the primary lens and ``alphaS`` from the primary source to the secondary
+    source, as in the static BSBL classes.
+    """
+    # Lens and source orbits about their CoMs (arcsec).
+    orbL = keplerian_lens_orbit(model.omegaL_pri, model.big_omegaL_sec,
+                                model.iL, model.eL, model.tpL, model.pL,
+                                model.alephL * 1e-3, model.aleph_secL * 1e-3)
+    orbS = keplerian_lens_orbit(model.omegaS_pri, model.big_omegaS_sec,
+                                model.iS, model.eS, model.tpS, model.pS,
+                                model.alephS * 1e-3, model.aleph_secS * 1e-3)
+
+    # Input pair -> CoM-CoM pair (explicit).
+    if lens_in == 'COM' and src_in == 'COM':
+        t0_com, u0_amp_com = t_in, u0_amp_in
+    else:
+        t0_com, u0_amp_com = fc.convert_u0_amp_t0_bsbl_orbit(
+            t_in, u0_amp_in, model.tE, model.thetaE_hat, orbL, orbS,
+            model.thetaE_amp * 1e-3, lens_in=lens_in, lens_out='COM',
+            src_in=src_in, src_out='COM')
+    model.t0_com = t0_com
+    model.u0_amp_com = u0_amp_com
+
+    # Source CoM at t_in, then carried to t0_com (arcsec).
+    xS_com_in = np.atleast_2d(np.asarray(xS0_in, dtype=float))
+    if src_in != 'COM':
+        xS_com_in = xS_com_in - fc.keplerian_point_offset(orbS, t_in, src_in)
+    xS0_com = shift_source_reference(xS_com_in, model.muS, t_in, t0_com)
+
+    # CoM-CoM frame is the internal frame.
+    model.muS_system = model.muS
+    set_keplerian_com_frame(model, orbL, orbS, xS0_com)
+    model.xS0 = np.array(model.xS0_com)
+    model.xS0_E = model.xS0[:, 0]
+    model.xS0_N = model.xS0[:, 1]
+
+    # Primary and secondary sources at t0.
+    x, y, x2, y2 = orbS.oal2xy(np.array([model.t0]))
+    model.xS0_pri = model.xS0_com + np.array([x[0], y[0]])
+    model.xS0_sec = model.xS0_com + np.array([x2[0], y2[0]])
+
+    # Binary axes at t0. keplerian_binary_axis gives secondary -> primary;
+    # the source axis points primary -> secondary.
+    phi_piE = np.arctan2(model.piE[0], model.piE[1])
+    model.alphaL_rad, sepL_t0 = keplerian_binary_axis(orbL, model.t0)
+    model.alphaL = np.rad2deg(model.alphaL_rad)
+    model.sepL_t0 = sepL_t0 * 1e3  # mas
+    alpha_ps, sepS_t0 = keplerian_binary_axis(orbS, model.t0)
+    model.alphaS_rad = (alpha_ps + np.pi) % (2 * np.pi)
+    model.alphaS = np.rad2deg(model.alphaS_rad)
+    model.sepS_t0 = sepS_t0 * 1e3  # mas
+    model.phiL_rad = model.alphaL_rad - phi_piE
+    model.phiL = np.rad2deg(model.phiL_rad)
+    model.phiS_rad = model.alphaS_rad - phi_piE
+    model.phiS = np.rad2deg(model.phiS_rad)
+
+    return None
 
 
 def get_angular_einstein_radius(m, d1, d2):

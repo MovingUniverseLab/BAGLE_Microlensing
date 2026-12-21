@@ -25,6 +25,8 @@ CANONICAL: dict[str, Any] = {
     "piE_E_geotr": 0.01,
     "piE_N_geotr": 0.02,
     "log_piE": math.log10(0.022360679775),
+    # Param7 samples log10(|piE|). Same amplitude as (piE_E, piE_N).
+    "log10_piE": math.log10(math.hypot(0.01, 0.02)),
     "phi_muRel": 45.0,
     "piEN_piEE": 0.02,
     "b_sff": 0.8,
@@ -42,6 +44,11 @@ CANONICAL: dict[str, Any] = {
     "dL_dS": 0.5,
     "xS0_E": 0.0,
     "xS0_N": 0.0,
+    "xS0_com_E": 0.0,
+    "xS0_com_N": 0.0,
+    "xS0_p_E": 0.0,
+    "xS0_p_N": 0.0,
+    "qS": 0.5,
     "muS_E": 0.0,
     "muS_N": 0.0,
     "muL_E": 1.0,
@@ -49,6 +56,8 @@ CANONICAL: dict[str, Any] = {
     "log10_thetaE": math.log10(0.8),
     "thetaE": 0.8,
     "piS": 0.15,
+    # Reference-frame parallax (mas), one entry per filter.
+    "pi_ref_frame": [0.05],
     "q": 0.3,
     "sep": 1.2,
     "phi": 45.0,
@@ -88,9 +97,13 @@ CANONICAL: dict[str, Any] = {
     "accSsec_E": 1e-4,
     "accSsec_N": -1e-4,
     "omega_pri": 90.0,
+    # Secondary argument of periastron: primary + 180 deg.
+    "omega_sec": 270.0,
     "omegaL_pri": 90.0,
     "omegaS_pri": 90.0,
     "big_omega_sec": 0.0,
+    # Tertiary ascending node for PSTL hierarchical orbits (deg).
+    "big_omega_ter": 20.0,
     "big_omegaL_sec": 0.0,
     "big_omegaS_sec": 0.0,
     "iL": 45.0,
@@ -109,9 +122,18 @@ CANONICAL: dict[str, Any] = {
     "e": 0.1,
     "tp": 40.0,
     "a": 1.0,
+    # PSTL hierarchical (primary-secondary and secondary-tertiary) orbits.
+    "i_12": 45.0,
+    "e_12": 0.1,
+    "tp_12": 40.0,
+    "a_12": 1.0,
+    "i_23": 30.0,
+    "e_23": 0.1,
+    "tp_23": 40.0,
+    "a_23": 1.0,
     "log_a": math.log10(1.0),
-    "mass_source_p": 1.0,
-    "mass_source_s": 1.0,
+    "mSp": 1.0,
+    "mSs": 1.0,
     "fratio_bin": [1.0],
     "radiusS": 1e-3,
     "gamma": [0.5],
@@ -233,7 +255,9 @@ def build_init_args(cls: type, model_module) -> tuple[list[Any], dict[str, Any]]
             kwargs[pname] = val
         else:
             args.append(val)
-    if "_Par_" in cls.__name__:
+    # Sky position for parallax and reference-frame parallax.
+    # ``RefPar`` does not contain the substring ``_Par_``.
+    if "_Par_" in cls.__name__ or "RefPar" in cls.__name__:
         kwargs.update(PARALLAX_KW)
     return args, kwargs
 
@@ -4107,6 +4131,13 @@ def _refresh_derived_geometry(instance) -> None:
             piE_N = float(getattr(instance, "piE_N", instance.piE[1]))
         instance.piE = np.array([piE_E, piE_N], dtype=np.float64)
 
+    # Keplerian PhotAstrom binaries derive their CoM / lazy midpoint frames
+    # in the constructor; rebuild them with it instead of by hand.
+    if (getattr(instance, "orbitFlag", False) == "Keplerian"
+            and getattr(instance, "astrometryFlag", False)):
+        _refresh_fspl_by_reinit(instance)
+        return None
+
     # Prefer fitter names so derived ``beta_com`` on Param8 CircOrbs does not
     # skip the Param4/8 heliocentric refresh path.
     fitter = getattr(instance, "fitter_param_names", ())
@@ -4203,51 +4234,11 @@ def _refresh_derived_geometry(instance) -> None:
         return None
 
     if orbit is True and hasattr(instance, "get_me_some_orbital_parameters"):
-        if hasattr(instance, "aleph") and hasattr(instance, "aleph_sec"):
-            instance.sep = float(instance.aleph) + float(instance.aleph_sec)
-        ecc, i, o, w, p, tp = instance.get_me_some_orbital_parameters(
-            instance.t0,
-            instance.sep,
-            instance.r_s,
-            instance.a_s,
-            instance.v_para,
-            instance.v_perp,
-            instance.v_rad,
-        )
-        instance.w = w
-        instance.o = o
-        instance.i = i
-        instance.e = ecc
-        instance.tp = tp
-        instance.p = p
-        instance.piE_amp = np.linalg.norm(instance.piE)
-        instance.thetaE_hat = instance.piE / instance.piE_amp
-        instance.muRel_hat = instance.thetaE_hat
-        instance.u0_hat = u0_hat_from_thetaE_hat(
-            instance.thetaE_hat, instance.u0_amp
-        )
-        instance.u0 = np.abs(instance.u0_amp) * instance.u0_hat
-        instance.m1 = 1.0 / (1.0 + instance.q)
-        instance.m2 = instance.q / (1.0 + instance.q)
-        import bagle.orbits as orbits
-
-        orb = orbits.Orbit()
-        orb.w = w
-        orb.o = o
-        orb.i = i
-        orb.e = ecc
-        orb.tp = tp
-        orb.aleph2 = instance.aleph_sec
-        orb.aleph = instance.aleph
-        orb.p = p
-        x, y, x2, y2 = orb.oal2xy(np.array([tp]))
-        instance.alpha_rad = np.arctan2(x - x2, y - y2)[0]
-        instance.alpha = np.rad2deg(instance.alpha_rad)
-        instance.phi_rho1_rad = instance.alpha
-        instance.phi_piE_rad = np.arctan2(instance.piE[0], instance.piE[1])
-        instance.phi_rad = instance.phi_rho1_rad - instance.phi_piE_rad
-        instance.phi = np.rad2deg(instance.phi_rad)
-        return
+        # Phot-only Keplerian orbits derive aleph / aleph_sec, the orbit
+        # elements and the CoM track from (sep, r_s, a_s, v_*): rebuild them
+        # with the constructor.
+        _refresh_fspl_by_reinit(instance)
+        return None
 
     if phot_only and hasattr(instance, "xL1_over_theta") and hasattr(instance, "phi"):
         instance.piE_amp = np.linalg.norm(instance.piE)
@@ -4435,6 +4426,10 @@ _ARRAY_COMPONENT: dict[str, tuple[str, int]] = {
     "piE_N": ("piE", 1),
     "xS0_E": ("xS0", 0),
     "xS0_N": ("xS0", 1),
+    "xS0_com_E": ("xS0_com", 0),
+    "xS0_com_N": ("xS0_com", 1),
+    "xS0_p_E": ("xS0_p", 0),
+    "xS0_p_N": ("xS0_p", 1),
     "muS_E": ("muS", 0),
     "muS_N": ("muS", 1),
     "muL_E": ("muL", 0),
@@ -4715,8 +4710,8 @@ def _bspl_phot_geom_from_base(base, base_names: tuple[str, ...]) -> dict:
     phi_piE = jnp.arctan2(p["piE_E"], p["piE_N"])
     phi_rho1 = phi_piE + phi_rad
     sep_vec = p["sep"] * jnp.stack([jnp.sin(phi_rho1), jnp.cos(phi_rho1)])
-    u0_amp_sec = p["u0_amp"] + jnp.dot(sep_vec, u0_hat)
-    u0_sec = u0_amp_sec * u0_hat
+    # Option A: full static offset at t0 (incl. along-track), shared epoch.
+    u0_sec = u0_pri + sep_vec
     out = (
         "bspl_phot",
         u0_pri,
