@@ -284,7 +284,7 @@ and band fluxes internally, for both single-source and binary-source events.
 The original parameters remain available as ``event.raw``.
 
 The ``gulls`` optional dependency group installs PyArrow and VBMicrolensing
-5.3.5 alongside BAGLE. With the two files downloaded, a comparison needs::
+5.3.5 or newer alongside BAGLE. With the two files downloaded, a comparison needs::
 
     from bagle.gulls import load_event
 
