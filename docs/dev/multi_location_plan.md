@@ -109,9 +109,11 @@ call sites do not.
 
 `src/bagle/parallax.py` is the only ephemeris layer.
 
-`parallax_in_direction(RA, Dec, mjd, obsLocation='earth')` is wrapped
-in a `joblib.Memory` cache (`PARALLAX_CACHE_DIR`, otherwise
-`src/bagle/parallax_cache/`, 1 GB). On a miss it builds a TDB time,
+`parallax_in_direction(RA, Dec, mjd, obsLocation='earth')` calls
+`_parallax_in_direction_impl` through a `joblib.Memory` cache
+(`PARALLAX_CACHE_DIR`, otherwise `src/bagle/parallax_cache/`, 1 GB),
+unless `bagle.use_parallax_cache` is False (default from the
+`BAGLE_PARALLAX_CACHE` environment variable). On a miss it builds a TDB time,
 projects `(RA, Dec)` onto a local East/North basis, fetches the
 observer's barycentric position, flips the sign (`-obs_pos`, so the
 vector points from the observer toward the Solar System barycenter),

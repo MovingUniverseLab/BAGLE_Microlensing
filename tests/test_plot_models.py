@@ -7,6 +7,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 import numpy as np
+import pytest
 from bagle import model
 from bagle import plot_models
 
@@ -524,3 +525,334 @@ def test_get_centroid_shift_map_writes_png():
 
     return None
 
+
+
+def test_ast_filter_indices_follow_fitter_layout():
+    """Astrometry-only filters come after the photometric ones."""
+    data = {'phot_data': ['ogle', 'kmt'], 'ast_data': ['hst', 'kmt']}
+    idx = plot_models._ast_filter_indices(data, n_phot_sets=2, n_ast_sets=2)
+    assert idx == [2, 1]
+
+    # Unlabeled data pair photometry and astrometry in order.
+    assert plot_models._ast_filter_indices({}, 1, 2) == [0, 1]
+
+    return None
+
+
+@pytest.mark.parametrize("along_scan", [False, True], ids=['2d', 'gaia'])
+def test_plot_model_and_data(tmp_path, along_scan):
+    """
+    Model-and-data figures from a model and a data dict, with the fitter's
+    file names; Gaia along-scan data give the along-scan time series.
+    """
+    from bagle import frame_convert
+
+    # PSPL photometry + astrometry with 30 noisy epochs.
+    mod = model.PSPL_PhotAstrom_noPar_Param1(
+        mL=1.0, t0=57100.0, beta=0.4, dL=4000.0, dL_dS=0.5,
+        xS0_E=0.0, xS0_N=0.0, muL_E=1.0, muL_N=-1.0, muS_E=0.0, muS_N=0.0,
+        b_sff=[0.8], mag_src=[18.5])
+    t = np.linspace(56900.0, 57300.0, 30)
+    rng = np.random.default_rng(0)
+    pos = mod.get_astrometry(t)
+    data = {
+        't_phot1': t, 'mag1': mod.get_photometry(t) + rng.normal(0, 0.01, 30),
+        'mag_err1': np.full(30, 0.01),
+        't_ast1': t, 'xpos1': pos[:, 0], 'ypos1': pos[:, 1],
+        'xpos_err1': np.full(30, 1e-4), 'ypos_err1': np.full(30, 1e-4),
+    }
+    if along_scan:
+        scan = rng.uniform(0.0, 360.0, 30)
+        data['xpos1'], _z = frame_convert.convert_astrometry_to_scan_frame(
+            pos[:, 0], pos[:, 1], scan)
+        data['scan_angle1'] = scan
+        del data['ypos1'], data['ypos_err1']
+
+    root = str(tmp_path / 'ev_')
+    figs = plot_models.plot_model_and_data(mod, data, outfile_root=root)
+
+    # Same names as MicrolensSolver.plot_model_and_data; one figure each.
+    expected = {'parameters', 'phot_and_residuals_1', 'astr_on_sky_1',
+                'astr_remove_pm_1', 'astr_on_sky_unlensed1',
+                'astr_longtime_remove_pm1'}
+    expected |= ({'astr_time_AL_1'} if along_scan else
+                 {'astr_time_RA_1', 'astr_time_Dec_1'})
+    assert expected <= set(figs)
+    assert len({id(f) for f in figs.values()}) == len(figs)
+    for name in figs:
+        assert (tmp_path / ('ev_' + name + '.png')).exists()
+    assert (tmp_path / 'ev_parameters_png.txt').exists()
+
+    # Without an output root nothing is written.
+    figs2 = plot_models.plot_model_and_data(mod, data, plot_parameters=False)
+    assert 'parameters' not in figs2 and 'phot_and_residuals_1' in figs2
+
+    return None
+
+
+def _two_filter_event():
+    """Two-filter PSPL photometry + astrometry event and its data dict."""
+    mod = model.PSPL_PhotAstrom_noPar_Param1(
+        mL=10.0, t0=57000.0, beta=-0.4, dL=4000.0, dL_dS=0.5,
+        xS0_E=[0.0, 0.0], xS0_N=[0.0, 0.0], muL_E=0.0, muL_N=-7.0,
+        muS_E=1.5, muS_N=-0.5, b_sff=[0.9, 0.6], mag_src=[19.0, 20.3])
+    rng = np.random.default_rng(0)
+    t1 = np.linspace(56700.0, 57300.0, 40)
+    t2 = np.linspace(56900.0, 57100.0, 15)
+    t_ast = np.linspace(56600.0, 57600.0, 12)
+    pos = mod.get_astrometry(t_ast, 0)
+    data = {
+        'target': 'demo', 'phot_data': ['OGLE I', 'KMT V'], 'ast_data': ['OGLE I'],
+        't_phot1': t1, 'mag1': mod.get_photometry(t1, 0) + rng.normal(0, 0.02, 40),
+        'mag_err1': np.full(40, 0.02),
+        't_phot2': t2, 'mag2': mod.get_photometry(t2, 1) + rng.normal(0, 0.03, 15),
+        'mag_err2': np.full(15, 0.03),
+        't_ast1': t_ast, 'xpos1': pos[:, 0], 'ypos1': pos[:, 1],
+        'xpos_err1': np.full(12, 1e-4), 'ypos_err1': np.full(12, 1e-4),
+    }
+    return mod, data
+
+
+def test_event_parameter_rows_units_and_filters():
+    """Parameter rows: units (t0 in MJD), per-filter columns, derived."""
+    mod, data = _two_filter_event()
+    rows, filters = plot_models.event_parameter_rows(mod, data)
+    by_name = {name: (sec, vals, unit) for sec, name, vals, unit in rows}
+
+    assert filters[:2] == ['OGLE I', 'KMT V']
+    assert by_name['t0'] == ('fitted', ['57000'], 'MJD')
+    assert by_name['mag_src'][0] == 'per filter'
+    assert by_name['mag_src'][1] == ['19', '20.3']
+    assert by_name['tE'][0] == 'derived' and by_name['tE'][2] == 'days'
+
+    # No parameter listed twice.
+    names = [name for _s, name, _v, _u in rows]
+    assert len(names) == len(set(names))
+
+    return None
+
+
+def test_baseline_alignment_shift():
+    """Filters are shifted by their baseline difference."""
+    mod, _data = _two_filter_event()
+    base1 = plot_models._baseline_mag(mod, 0)
+    base2 = plot_models._baseline_mag(mod, 1)
+    assert np.isclose(base1, 19.0 + 2.5 * np.log10(0.9))
+    assert np.isclose(base2, 20.3 + 2.5 * np.log10(0.6))
+
+    # The model far from the peak sits at the baseline.
+    far = np.array([50000.0])
+    assert np.isclose(mod.get_photometry(far, 1)[0], base2, atol=1e-3)
+
+    return None
+
+
+@pytest.mark.parametrize("along_scan", [False, True], ids=['2d', 'gaia'])
+def test_make_event_summary(tmp_path, along_scan):
+    """One self-contained HTML page with figures and tables."""
+    from bagle import frame_convert
+
+    mod, data = _two_filter_event()
+    if along_scan:
+        scan = np.linspace(10.0, 350.0, data['t_ast1'].size)
+        data['xpos1'] = frame_convert.convert_astrometry_to_scan_frame(
+            data['xpos1'], data['ypos1'], scan)[0]
+        data['scan_angle1'] = scan
+        del data['ypos1'], data['ypos_err1']
+
+    out = tmp_path / 'summary.html'
+    figs = plot_models.make_event_summary(mod, data, str(out), notes='test')
+    assert set(figs) == {'photometry', 'astrometry_sky_1', 'astrometry_time_1'}
+
+    text = out.read_text()
+    assert text.count('data:image/png;base64,') == 3
+    assert 'Per filter' in text and 'KMT V' in text and 'MJD' in text
+    assert '<h2>Fit quality</h2>' in text
+
+    # Each figure is a separate object, also saveable on its own.
+    assert len({id(f) for f in figs.values()}) == 3
+    figs['photometry'].savefig(tmp_path / 'phot.png')
+
+    # Parameter-table figure.
+    fig = plot_models.plot_event_parameters(mod, data)
+    assert len(fig.axes) == 2
+    plt.close(fig)
+
+    return None
+
+
+def test_along_scan_sky_points_geometry():
+    """Along-scan points: w from data, z from model, errors along scan."""
+    from bagle import frame_convert
+
+    mod, data = _two_filter_event()
+
+    # Gaia-style data: along-scan offset from the model by a known amount.
+    rng = np.random.default_rng(1)
+    scan = rng.uniform(0.0, 360.0, data['t_ast1'].size)
+    w_true, z_true = frame_convert.convert_astrometry_to_scan_frame(
+        data['xpos1'], data['ypos1'], scan)
+    dw = rng.normal(0.0, 3e-4, scan.size)
+    data['xpos1'] = w_true + dw
+    data['scan_angle1'] = scan
+    del data['ypos1'], data['ypos_err1']
+
+    x, y, seg = plot_models._along_scan_sky_points(mod, data, 0, 0)
+
+    # Back into the scan frame (arcsec): w is the data, z is the model.
+    w, z = frame_convert.convert_astrometry_to_scan_frame(
+        x * 1e-3, y * 1e-3, scan)
+    assert np.allclose(w, data['xpos1'], atol=1e-10)
+    assert np.allclose(z, z_true, atol=1e-10)
+
+    # Error segments: centred on the point, +-1 sigma along scan only.
+    sw, sz = frame_convert.convert_astrometry_to_scan_frame(
+        seg[:, :, 0] * 1e-3, seg[:, :, 1] * 1e-3, scan[:, None])
+    assert np.allclose(sz[:, 0], sz[:, 1], atol=1e-12)
+    assert np.allclose(sw[:, 1] - sw[:, 0], 2 * data['xpos_err1'])
+    assert np.allclose(seg.mean(axis=1), np.column_stack([x, y]))
+
+    # The on-sky figure draws them with a time colour bar.
+    fig = plot_models.plot_event_astrometry_sky(mod, data)
+    assert len(fig.axes) == 2
+    plt.close(fig)
+
+    return None
+
+
+def _gaia_keck_event():
+    """
+    Gaia along-scan + Keck 2-D astrometry with offset frames.
+
+    Filter 0 is Gaia G (photometry and along-scan astrometry), filter 1 is
+    Keck Kp (2-D astrometry only, origin offset by (+12, -4) mas). Equal
+    flux fractions, so the two filters' models differ only by the origin.
+    """
+    from bagle import frame_convert
+
+    mod = model.PSPL_PhotAstrom_noPar_Param1(
+        mL=10.0, t0=57000.0, beta=-0.4, dL=4000.0, dL_dS=0.5,
+        xS0_E=[0.0, 0.012], xS0_N=[0.0, -0.004], muL_E=0.0, muL_N=-7.0,
+        muS_E=1.5, muS_N=-0.5, b_sff=[0.9, 0.9], mag_src=[19.0, 0.0])
+    rng = np.random.default_rng(3)
+
+    # Gaia: along-scan astrometry and photometry.
+    t_g = np.sort(rng.uniform(56500.0, 57500.0, 30))
+    scan = rng.uniform(0.0, 360.0, t_g.size)
+    pos_g = mod.get_astrometry(t_g, 0)
+    w, _z = frame_convert.convert_astrometry_to_scan_frame(
+        pos_g[:, 0], pos_g[:, 1], scan)
+
+    # Keck: 2-D astrometry in its own frame.
+    t_k = np.linspace(56700.0, 57600.0, 8)
+    pos_k = mod.get_astrometry(t_k, 1)
+
+    data = {
+        'target': 'gaia+keck', 'phot_data': ['Gaia G'],
+        'ast_data': ['Gaia G', 'Keck Kp'],
+        't_phot1': t_g, 'mag1': mod.get_photometry(t_g, 0),
+        'mag_err1': np.full(t_g.size, 0.01),
+        't_ast1': t_g, 'xpos1': w + rng.normal(0, 2e-4, t_g.size),
+        'xpos_err1': np.full(t_g.size, 2e-4), 'scan_angle1': scan,
+        't_ast2': t_k, 'xpos2': pos_k[:, 0], 'ypos2': pos_k[:, 1],
+        'xpos_err2': np.full(t_k.size, 1e-4), 'ypos_err2': np.full(t_k.size, 1e-4),
+    }
+    return mod, data
+
+
+def test_frame_offset_from_origins():
+    """Offset into the reference frame is xS0[ref] - xS0[filt], in mas."""
+    mod, data = _gaia_keck_event()
+
+    assert np.allclose(plot_models._frame_offset(mod, 1, 0), [-12.0, 4.0])
+    assert np.allclose(plot_models._frame_offset(mod, 0, 1), [12.0, -4.0])
+    assert np.allclose(plot_models._frame_offset(mod, 0, 0), [0.0, 0.0])
+
+    # Setup: Gaia is the reference (first data set), Keck is shifted.
+    sets, ref_filt = plot_models._joint_ast_setup(mod, data, None, True)
+    assert ref_filt == 0
+    assert [s['filt'] for s in sets] == [0, 1]
+    assert np.allclose(sets[1]['offset'], [-12.0, 4.0])
+
+    # Without alignment, no offsets.
+    sets, _ = plot_models._joint_ast_setup(mod, data, None, False)
+    assert np.allclose(sets[1]['offset'], 0.0)
+
+    # Reference chosen by ast_sets order.
+    sets, ref_filt = plot_models._joint_ast_setup(mod, data, [1, 0], True)
+    assert ref_filt == 1 and np.allclose(sets[1]['offset'], [12.0, -4.0])
+
+    return None
+
+
+def test_joint_astrometry_alignment_and_chi2():
+    """Shifted Keck lands on the Gaia-frame model; Gaia chi^2 is along-scan."""
+    mod, data = _gaia_keck_event()
+
+    # Keck data shifted into the Gaia frame = Gaia-filter model at those times.
+    pts = plot_models._ast_set_points(mod, data, 1, 1)
+    shifted = pts['pos'] + plot_models._frame_offset(mod, 1, 0)
+    ref_model = np.asarray(mod.get_astrometry(data['t_ast2'], 0)) * 1e3
+    assert np.allclose(shifted, ref_model, atol=1e-9)
+    assert pts['chi2'] < 1e-12 and pts['n_meas'] == 2 * data['t_ast2'].size
+
+    # Gaia: chi^2 equals the model's along-scan chi^2; errors are the
+    # projections of the along-scan error.
+    pts = plot_models._ast_set_points(mod, data, 0, 0)
+    chi2 = np.nansum(mod.get_chi2_astrometry(
+        data['t_ast1'], data['xpos1'], None, data['xpos_err1'], None,
+        filt_idx=0, scan_angle=data['scan_angle1']))
+    assert np.isclose(pts['chi2'], chi2)
+    assert pts['n_meas'] == data['t_ast1'].size
+    theta = np.deg2rad(data['scan_angle1'])
+    sig = data['xpos_err1'] * 1e3
+    assert np.allclose(pts['err'][:, 0], sig * np.abs(np.sin(theta)))
+    assert np.allclose(pts['err'][:, 1], sig * np.abs(np.cos(theta)))
+
+    return None
+
+
+def test_joint_astrometry_figures_and_summary(tmp_path):
+    """Joint figures build and are added to the summary page."""
+    mod, data = _gaia_keck_event()
+
+    fig = plot_models.plot_event_astrometry_joint_sky(mod, data, input_model=mod)
+    labels = fig.axes[0].get_legend_handles_labels()[1]
+    assert any('Keck Kp (shifted -12.00 E, +4.00 N mas)' in l for l in labels)
+    assert any('Gaia G, along-scan' in l for l in labels)
+    plt.close(fig)
+
+    fig = plot_models.plot_event_astrometry_joint_time(mod, data, remove_pm=False)
+    assert len(fig.axes) == 4
+    plt.close(fig)
+
+    figs = plot_models.make_event_summary(mod, data, str(tmp_path / 's.html'))
+    assert {'astrometry_sky_joint', 'astrometry_time_joint',
+            'astrometry_sky_1', 'astrometry_sky_2'} <= set(figs)
+
+    return None
+
+
+def test_event_plots_use_one_symbol_per_data_set():
+    """Data sets get different marker symbols, by model filter."""
+    mod, data = _gaia_keck_event()
+
+    # Joint astrometry: Gaia G (filter 0) circle, Keck Kp (filter 1) square.
+    sets, _ = plot_models._joint_ast_setup(mod, data, None, True)
+    assert [s['marker'] for s in sets] == ['o', 's']
+
+    # The drawn markers on the sky panel match.
+    fig = plot_models.plot_event_astrometry_joint_sky(mod, data)
+    markers = {line.get_label(): line.get_marker()
+               for line in fig.axes[0].get_lines() if line.get_label()[0] != '_'}
+    assert markers['Gaia G, along-scan'] == 'o'
+    plt.close(fig)
+
+    # Light curve: one symbol per filter.
+    mod2, data2 = _two_filter_event()
+    fig = plot_models.plot_event_photometry(mod2, data2)
+    drawn = [c.lines[0].get_marker() for c in fig.axes[0].containers]
+    assert drawn == ['o', 's']
+    plt.close(fig)
+
+    return None

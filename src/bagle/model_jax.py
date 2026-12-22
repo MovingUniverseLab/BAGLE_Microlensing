@@ -74,15 +74,20 @@ Point source, point lens, photometry only:
     - :class:`PSPL_Phot_Par_Param1` -- photometry only t0, tE, u0, piEE, piEN, b_sff, mag_src, with parallax
     - :class:`PSPL_Phot_Par_Param2` -- photometry only t0, tE, u0, piEE, piEN, b_sff, mag_base, with parallax
     - :class:`PSPL_Phot_Par_Param3`
+    - :class:`PSPL_Phot_Par_Param4` -- log10_piE, phi_muRel, mag_base, with parallax
+    - :class:`PSPL_Phot_Par_Param5` -- Param4 with a trajectory-relative u0_amp sign
     - :class:`PSPL_Phot_noPar_Param1` -- photometry only t0, tE, u0, piEE, piEN, b_sff, mag_src, no parallax
     - :class:`PSPL_Phot_noPar_Param2` -- photometry only t0, tE, u0, piEE, piEN, b_sff, mag_base, no parallax
     - :class:`PSPL_Phot_noPar_Param3`
+    - :class:`PSPL_Phot_noPar_Param4`
+    - :class:`PSPL_Phot_noPar_Param5`
     - :class:`PSPL_Phot_Par_Param1_geoproj` -- parameters in geo-projected rather than helio frame
     - :class:`PSPL_Phot_Par_GP_Param1` -- additional Gaussian Process noise kernel
     - :class:`PSPL_Phot_Par_GP_Param2`
     - :class:`PSPL_Phot_Par_GP_Param3`
     - :class:`PSPL_Phot_Par_GP_Param1_2`
     - :class:`PSPL_Phot_Par_GP_Param2_2`
+    - :class:`PSPL_Phot_Par_GP_Param5_2`
     - :class:`PSPL_Phot_Par_GP_Param2_3`
     - :class:`PSPL_Phot_Par_GP_Param2_4`
     - :class:`PSPL_Phot_Par_GP_Param2_5`
@@ -99,10 +104,14 @@ Point source, point lens, photometry and astrometry:
     - :class:`PSPL_PhotAstrom_Par_Param4`
     - :class:`PSPL_PhotAstrom_Par_Param5`
     - :class:`PSPL_PhotAstrom_Par_Param6`
+    - :class:`PSPL_PhotAstrom_Par_Param7`
+    - :class:`PSPL_PhotAstrom_Par_Param8` -- Param7 with a trajectory-relative u0_amp sign
     - :class:`PSPL_PhotAstrom_noPar_Param1`
     - :class:`PSPL_PhotAstrom_noPar_Param2`
     - :class:`PSPL_PhotAstrom_noPar_Param3`
     - :class:`PSPL_PhotAstrom_noPar_Param4`
+    - :class:`PSPL_PhotAstrom_noPar_Param7`
+    - :class:`PSPL_PhotAstrom_noPar_Param8`
     - :class:`PSPL_PhotAstrom_Par_Param1_geoproj` -- parameters in geo-projected rather than helio frame
     - :class:`PSPL_PhotAstrom_Par_Param4_geoproj` -- parameters in geo-projected rather than helio frame
     - :class:`PSPL_PhotAstrom_noPar_GP_Param1`
@@ -125,6 +134,7 @@ Point source, point lens, astrometry only
 Point soruce, binary lens, photometry only
 ------------------------------------------
     - :class:`PSBL_Phot_Par_Param1`
+    - :class:`PSBL_Phot_Par_Param2`
     - :class:`PSBL_Phot_noPar_Param1`
     - :class:`PSBL_Phot_Par_GP_Param1`
     - :class:`PSBL_Phot_noPar_GP_Param1`
@@ -182,9 +192,11 @@ Binary source, point lens, photometry and astrometry
     - :class:`BSPL_PhotAstrom_Par_Param1`
     - :class:`BSPL_PhotAstrom_Par_Param2`
     - :class:`BSPL_PhotAstrom_Par_Param3`
+    - :class:`BSPL_PhotAstrom_Par_Param8`
     - :class:`BSPL_PhotAstrom_noPar_Param1`
     - :class:`BSPL_PhotAstrom_noPar_Param2`
     - :class:`BSPL_PhotAstrom_noPar_Param3`
+    - :class:`BSPL_PhotAstrom_noPar_Param8`
     - :class:`BSPL_PhotAstrom_Par_GP_Param1`
     - :class:`BSPL_PhotAstrom_Par_GP_Param2`
     - :class:`BSPL_PhotAstrom_Par_GP_Param3`
@@ -500,6 +512,12 @@ from astropy.coordinates import get_body_barycentric, SkyCoord, solar_system_eph
 from astropy.coordinates.builtin_frames.utils import get_jd12
 import erfa
 import copy
+
+# JAX is an optional dependency (pip install "bagle[jax]"); say so
+# clearly if it is missing.
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.model_jax')
+
 import jax
 import jax.numpy as jnp
 from jax import vmap, jit, lax
@@ -611,6 +629,7 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'BSPL_PhotAstrom_Par_Param1',
     'BSPL_PhotAstrom_Par_Param2',
     'BSPL_PhotAstrom_Par_Param3',
+    'BSPL_PhotAstrom_Par_Param8',
     'BSPL_PhotAstrom_noPar_AccOrbs_Param1',
     'BSPL_PhotAstrom_noPar_AccOrbs_Param2',
     'BSPL_PhotAstrom_noPar_AccOrbs_Param3',
@@ -636,11 +655,15 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'BSPL_PhotAstrom_noPar_Param1',
     'BSPL_PhotAstrom_noPar_Param2',
     'BSPL_PhotAstrom_noPar_Param3',
+    'BSPL_PhotAstrom_noPar_Param8',
     'BSPL_Phot_Par_GP_Param1',
     'BSPL_Phot_Par_Param1',
     'BSPL_Phot_noPar_GP_Param1',
     'BSPL_Phot_noPar_Param1',
     'FSBL_Limb_PhotAstrom_Par_AccOrbs_Param1',
+    'FSBL_Limb_PhotAstrom_Par_AccOrbs_Param3',
+    'FSBL_Limb_PhotAstrom_Par_AccOrbs_Param6',
+    'FSBL_Limb_PhotAstrom_Par_AccOrbs_Param7',
     'FSBL_Limb_PhotAstrom_Par_CircOrbs_Param1',
     'FSBL_Limb_PhotAstrom_Par_CircOrbs_Param3',
     'FSBL_Limb_PhotAstrom_Par_CircOrbs_Param4',
@@ -652,8 +675,21 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'FSBL_Limb_PhotAstrom_Par_EllOrbs_Param7',
     'FSBL_Limb_PhotAstrom_Par_EllOrbs_Param8',
     'FSBL_Limb_PhotAstrom_Par_LinOrbs_Param1',
+    'FSBL_Limb_PhotAstrom_Par_LinOrbs_Param3',
+    'FSBL_Limb_PhotAstrom_Par_LinOrbs_Param6',
+    'FSBL_Limb_PhotAstrom_Par_LinOrbs_Param7',
     'FSBL_Limb_PhotAstrom_Par_Param1',
+    'FSBL_Limb_PhotAstrom_Par_Param2',
+    'FSBL_Limb_PhotAstrom_Par_Param3',
+    'FSBL_Limb_PhotAstrom_Par_Param4',
+    'FSBL_Limb_PhotAstrom_Par_Param5',
+    'FSBL_Limb_PhotAstrom_Par_Param6',
+    'FSBL_Limb_PhotAstrom_Par_Param7',
+    'FSBL_Limb_PhotAstrom_Par_Param8',
     'FSBL_Limb_PhotAstrom_noPar_AccOrbs_Param1',
+    'FSBL_Limb_PhotAstrom_noPar_AccOrbs_Param3',
+    'FSBL_Limb_PhotAstrom_noPar_AccOrbs_Param6',
+    'FSBL_Limb_PhotAstrom_noPar_AccOrbs_Param7',
     'FSBL_Limb_PhotAstrom_noPar_CircOrbs_Param1',
     'FSBL_Limb_PhotAstrom_noPar_CircOrbs_Param3',
     'FSBL_Limb_PhotAstrom_noPar_CircOrbs_Param4',
@@ -665,7 +701,15 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'FSBL_Limb_PhotAstrom_noPar_EllOrbs_Param7',
     'FSBL_Limb_PhotAstrom_noPar_EllOrbs_Param8',
     'FSBL_Limb_PhotAstrom_noPar_LinOrbs_Param1',
+    'FSBL_Limb_PhotAstrom_noPar_LinOrbs_Param3',
+    'FSBL_Limb_PhotAstrom_noPar_LinOrbs_Param6',
+    'FSBL_Limb_PhotAstrom_noPar_LinOrbs_Param7',
     'FSBL_Limb_PhotAstrom_noPar_Param1',
+    'FSBL_Limb_PhotAstrom_noPar_Param2',
+    'FSBL_Limb_PhotAstrom_noPar_Param3',
+    'FSBL_Limb_PhotAstrom_noPar_Param4',
+    'FSBL_Limb_PhotAstrom_noPar_Param6',
+    'FSBL_Limb_PhotAstrom_noPar_Param8',
     'FSBL_Limb_Phot_Par_CircOrbs_Param1',
     'FSBL_Limb_Phot_Par_EllOrbs_Param1',
     'FSBL_Limb_Phot_Par_Param1',
@@ -673,6 +717,9 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'FSBL_Limb_Phot_noPar_EllOrbs_Param1',
     'FSBL_Limb_Phot_noPar_Param1',
     'FSBL_PhotAstrom_Par_AccOrbs_Param1',
+    'FSBL_PhotAstrom_Par_AccOrbs_Param3',
+    'FSBL_PhotAstrom_Par_AccOrbs_Param6',
+    'FSBL_PhotAstrom_Par_AccOrbs_Param7',
     'FSBL_PhotAstrom_Par_CircOrbs_Param1',
     'FSBL_PhotAstrom_Par_CircOrbs_Param3',
     'FSBL_PhotAstrom_Par_CircOrbs_Param4',
@@ -684,8 +731,21 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'FSBL_PhotAstrom_Par_EllOrbs_Param7',
     'FSBL_PhotAstrom_Par_EllOrbs_Param8',
     'FSBL_PhotAstrom_Par_LinOrbs_Param1',
+    'FSBL_PhotAstrom_Par_LinOrbs_Param3',
+    'FSBL_PhotAstrom_Par_LinOrbs_Param6',
+    'FSBL_PhotAstrom_Par_LinOrbs_Param7',
     'FSBL_PhotAstrom_Par_Param1',
+    'FSBL_PhotAstrom_Par_Param2',
+    'FSBL_PhotAstrom_Par_Param3',
+    'FSBL_PhotAstrom_Par_Param4',
+    'FSBL_PhotAstrom_Par_Param5',
+    'FSBL_PhotAstrom_Par_Param6',
+    'FSBL_PhotAstrom_Par_Param7',
+    'FSBL_PhotAstrom_Par_Param8',
     'FSBL_PhotAstrom_noPar_AccOrbs_Param1',
+    'FSBL_PhotAstrom_noPar_AccOrbs_Param3',
+    'FSBL_PhotAstrom_noPar_AccOrbs_Param6',
+    'FSBL_PhotAstrom_noPar_AccOrbs_Param7',
     'FSBL_PhotAstrom_noPar_CircOrbs_Param1',
     'FSBL_PhotAstrom_noPar_CircOrbs_Param3',
     'FSBL_PhotAstrom_noPar_CircOrbs_Param4',
@@ -697,7 +757,15 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'FSBL_PhotAstrom_noPar_EllOrbs_Param7',
     'FSBL_PhotAstrom_noPar_EllOrbs_Param8',
     'FSBL_PhotAstrom_noPar_LinOrbs_Param1',
+    'FSBL_PhotAstrom_noPar_LinOrbs_Param3',
+    'FSBL_PhotAstrom_noPar_LinOrbs_Param6',
+    'FSBL_PhotAstrom_noPar_LinOrbs_Param7',
     'FSBL_PhotAstrom_noPar_Param1',
+    'FSBL_PhotAstrom_noPar_Param2',
+    'FSBL_PhotAstrom_noPar_Param3',
+    'FSBL_PhotAstrom_noPar_Param4',
+    'FSBL_PhotAstrom_noPar_Param6',
+    'FSBL_PhotAstrom_noPar_Param8',
     'FSBL_Phot_Par_CircOrbs_Param1',
     'FSBL_Phot_Par_EllOrbs_Param1',
     'FSBL_Phot_Par_Param1',
@@ -721,6 +789,8 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'FSPL_Phot_noPar_Param1',
     'FSPL_Phot_noPar_Param2',
     'PSBL_PhotAstrom_Par_AccOrbs_Param1',
+    'PSBL_PhotAstrom_Par_AccOrbs_Param6',
+    'PSBL_PhotAstrom_Par_AccOrbs_Param7',
     'PSBL_PhotAstrom_Par_CircOrbs_Param1',
     'PSBL_PhotAstrom_Par_CircOrbs_Param2',
     'PSBL_PhotAstrom_Par_CircOrbs_Param3',
@@ -736,8 +806,17 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'PSBL_PhotAstrom_Par_GP_Param1',
     'PSBL_PhotAstrom_Par_GP_Param2',
     'PSBL_PhotAstrom_Par_LinOrbs_Param1',
+    'PSBL_PhotAstrom_Par_LinOrbs_Param6',
+    'PSBL_PhotAstrom_Par_LinOrbs_Param7',
     'PSBL_PhotAstrom_Par_Param1',
+    'PSBL_PhotAstrom_Par_Param2',
+    'PSBL_PhotAstrom_Par_Param3',
+    'PSBL_PhotAstrom_Par_Param4',
+    'PSBL_PhotAstrom_Par_Param5',
+    'PSBL_PhotAstrom_Par_Param7',
     'PSBL_PhotAstrom_noPar_AccOrbs_Param1',
+    'PSBL_PhotAstrom_noPar_AccOrbs_Param6',
+    'PSBL_PhotAstrom_noPar_AccOrbs_Param7',
     'PSBL_PhotAstrom_noPar_CircOrbs_Param1',
     'PSBL_PhotAstrom_noPar_CircOrbs_Param2',
     'PSBL_PhotAstrom_noPar_CircOrbs_Param3',
@@ -753,11 +832,17 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'PSBL_PhotAstrom_noPar_GP_Param1',
     'PSBL_PhotAstrom_noPar_GP_Param2',
     'PSBL_PhotAstrom_noPar_LinOrbs_Param1',
+    'PSBL_PhotAstrom_noPar_LinOrbs_Param6',
+    'PSBL_PhotAstrom_noPar_LinOrbs_Param7',
     'PSBL_PhotAstrom_noPar_Param1',
+    'PSBL_PhotAstrom_noPar_Param2',
+    'PSBL_PhotAstrom_noPar_Param3',
+    'PSBL_PhotAstrom_noPar_Param4',
     'PSBL_Phot_Par_CircOrbs_Param1',
     'PSBL_Phot_Par_EllOrbs_Param1',
     'PSBL_Phot_Par_GP_Param1',
     'PSBL_Phot_Par_Param1',
+    'PSBL_Phot_Par_Param2',
     'PSBL_Phot_noPar_CircOrbs_Param1',
     'PSBL_Phot_noPar_EllOrbs_Param1',
     'PSBL_Phot_noPar_GP_Param1',
@@ -781,6 +866,7 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'PSPL_PhotAstrom_Par_Param5',
     'PSPL_PhotAstrom_Par_Param6',
     'PSPL_PhotAstrom_Par_Param7',
+    'PSPL_PhotAstrom_Par_Param8',
     'PSPL_PhotAstrom_RefPar_GP_Param3',
     'PSPL_PhotAstrom_RefPar_GP_Param3_1',
     'PSPL_PhotAstrom_RefPar_GP_Param4',
@@ -794,10 +880,12 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'PSPL_PhotAstrom_noPar_Param3',
     'PSPL_PhotAstrom_noPar_Param4',
     'PSPL_PhotAstrom_noPar_Param7',
+    'PSPL_PhotAstrom_noPar_Param8',
     'PSPL_Phot_Par_GP_Param1',
     'PSPL_Phot_Par_GP_Param1_2',
     'PSPL_Phot_Par_GP_Param2',
     'PSPL_Phot_Par_GP_Param2_2',
+    'PSPL_Phot_Par_GP_Param5_2',
     'PSPL_Phot_Par_GP_Param2_3',
     'PSPL_Phot_Par_GP_Param2_4',
     'PSPL_Phot_Par_GP_Param2_5',
@@ -808,12 +896,16 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
     'PSPL_Phot_Par_Param1_geoproj',
     'PSPL_Phot_Par_Param2',
     'PSPL_Phot_Par_Param3',
+    'PSPL_Phot_Par_Param4',
+    'PSPL_Phot_Par_Param5',
     'PSPL_Phot_noPar_GP_Param1',
     'PSPL_Phot_noPar_GP_Param2',
     'PSPL_Phot_noPar_GP_Param3',
     'PSPL_Phot_noPar_Param1',
     'PSPL_Phot_noPar_Param2',
     'PSPL_Phot_noPar_Param3',
+    'PSPL_Phot_noPar_Param4',
+    'PSPL_Phot_noPar_Param5',
     'PSTL_PhotAstrom_Par_EllOrbs_Param1',
     'PSTL_PhotAstrom_Par_EllOrbs_Param2',
     'PSTL_PhotAstrom_Par_Param1',
@@ -833,6 +925,7 @@ from bagle.binary_frames import (BinaryFramesMixin, KeplerianFrame,
                                  clear_lazy_frames)
 from bagle import fspl_contour
 from bagle import fsbl_contour
+from bagle import fsbl_resolved
 from bagle import orbits as orbits
 from bagle import parallax
 from bagle.model import (
@@ -1556,7 +1649,8 @@ class PSPL(ABC):
 
         return np.asarray(chi2, dtype=np.float64)
 
-    def get_chi2_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=0):
+    def get_chi2_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs,
+                            filt_idx=0, scan_angle=None):
         """
         Get the chi^2 value for this model given input astrometry data and
         uncertainties for the specified astrometric data set.
@@ -1579,6 +1673,10 @@ class PSPL(ABC):
             Length must match t.
         filt_idx : int, optional
             The index of the astrometric filter or data set.
+        scan_angle : array_like, optional
+            Gaia scan angle per epoch (degrees). With ``y_obs`` None, the data
+            are along-scan positions and the model is rotated into the scan
+            frame (``bagle.frame_convert.convert_astrometry_to_scan_frame``).
 
         Returns
         -------
@@ -1588,13 +1686,10 @@ class PSPL(ABC):
         """
         pos_model = self.get_astrometry(t, filt_idx=filt_idx)
 
+        # East / North, or along-scan when there are no y data.
         chi2 = jax_physics.gaussian_chi2_astrometry(
-            jnp.asarray(pos_model, dtype=jnp.float64),
-            jnp.asarray(x_obs, dtype=jnp.float64),
-            jnp.asarray(y_obs, dtype=jnp.float64),
-            jnp.asarray(x_err_obs, dtype=jnp.float64),
-            jnp.asarray(y_err_obs, dtype=jnp.float64),
-        )
+            pos_model, x_obs, y_obs, x_err_obs, y_err_obs,
+            scan_angle=scan_angle)
 
         return np.asarray(chi2, dtype=np.float64)
 
@@ -1685,7 +1780,8 @@ class PSPL(ABC):
 
         return lnL.sum()
 
-    def log_likely_astrometry_each(self, t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=0):
+    def log_likely_astrometry_each(self, t, x_obs, y_obs, x_err_obs, y_err_obs,
+                                   filt_idx=0, scan_angle=None):
         """
         Get the natural log of the likelihood for the input astrometric data in the
         specified filter or data sets. Note, this function eturns a list and it
@@ -1709,6 +1805,10 @@ class PSPL(ABC):
             Length must match t.
         filt_idx : int, optional
             Index of the astrometric filter or data set.
+        scan_angle : array_like, optional
+            Gaia scan angle per epoch (degrees). With ``y_obs`` None, the data
+            are along-scan positions and the model is rotated into the scan
+            frame (``bagle.frame_convert.convert_astrometry_to_scan_frame``).
 
         Returns
         -------
@@ -1718,17 +1818,15 @@ class PSPL(ABC):
         """
         pos_model = self.get_astrometry(t, filt_idx=filt_idx)
 
+        # East / North, or along-scan when there are no y data.
         lnL = jax_physics.gaussian_log_likelihood_astrometry_each(
-            jnp.asarray(pos_model, dtype=jnp.float64),
-            jnp.asarray(x_obs, dtype=jnp.float64),
-            jnp.asarray(y_obs, dtype=jnp.float64),
-            jnp.asarray(x_err_obs, dtype=jnp.float64),
-            jnp.asarray(y_err_obs, dtype=jnp.float64),
-        )
+            pos_model, x_obs, y_obs, x_err_obs, y_err_obs,
+            scan_angle=scan_angle)
 
         return np.asarray(lnL, dtype=np.float64)
 
-    def log_likely_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=0):
+    def log_likely_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs,
+                              filt_idx=0, scan_angle=None):
         """
         Get the natural log of the likelihood for the input astrometric data in the
         specified filter or data sets. Note, this function eturns a list and it
@@ -1752,6 +1850,10 @@ class PSPL(ABC):
             Length must match t.
         filt_idx : int, optional
             Index of the astrometric filter or data set.
+        scan_angle : array_like, optional
+            Gaia scan angle per epoch (degrees). With ``y_obs`` None, the data
+            are along-scan positions and the model is rotated into the scan
+            frame (``bagle.frame_convert.convert_astrometry_to_scan_frame``).
 
         Returns
         -------
@@ -1760,7 +1862,8 @@ class PSPL(ABC):
 
         """
         lnL = self.log_likely_astrometry_each(
-            t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=filt_idx
+            t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=filt_idx,
+            scan_angle=scan_angle
         )
 
         return lnL.sum()
@@ -2102,7 +2205,21 @@ class PSPL_Phot(PSPL):
             "Astrometry is not supported on this object: " +
             str(self.__class__))
 
-    def log_likely_astrometry(self, t, x, y, xerr, yerr, filt_idx=0):
+    def log_likely_astrometry(self, t, x, y, xerr, yerr, filt_idx=0,
+                              scan_angle=None):
+        """
+        Astrometry is not available for photometry-only models.
+
+        Parameters
+        ----------
+        t, x, y, xerr, yerr, filt_idx, scan_angle :
+            Ignored; same signature as :meth:`PSPL.log_likely_astrometry`.
+
+        Raises
+        ------
+        RuntimeError
+            Always.
+        """
         raise RuntimeError(
             "Astrometry is not supported on this object: " +
             str(self.__class__))
@@ -3108,8 +3225,35 @@ class PSPL_AstromParam3(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
-        """Evaluate this parameterization's astrometric likelihood."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate this parameterization's astrometric likelihood (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         from bagle.jax.geometry import derive_pspl_photastrom_log10_thetaE
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
@@ -3123,7 +3267,7 @@ class PSPL_AstromParam3(PSPL_Param):
         lnL = jax_physics.pspl_log_likely_astrometry(
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -3773,6 +3917,301 @@ class PSPL_PhotParam3(PSPL_Param):
 
         return
 
+
+class PSPL_PhotParam4(PSPL_Param):
+    """
+    Point source point lens model for microlensing photometry only.
+
+    Photometry-only counterpart of :class:`PSPL_PhotAstromParam7`.
+    Same as :class:`PSPL_PhotParam2` except the microlensing parallax is
+    sampled as an amplitude and direction,
+    :math:`\\log_{10}\\pi_E` and :math:`\\phi_{\\mu_\\mathrm{rel}}`,
+    instead of Cartesian :math:`(\\pi_{E,E},\\pi_{E,N})`.
+
+    :math:`\\phi_{\\mu_\\mathrm{rel}}` is the angle of
+    :math:`\\vec{\\mu}_\\mathrm{rel}` (and of :math:`\\vec{\\pi}_E`)
+    in degrees East of North, so
+
+    .. math::
+
+        (\\pi_{E,E},\\,\\pi_{E,N})
+        = 10^{\\log_{10}\\pi_E}\\,(\\sin\\phi,\\,\\cos\\phi).
+
+    Attributes
+    ----------
+    t0 : float
+        Time (MJD.DDD) of closest projected approach between source and lens
+        as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and source on the plane of the
+        sky at closest approach in units of thetaE. Positive when
+        u0_hat[0] > 0; negative when u0_hat[0] < 0.
+    tE : float
+        Einstein crossing time (days).
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    b_sff : numpy array or list
+        Source flux fraction for each filter,
+        :math:`b_\\mathrm{sff} = f_S / (f_S + f_L + f_N)`.
+    mag_base : numpy array or list
+        Baseline magnitude for each photometric filter.
+
+    Notes
+    -----
+
+    .. note:: Required parameters if calculating with parallax
+
+        * raL: Right ascension of the lens in decimal degrees.
+        * decL: Declination of the lens in decimal degrees.
+        * obsLocation: The observers location for each photometric
+                       dataset (def=['earth']) such as 'jwst' or 'spitzer'.
+                       Can be a single string if all observer locations are
+                       identical. Otherwise, array of same length as mag_base
+                       or b_sff (e.g. other photometric parameters).
+    """
+    fitter_param_names = ['t0', 'u0_amp', 'tE', 'log10_piE', 'phi_muRel',
+                          'b_sff', 'mag_base']
+    filt_param_names = ['b_sff', 'mag_base']
+    filt_param_usage = ['both', 'phot']
+    additional_param_names = ['piE_E', 'piE_N', 'mag_src']
+    jax_loglik_mode = 'phot'
+    mag_fitter = 'mag_base'
+
+    paramAstromFlag = False
+    paramPhotFlag = True
+
+    # Gould 2004 u0_amp sign (u0_amp > 0 means u0_E > 0).
+    # PSPL_PhotParam5 sets this True for the trajectory-relative sign.
+    u0_perp = False
+
+    @classmethod
+    def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
+                                  mag_base, parallax_vectors=None,
+                                  gp_params=None, fixed_jitter=True):
+        """
+        Traced photometric log-likelihood for this parameterization.
+
+        Parameters
+        ----------
+        vec : array_like, float, shape = (N_params,)
+            Filter-local vector in ``fitter_param_names`` order.
+        t, mag_obs, mag_err : array_like, float, shape = (N_times,)
+            Times (MJD), magnitudes, and uncertainties.
+        b_sff : float
+            Source flux fraction for this filter.
+        mag_base : float
+            Baseline magnitude for this filter.
+        parallax_vectors : array_like or None, optional
+            Parallax table, shape ``(N_times, 2)``.
+        gp_params : dict or None, optional
+            Gaussian-process hyperparameters.
+        fixed_jitter : bool, optional
+            Use a fixed jitter term when a GP is present.
+
+        Returns
+        -------
+        lnL : float
+            Summed photometric log-likelihood.
+        """
+        from bagle.jax.geometry import _piE_EN
+
+        p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
+
+        # Cartesian piE from log10_piE and phi_muRel (degrees E of N).
+        piE_E, piE_N = _piE_EN(p)
+
+        # u0 and thetaE_hat under this class's u0_amp sign convention.
+        u0, thetaE_hat, _ = jax_physics.derive_pspl_static_geometry(
+            p['u0_amp'], piE_E, piE_N, u0_perp=cls.u0_perp
+        )
+
+        # Unlensed source magnitude from the baseline.
+        mag_src = mag_base - 2.5 * jnp.log10(b_sff)
+
+        lnL = jax_physics.pspl_log_likely_photometry(
+            t, p['t0'], p['tE'], u0, thetaE_hat, mag_src, b_sff,
+            mag_obs, mag_err, parallax_vectors=parallax_vectors,
+            piE_E=piE_E, piE_N=piE_N,
+            gp_params=gp_params, fixed_jitter=fixed_jitter
+        )
+
+        return lnL
+
+    def __init__(self, t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the fit parameters and the quantities derived from them.
+
+        Parameters
+        ----------
+        t0 : float
+            Time of closest approach (MJD).
+        u0_amp : float
+            Signed closest approach in units of thetaE (Gould 2004 sign).
+        tE : float
+            Einstein crossing time (days).
+        log10_piE : float
+            log10 of the microlensing parallax amplitude.
+        phi_muRel : float
+            Direction of muRel and piE (degrees East of North).
+        b_sff : array_like
+            Source flux fraction in each filter.
+        mag_base : array_like
+            Baseline magnitude in each filter.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        self.t0 = t0
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.log10_piE = log10_piE
+        self.phi_muRel = phi_muRel  # degrees
+        self.b_sff = b_sff
+        self.mag_base = mag_base
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+
+        # Must call after setting parameters.
+        # This checks for proper parameter formatting.
+        super().__init__()
+
+        # piE points along muRel: East = sin(phi), North = cos(phi).
+        self.phi_muRel_rad = np.deg2rad(phi_muRel)
+        self.piE_amp = 10 ** log10_piE
+        self.piE = self.piE_amp * np.array([np.sin(self.phi_muRel_rad),
+                                            np.cos(self.phi_muRel_rad)])
+        self.piE_E, self.piE_N = self.piE
+
+        self.mag_src = self.mag_base - 2.5 * np.log10(self.b_sff)
+
+        # thetaE_hat and muRel_hat lie along piE.
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+
+        # Sign convention same as Gould 2004 / PSPL_PhotParam2:
+        # u0_amp > 0 means u0_E > 0; u0_amp < 0 means u0_E < 0.
+        self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        return None
+
+
+class PSPL_PhotParam5(PSPL_PhotParam4):
+    """
+    Point source point lens model for microlensing photometry only.
+
+    Same as :class:`PSPL_PhotParam4` except for the sign convention on
+    ``u0_amp``. Here the sign is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}` rather than relative to East, so
+
+    .. math::
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The closest-approach vector is
+    :math:`\\hat{\\theta}_E` rotated by -90 degrees in the (E, N) plane,
+    which is continuous in :math:`\\phi_{\\mu_\\mathrm{rel}}` for a fixed
+    ``u0_amp``. The Gould 2004 convention used by :class:`PSPL_PhotParam4`
+    (``u0_amp > 0`` means ``u0_E > 0``) flips the side of the trajectory
+    at :math:`\\phi = 90` and :math:`270` degrees, which splits continuous
+    posteriors into separate islands in (``u0_amp``, ``phi_muRel``).
+
+    The two conventions are related by
+
+    .. math::
+
+        u_{0,\\mathrm{amp}}^{\\mathrm{Param5}}
+        = u_{0,\\mathrm{amp}}^{\\mathrm{Param4}}\\,\\mathrm{sign}(\\cos\\phi).
+
+    Attributes
+    ----------
+    t0 : float
+        Time (MJD.DDD) of closest projected approach between source and lens
+        as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and source on the plane of the
+        sky at closest approach in units of thetaE. Positive when the
+        source lies along :math:`(\\cos\\phi, -\\sin\\phi)` from the lens;
+        negative when it lies along :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    b_sff : numpy array or list
+        Source flux fraction for each filter,
+        :math:`b_\\mathrm{sff} = f_S / (f_S + f_L + f_N)`.
+    mag_base : numpy array or list
+        Baseline magnitude for each photometric filter.
+
+    Notes
+    -----
+
+    .. note:: Required parameters if calculating with parallax
+
+        * raL: Right ascension of the lens in decimal degrees.
+        * decL: Declination of the lens in decimal degrees.
+        * obsLocation: The observers location for each photometric
+                       dataset (def=['earth']) such as 'jwst' or 'spitzer'.
+                       Can be a single string if all observer locations are
+                       identical. Otherwise, array of same length as mag_base
+                       or b_sff (e.g. other photometric parameters).
+    """
+
+    # Trajectory-relative u0_amp sign; read by the traced likelihood.
+    u0_perp = True
+
+    def __init__(self, t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the fit parameters, then apply the trajectory-relative u0 sign.
+
+        Parameters
+        ----------
+        t0 : float
+            Time of closest approach (MJD).
+        u0_amp : float
+            Signed closest approach in units of thetaE. Positive when the
+            source lies along ``(cos(phi), -sin(phi))`` from the lens.
+        tE : float
+            Einstein crossing time (days).
+        log10_piE : float
+            log10 of the microlensing parallax amplitude.
+        phi_muRel : float
+            Direction of muRel and piE (degrees East of North).
+        b_sff : array_like
+            Source flux fraction in each filter.
+        mag_base : array_like
+            Baseline magnitude in each filter.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                         raL=raL, decL=decL, obsLocation=obsLocation)
+
+        # Replace the Gould 2004 u0 direction with the trajectory-relative one.
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        return None
+
+
 class PSPL_PhotParam1_geoproj(PSPL_PhotParam1):
     fitter_param_names = [
         't0_geotr',
@@ -4047,15 +4486,42 @@ class PSPL_PhotAstromParam1(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
-        """Evaluate this parameterization's astrometric likelihood."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate this parameterization's astrometric likelihood (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         p, geom = cls._jax_geometry(vec)
         (_, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS,
          piL) = geom
         lnL = jax_physics.pspl_log_likely_astrometry(
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -4269,15 +4735,42 @@ class PSPL_PhotAstromParam2(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
-        """Evaluate this parameterization's astrometric likelihood."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate this parameterization's astrometric likelihood (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         p, geom = cls._jax_geometry(vec)
         (_, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS,
          piL) = geom
         lnL = jax_physics.pspl_log_likely_astrometry(
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -4494,15 +4987,42 @@ class PSPL_PhotAstromParam3(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
-        """Evaluate this parameterization's astrometric likelihood."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate this parameterization's astrometric likelihood (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         p, geom = cls._jax_geometry(vec)
         (_, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS,
          piL) = geom
         lnL = jax_physics.pspl_log_likely_astrometry(
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -4739,7 +5259,7 @@ class PSPL_PhotAstromParam3_RefPar(PSPL_PhotAstromParam3):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """Astrometric log-likelihood with this filter's pi_ref_frame.
 
         Parameters
@@ -4754,6 +5274,10 @@ class PSPL_PhotAstromParam3_RefPar(PSPL_PhotAstromParam3):
             Source flux fraction.
         parallax_vectors : array_like or None
             Parallax table, shape ``(N_times, 2)``.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -4767,7 +5291,7 @@ class PSPL_PhotAstromParam3_RefPar(PSPL_PhotAstromParam3):
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-            pi_ref=p['pi_ref_frame'],
+            pi_ref=p['pi_ref_frame'], scan_angle=scan_angle,
         )
         return lnL
 
@@ -5111,7 +5635,7 @@ class PSPL_PhotAstromParam4_RefPar(PSPL_PhotAstromParam4):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """Astrometric log-likelihood with this filter's pi_ref_frame.
 
         Parameters
@@ -5126,6 +5650,10 @@ class PSPL_PhotAstromParam4_RefPar(PSPL_PhotAstromParam4):
             Source flux fraction.
         parallax_vectors : array_like or None
             Parallax table, shape ``(N_times, 2)``.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -5139,7 +5667,7 @@ class PSPL_PhotAstromParam4_RefPar(PSPL_PhotAstromParam4):
             t, p['t0'], xS0, xL0, muS, muL, thetaE, b_sff,
             x_obs, y_obs, x_err, y_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-            pi_ref=p['pi_ref_frame'],
+            pi_ref=p['pi_ref_frame'], scan_angle=scan_angle,
         )
         return lnL
 
@@ -5831,6 +6359,147 @@ class PSPL_PhotAstromParam7(PSPL_Param):
         return None
 
 
+class PSPL_PhotAstromParam8(PSPL_PhotAstromParam7):
+    """
+    Point Source Point Lens model for photometry and astrometry.
+
+    Same as :class:`PSPL_PhotAstromParam7` except for the sign convention on
+    ``u0_amp``. Here the sign is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}` rather than relative to East, so
+
+    .. math::
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The closest-approach vector is
+    :math:`\\hat{\\theta}_E` rotated by -90 degrees in the (E, N) plane,
+    which is continuous in :math:`\\phi_{\\mu_\\mathrm{rel}}` for a fixed
+    ``u0_amp``. The Gould 2004 convention used by
+    :class:`PSPL_PhotAstromParam7` (``u0_amp > 0`` means ``u0_E > 0``)
+    flips the side of the trajectory at :math:`\\phi = 90` and :math:`270`
+    degrees, which splits continuous posteriors into separate islands in
+    (``u0_amp``, ``phi_muRel``).
+
+    The two conventions are related by
+
+    .. math::
+
+        u_{0,\\mathrm{amp}}^{\\mathrm{Param8}}
+        = u_{0,\\mathrm{amp}}^{\\mathrm{Param7}}\\,\\mathrm{sign}(\\cos\\phi).
+
+    Attributes
+    ----------
+    t0 : float
+        Time of photometric peak, as seen from Earth (MJD.DDD)
+    u0_amp : float
+        Angular distance between the source and the geometric center of
+        the lens on the plane of the sky at closest approach in units of
+        thetaE. Positive when the source lies along
+        :math:`(\\cos\\phi, -\\sin\\phi)` from the lens; negative when it
+        lies along :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_thetaE : float
+        log10 of the Einstein radius in mas.
+    piS : float
+        Source parallax (mas).
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    xS0_E : array_like
+        R.A. of source position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    xS0_N : array_like
+        Dec. of source position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    muS_E : float
+        RA source proper motion (mas/yr).
+    muS_N : float
+        Dec source proper motion (mas/yr).
+    b_sff : numpy array or list
+        Source flux fraction for each filter,
+        :math:`b_\\mathrm{sff} = f_S / (f_S + f_L + f_N)`.
+    mag_base : numpy array or list
+        Baseline magnitude for each photometric filter.
+
+    Notes
+    -----
+
+    .. note:: Required parameters if calculating with parallax
+
+        * raL: Right ascension of the lens in decimal degrees.
+        * decL: Declination of the lens in decimal degrees.
+        * obsLocation: The observers location for each photometric
+                       dataset (def=['earth']) such as 'jwst' or 'spitzer'.
+    """
+
+    # Trajectory-relative u0_amp sign; read by the traced likelihood
+    # (bagle.jax.pspl_reduced._PSPLReducedLnL).
+    u0_perp = True
+
+    def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
+                 log10_piE, phi_muRel,
+                 xS0_E, xS0_N,
+                 muS_E, muS_N,
+                 b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the fit parameters, then apply the trajectory-relative u0 sign.
+
+        Parameters
+        ----------
+        t0 : float
+            Time of photometric peak (MJD).
+        u0_amp : float
+            Signed closest approach in units of thetaE. Positive when the
+            source lies along ``(cos(phi), -sin(phi))`` from the lens.
+        tE : float
+            Einstein crossing time (days).
+        log10_thetaE : float
+            log10 of the Einstein radius (mas).
+        piS : float
+            Source parallax (mas).
+        log10_piE : float
+            log10 of the microlensing parallax amplitude.
+        phi_muRel : float
+            Direction of muRel and piE (degrees East of North).
+        xS0_E, xS0_N : array_like
+            Source position at t0 (arcsec), one entry per filter.
+        muS_E, muS_N : float
+            Source proper motion (mas/yr).
+        b_sff : array_like
+            Source flux fraction in each filter.
+        mag_base : array_like
+            Baseline magnitude in each filter.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(t0, u0_amp, tE, log10_thetaE, piS,
+                         log10_piE, phi_muRel,
+                         xS0_E, xS0_N,
+                         muS_E, muS_N,
+                         b_sff, mag_base,
+                         raL=raL, decL=decL, obsLocation=obsLocation)
+
+        # Replace the Gould 2004 u0 direction with the trajectory-relative one,
+        # then redo the lens position that depends on it.
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        # thetaS0 is in mas. xS0 and xL0 are in arcsec.
+        self.thetaS0 = self.u0 * self.thetaE_amp
+        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+
+        return None
+
+
 class PSPL_GP_PhotParam1(PSPL_PhotParam1):
     # Optional data-set specific parameters -- handled as dictionaries
     # (with keys on the filter index). Not ever data-set needs these.
@@ -6099,6 +6768,74 @@ class PSPL_GP_PhotParam3(PSPL_PhotParam3):
             self.use_gp_phot[key] = True
 
         return
+
+
+class PSPL_GP_PhotParam5_2(PSPL_PhotParam5):
+    """
+    Same as :class:`PSPL_PhotParam5` (log10_piE, phi_muRel, mag_base, and a
+    trajectory-relative u0_amp sign) with the Gaussian process
+    parametrization of :class:`PSPL_GP_PhotParam2_2`.
+
+    The GP parameters are optional and data-set specific, passed as
+    dictionaries keyed on the photometric filter index. Only data-sets
+    included in the dictionaries use a GP.
+    """
+    phot_optional_param_names = ['gp_log_sigma', 'gp_rho', 'gp_log_omega04_S0',
+                                 'gp_log_omega0']
+    additional_param_names = PSPL_PhotParam5.additional_param_names + [
+        'gp_log_rho', 'gp_log_S0']
+
+    def __init__(self, t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                 gp_log_sigma, gp_rho, gp_log_omega04_S0, gp_log_omega0,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the PSPL_PhotParam5 parameters and the GP hyperparameters.
+
+        Parameters
+        ----------
+        t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base
+            See :class:`PSPL_PhotParam5`.
+        gp_log_sigma : dict
+            GP log(sigma), keyed on photometric filter index.
+        gp_rho : dict
+            GP rho (days), keyed on photometric filter index.
+        gp_log_omega04_S0 : dict
+            GP log(omega0^4 * S0), keyed on photometric filter index.
+        gp_log_omega0 : dict
+            GP log(omega0), keyed on photometric filter index.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        self.gp_log_sigma = gp_log_sigma
+        self.gp_rho = gp_rho
+        self.gp_log_omega04_S0 = gp_log_omega04_S0
+        self.gp_log_omega0 = gp_log_omega0
+
+        super().__init__(t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                         raL=raL, decL=decL, obsLocation=obsLocation)
+
+        # Derived GP hyperparameters, per filter.
+        self.gp_log_rho = {}
+        for key, val in self.gp_rho.items():
+            self.gp_log_rho[key] = np.log(val)
+
+        self.gp_log_S0 = {}
+        for key, val in self.gp_log_omega04_S0.items():
+            self.gp_log_S0[key] = (self.gp_log_omega04_S0[key]
+                                   - 4 * self.gp_log_omega0[key])
+
+        # Flag the filters that use a GP.
+        self.use_gp_phot = np.zeros(len(self.b_sff), dtype='bool')
+        for key in self.gp_log_sigma.keys():
+            self.use_gp_phot[key] = True
+
+        return None
 
 
 class PSPL_GP_PhotAstromParam1(PSPL_PhotAstromParam1):
@@ -9178,8 +9915,39 @@ root_tol : float
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
                                   dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None):
-        """Evaluate static PSBL astrometry for this parameterization."""
+                                  parallax_vectors=None, scan_angle=None):
+        """
+        Evaluate static PSBL astrometry for this parameterization (traced).
+
+        Parameters
+        ----------
+        vec : array_like
+            Packed ``fitter_param_names`` vector (filter-local).
+        t : array_like
+            Observation times (MJD).
+        x_obs, y_obs : array_like
+            Observed East / North positions (arcsec). For Gaia
+            along-scan-only data, ``x_obs`` is the along-scan position and
+            ``y_obs`` is None.
+        x_err, y_err : array_like
+            Position uncertainties (arcsec); ``y_err`` None with ``y_obs``.
+        b_sff : float, optional
+            Source flux fraction.
+        mag_src : float, optional
+            Unlensed source magnitude.
+        dmag_Lp_Ls : float, optional
+            Primary-minus-secondary lens magnitude difference.
+        parallax_vectors : array_like or None, optional
+            Precomputed parallax table for this data set's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data;
+            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+
+        Returns
+        -------
+        lnL : float
+            Summed astrometric log-likelihood.
+        """
         from bagle.jax.geometry import derive_psbl_photastrom_param1
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
@@ -9195,7 +9963,7 @@ root_tol : float
             xL1, xL2, m1, m2, mag_src, b_sff,
             x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle
         )
         return lnL
 
@@ -9392,7 +10160,7 @@ class _PSBLOrbitTracedParam1:
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """
         Traced orbiting-PSBL absolute astrometry log-likelihood.
 
@@ -9407,6 +10175,10 @@ class _PSBLOrbitTracedParam1:
             difference (set the lens light in the centroid).
         parallax_vectors : array_like, float, shape = (N_times, 2), optional
             Parallax table for this filter's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -9418,7 +10190,7 @@ class _PSBLOrbitTracedParam1:
         return jax_physics.psbl_log_likely_astrometry(
             t, *args, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            piS=piS, piL=piL)
+            piS=piS, piL=piL, scan_angle=scan_angle)
 
 
 class PSBL_PhotAstrom_LinOrbs_Param1(_PSBLOrbitTracedParam1,
@@ -14712,6 +15484,158 @@ class PSBL_PhotParam1(PSPL_Param):
         return
 
 
+class PSBL_PhotParam2(PSPL_Param):
+    """
+    Point source binary lens, photometry only.
+
+    Photometry-only analog of PSBL_PhotAstromParam3: the binary axis angle
+    is measured East of North (``alpha``) and the baseline magnitude
+    (``mag_base``) is fit instead of the source magnitude. Separation is in
+    units of thetaE since photometry alone does not constrain thetaE.
+    Note that this is a STATIC binary lens, i.e. there is no orbital motion.
+
+    Attributes
+    ----------
+    t0: float
+        Time (MJD.DDD) of closest projected approach between the source and
+        the geometric center of the lens system as seen in heliocentric
+        coordinates.
+    u0_amp: float
+        Angular distance between the source and the GEOMETRIC center of the
+        lenses on the plane of the sky at closest approach in units of
+        thetaE. It can be
+          * positive (u0_amp > 0 when u0_hat[0] > 0) or
+          * negative (u0_amp < 0 when u0_hat[0] < 0).
+    tE: float
+        Einstein crossing time based on the system mass. [MJD]
+    piE_E: float
+        The microlensing parallax in the East direction in units of thetaE
+    piE_N: float
+        The microlensing parallax in the North direction in units of thetaE
+    q: float
+        Mass ratio (M2 / M1)
+    sep: float
+        Angular separation of the two lenses in units of thetaE where
+        thetaE is defined with the total binary mass.
+    alpha: float
+        Angle made between the binary axis (pointing to the primary) and
+        North; measured in degrees East of North.
+    b_sff: array or list
+        The ratio of the source flux to the total (source + neighbors + lens)
+        :math:`b_sff = f_S / (f_S + f_L + f_N)`. This must be passed in as a list or
+        array, with one entry for each photometric filter.
+    mag_base: array or list
+        Photometric magnitude of the base. This must be passed in as a
+        list or array, with one entry for each photometric filter.
+    raL: float, optional
+        Right ascension of the lens in decimal degrees.
+    decL: float, optional
+        Declination of the lens in decimal degrees.
+    obsLocation: str or list[str], optional
+        The observers location for each photometric dataset (def=['earth'])
+    root_tol : float
+        Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+    """
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'piE_E',
+        'piE_N',
+        'q',
+        'sep',
+        'alpha',
+        'b_sff',
+        'mag_base',
+    ]
+    filt_param_names = ['b_sff', 'mag_base']
+    filt_param_usage = ['both', 'phot']
+    additional_param_names = ['phi', 'mag_src']
+
+    paramAstromFlag = False
+    paramPhotFlag = True
+    orbitFlag = False
+
+    @classmethod
+    def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
+                                  mag_base, parallax_vectors=None,
+                                  gp_params=None, fixed_jitter=True):
+        """Evaluate static PSBL photometry for this parameterization."""
+        p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
+        # Binary axis angle relative to the piE direction (degrees).
+        phi = p['alpha'] - jnp.rad2deg(jnp.arctan2(p['piE_E'], p['piE_N']))
+        geom = jax_physics.derive_psbl_static_geometry(
+            p['u0_amp'], p['piE_E'], p['piE_N'], p['q'], p['sep'], phi
+        )
+        m1, m2, u0, thetaE_hat, xL1, xL2, _ = geom
+        mag_src = mag_base - 2.5 * jnp.log10(b_sff)
+        lnL = jax_physics.psbl_log_likely_photometry(
+            t, p['t0'], p['tE'], u0, thetaE_hat, xL1, xL2, m1,
+            m2, mag_src, b_sff, mag_obs, mag_err,
+            parallax_vectors=parallax_vectors, piE_E=p['piE_E'],
+            piE_N=p['piE_N'], gp_params=gp_params,
+            fixed_jitter=fixed_jitter
+        )
+        return lnL
+
+    def __init__(self, t0, u0_amp, tE, piE_E, piE_N, q, sep, alpha,
+                 b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
+        self.t0 = t0
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.piE = np.array([piE_E, piE_N])
+        self.q = q
+        self.sep = sep
+        self.alpha = alpha
+        self.b_sff = b_sff
+        self.mag_base = mag_base
+
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+        self.root_tol = root_tol
+
+        # Check variable formatting.
+        super().__init__()
+
+        # Derived quantities
+        self.mag_src = self.mag_base - 2.5 * np.log10(self.b_sff)
+        self.piE_amp = np.linalg.norm(self.piE)
+
+        # Binary axis (pointing to the primary) East of North, and its
+        # angle relative to the piE / muRel direction.
+        self.alpha_rad = self.alpha * np.pi / 180.0
+        self.phi_piE_rad = np.arctan2(self.piE[0], self.piE[1])
+        self.phi_rad = self.alpha_rad - self.phi_piE_rad
+        self.phi = np.rad2deg(self.phi_rad)
+        self.phi_rho1_rad = self.alpha_rad
+
+        self.xL1_over_theta = np.array([0.5 * self.sep * np.sin(self.phi_rho1_rad),
+                                        0.5 * self.sep * np.cos(self.phi_rho1_rad)])
+        self.xL2_over_theta = -self.xL1_over_theta
+
+        # Get thetaE_hat (same direction as piE and muRel)
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+
+        # Closest approach vector; same sign convention as PSBL_PhotParam1
+        # (u0_amp > 0 means u0_E > 0).
+        self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        # Fractional Einstein radius of each binary component; only valid
+        # in phot models where everything is divided by thetaE.
+        self.m1 = 1.0 / (1.0 + self.q)
+        self.m2 = self.q / (1.0 + self.q)
+
+        # Set flux contributions from lens to 0 for some
+        # astrometry plots (unblended).
+        self.dmag_Lp_Ls = np.zeros(len(self.mag_src))
+
+        return
+
+
 class PSBL_Phot_EllOrbs_Param1(PSPL_Param):
     """
     Point source binary lens, photometry only, with Keplerian orbital motion.
@@ -17754,7 +18678,7 @@ class _PSTLKeplerTraced:
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
                                   dmag_Lp_Ls=20.0, dmag_Lp_Lt=-20.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """
         Traced Keplerian-PSTL astrometry log-likelihood.
 
@@ -17769,6 +18693,10 @@ class _PSTLKeplerTraced:
             primary-minus-companion lens magnitude differences.
         parallax_vectors : array_like, shape (N_times, 2), optional
             Parallax table for this filter's observer.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -17781,7 +18709,7 @@ class _PSTLKeplerTraced:
         lnL = pstl_log_likely_astrometry(
             t, *args, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, dmag_Lp_Lt=dmag_Lp_Lt,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL)
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle)
         return lnL
 
 
@@ -18313,7 +19241,7 @@ class PSTL_PhotAstromParam1(PSBL_PhotAstromParam1):
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
                                   dmag_Lp_Ls=20.0, dmag_Lp_Lt=-20.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """Evaluate static PSTL PhotAstrom astrometry for this parameterization.
 
         Parameters
@@ -18327,6 +19255,10 @@ class PSTL_PhotAstromParam1(PSBL_PhotAstromParam1):
             primary-minus-companion lens magnitude differences.
         parallax_vectors : array_like, optional
             Shape ``(N_times, 2)``.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -18348,7 +19280,7 @@ class PSTL_PhotAstromParam1(PSBL_PhotAstromParam1):
             t, p['t0'], xS0, xL0, muS, muL, thetaE_amp, xL1, xL2, xL3,
             m1, m2, m3, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, dmag_Lp_Lt=dmag_Lp_Lt,
-            parallax_vectors=parallax_vectors, piS=piS, piL=piL)
+            parallax_vectors=parallax_vectors, piS=piS, piL=piL, scan_angle=scan_angle)
         return lnL
 
     def __init__(self, mLp, mLs, mLt,
@@ -20057,17 +20989,19 @@ class BSPL_PhotAstromParam1(PSPL_Param):
         """
         from bagle.jax.bspl import bspl_photastrom_log_likely_photometry
 
+        # Param8 sets u0_perp = True (trajectory-relative u0_amp sign).
+        u0_perp = getattr(cls, 'u0_perp', False)
         lnL = bspl_photastrom_log_likely_photometry(
             cls.fitter_param_names, vec, t, mag_obs, mag_err, b_sff,
             parallax_vectors=parallax_vectors, gp_params=gp_params,
-            fixed_jitter=fixed_jitter,
+            fixed_jitter=fixed_jitter, u0_perp=u0_perp,
         )
         return lnL
 
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """
         Astrometric log-likelihood for this BSPL PhotAstrom parameterization.
 
@@ -20081,6 +21015,10 @@ class BSPL_PhotAstromParam1(PSPL_Param):
             Source flux fraction.
         parallax_vectors : array_like or None
             Parallax table, shape ``(N_times, 2)``.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -20088,9 +21026,12 @@ class BSPL_PhotAstromParam1(PSPL_Param):
         """
         from bagle.jax.bspl import bspl_photastrom_log_likely_astrometry
 
+        # Param8 sets u0_perp = True (trajectory-relative u0_amp sign).
+        u0_perp = getattr(cls, 'u0_perp', False)
         lnL = bspl_photastrom_log_likely_astrometry(
             cls.fitter_param_names, vec, t, x_obs, y_obs, x_err, y_err,
-            b_sff=b_sff, parallax_vectors=parallax_vectors,
+            b_sff=b_sff, parallax_vectors=parallax_vectors, scan_angle=scan_angle,
+            u0_perp=u0_perp,
         )
         return lnL
 
@@ -20656,6 +21597,276 @@ class BSPL_PhotAstromParam3(PSPL_Param):
         self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
 
         return
+
+
+class BSPL_PhotAstromParam8(PSPL_Param):
+    """BSPL model for astrometry and photometry, with no orbital motion.
+
+    The binary source analog of :class:`PSPL_PhotAstromParam8`. Same as
+    :class:`BSPL_PhotAstromParam3` except the microlensing parallax is
+    sampled as an amplitude and direction,
+    :math:`\\log_{10}\\pi_E` and :math:`\\phi_{\\mu_\\mathrm{rel}}`,
+    and the sign of ``u0_amp`` is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}`, so
+
+    .. math::
+
+        (\\pi_{E,E},\\,\\pi_{E,N})
+        = 10^{\\log_{10}\\pi_E}\\,(\\sin\\phi,\\,\\cos\\phi)
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The two sources share the same proper motion and keep a
+    fixed separation vector (static binary).
+
+    Note the attributes, RA (raL) and Dec (decL) are required
+    if you are calculating a model with parallax.
+
+    Attributes
+    ----------
+    t0: float
+        Time (MJD.DDD) of closest projected approach between the lens and
+        the source primary, as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and the source primary on the
+        plane of the sky at closest approach in units of thetaE. Positive
+        when the source primary lies along :math:`(\\cos\\phi, -\\sin\\phi)`
+        from the lens; negative when it lies along
+        :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_thetaE : float
+        log10 of the Einstein radius in mas.
+    piS : float
+        Amplitude of the parallax (1AU/dS) of the source. (mas)
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    xS0_E : array
+        R.A. of source primary position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    xS0_N : array
+        Dec. of source primary position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    muS_E : float
+        RA Source proper motion (mas/yr)
+        Identical proper motions are assumed for the source primary and secondary.
+    muS_N : float
+        Dec Source proper motion (mas/yr)
+        Identical proper motions are assumed for the source primary and secondary.
+    sep: float
+        Angular separation of the source secondary from the
+        source primary (mas).
+    alpha: float
+        Angle made between the binary source axis and North;
+        measured in degrees East of North.
+    fratio_bin: float
+        Flux ratio of secondary flux / primary flux. One entry per filter.
+    mag_base : array or list
+        Photometric magnitude of the base. This must be passed in as a
+        list or array, with one entry for each photometric filter.
+        Note that
+            :math:`flux_{base} = f_{src1} + f_{src2} + f_{blend}`
+    b_sff: array or list
+        The ratio of the source flux to the total (source + neighbors + lens)
+        :math:`b_sff = (f_{S1} + f_{S2}) / (f_{S1} + f_{s2} + f_L + f_N)`.
+        This must be passed in as a list or
+        array, with one entry for each photometric filter.
+    raL: float, optional
+        Right ascension of the lens in decimal degrees.
+    decL: float, optional
+        Declination of the lens in decimal degrees.
+    obsLocation: str or list[str], optional
+        The observers location for each photometric dataset (def=['earth'])
+        such as 'jwst' or 'spitzer'. Can be a single string if all observer
+        locations are identical. Otherwise, array of same length as mag_base
+        or b_sff (e.g. other photometric parameters).
+    """
+
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'log10_thetaE',
+        'piS',
+        'log10_piE',
+        'phi_muRel',
+        'xS0_E',
+        'xS0_N',
+        'muS_E',
+        'muS_N',
+        'sep',
+        'alpha',
+        'fratio_bin',
+        'mag_base',
+        'b_sff',
+    ]
+    filt_param_names = ['xS0_E', 'xS0_N', 'fratio_bin', 'mag_base', 'b_sff']
+    filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
+    additional_param_names = ['thetaE_amp', 'piE_E', 'piE_N',
+                              'mL', 'piL', 'piRel',
+                              'muL_E', 'muL_N',
+                              'muRel_E', 'muRel_N']
+
+    paramAstromFlag = True
+    paramPhotFlag = True
+    orbitFlag = False
+
+    # Trajectory-relative u0_amp sign; read by the shared BSPL traced
+    # likelihood (bagle.jax.bspl._primary_geometry).
+    u0_perp = True
+
+    def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
+                 log10_piE, phi_muRel,
+                 xS0_E, xS0_N,
+                 muS_E, muS_N,
+                 sep, alpha, fratio_bin,
+                 mag_base, b_sff,
+                 raL=None, decL=None, obsLocation='earth'):
+        """
+        Set the fit parameters and the quantities derived from them.
+
+        Parameters
+        ----------
+        t0 : float
+            Time of closest approach for the source primary (MJD).
+        u0_amp : float
+            Signed closest approach of the primary in units of thetaE.
+            Positive when the primary lies along ``(cos(phi), -sin(phi))``
+            from the lens.
+        tE : float
+            Einstein crossing time (days).
+        log10_thetaE : float
+            log10 of the Einstein radius (mas).
+        piS : float
+            Source parallax (mas).
+        log10_piE : float
+            log10 of the microlensing parallax amplitude.
+        phi_muRel : float
+            Direction of muRel and piE (degrees East of North).
+        xS0_E, xS0_N : array_like
+            Primary position at t0 (arcsec), one entry per filter.
+        muS_E, muS_N : float
+            Source proper motion (mas/yr), shared by both sources.
+        sep : float
+            Secondary-primary separation (mas).
+        alpha : float
+            Binary source axis angle (degrees East of North).
+        fratio_bin : array_like
+            Secondary / primary flux ratio in each filter.
+        mag_base : array_like
+            Baseline magnitude in each filter.
+        b_sff : array_like
+            Source flux fraction (both sources) in each filter.
+        raL, decL : float, optional
+            Lens sky position (degrees). Required when parallax is on.
+        obsLocation : str or list, optional
+            Observer location for each data set. Default ``'earth'``.
+
+        Returns
+        -------
+        None
+        """
+        self.t0 = t0  # time of closest approach for system=primary pos
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.log10_thetaE = log10_thetaE
+        self.thetaE_amp = 10 ** log10_thetaE
+        self.piS = piS
+        self.log10_piE = log10_piE
+        self.phi_muRel = phi_muRel  # degrees
+        self.xS0_E = xS0_E
+        self.xS0_N = xS0_N
+        self.muS = np.array([muS_E, muS_N])
+        self.mag_base = np.array(mag_base)
+        self.b_sff = np.array(b_sff)
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+
+        # Binary source parameters.
+        self.sep = sep  # mas
+        self.alpha = alpha
+        self.fratio_bin = np.array(fratio_bin)
+        self.alpha_rad = self.alpha * np.pi / 180.0
+
+        self.mag_src_pri = self.mag_base \
+                           - 2.5 * np.log10(self.b_sff) \
+                           + 2.5 * np.log10(1.0 + self.fratio_bin)
+        self.mag_src_sec = self.mag_base \
+                           - 2.5 * np.log10(self.b_sff) \
+                           + 2.5 * np.log10(1.0 + (1.0 / self.fratio_bin))
+
+        # Must call after setting parameters.
+        # This checks for proper parameter formatting.
+        super().__init__()
+
+        # Microlensing parallax vector from amplitude and direction.
+        self.phi_muRel_rad = np.deg2rad(phi_muRel)
+        self.piE_amp = 10 ** log10_piE
+        self.piE = self.piE_amp * np.array([np.sin(self.phi_muRel_rad),
+                                            np.cos(self.phi_muRel_rad)])
+        self.piE_E, self.piE_N = self.piE
+
+        # Derived quantities
+        self.beta = self.u0_amp * self.thetaE_amp
+        self.piRel = self.piE_amp * self.thetaE_amp
+        self.muRel_amp = self.thetaE_amp / (self.tE / days_per_year)
+        self.piL = self.piRel + self.piS
+
+        kappa_tmp = 4.0 * const.G / (const.c ** 2 * units.AU)
+        kappa = kappa_tmp.to(units.mas / units.Msun,
+                             equivalencies=units.dimensionless_angles()).value
+        self.mL = self.thetaE_amp ** 2 / (self.piRel * kappa)
+
+        # Calculate the distance to source and lens.
+        dL = (self.piL * units.mas).to(units.parsec,
+                                       equivalencies=units.parallax())
+        dS = (self.piS * units.mas).to(units.parsec,
+                                       equivalencies=units.parallax())
+        self.dL = dL.to('pc').value
+        self.dS = dS.to('pc').value
+
+        # Get the directional vectors.
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+        self.thetaE = self.thetaE_amp * self.thetaE_hat
+
+        # Calculate the relative proper motion vector.
+        self.muRel = self.muRel_amp * self.thetaE_hat
+        self.muRel_E, self.muRel_N = self.muRel
+        self.muL = self.muS - self.muRel
+        self.muL_E, self.muL_N = self.muL
+
+        # Trajectory-relative u0 sign (same as PSPL_PhotAstromParam8):
+        # u0_hat is thetaE_hat rotated by -90 deg, times sign(u0_amp).
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        # Angular separation vector between source and lens
+        # (vector from lens to source)
+        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
+
+        # Calculate the position of the lens on the sky at time, t0
+        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+
+        #####
+        # Derived binary source parameters.
+        #####
+        # Primary -- at origin
+        self.t0_pri = self.t0
+        self.xS0_pri = self.xS0
+        self.u0_amp_pri = self.u0_amp
+        self.u0_pri = self.u0
+
+        # Secondary
+        sep_vec = self.sep * np.array((np.sin(self.alpha_rad),
+                                       np.cos(self.alpha_rad)))  # mas
+
+        self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
+
+        return None
 
 
 class BSPL_GP_PhotParam1(BSPL_PhotParam1):
@@ -23118,6 +24329,7 @@ _bspl_ast_lnl = BSPL_PhotAstromParam1.__dict__["jax_log_likely_astrometry"]
 for _bspl_cls in (
     BSPL_PhotAstromParam2,
     BSPL_PhotAstromParam3,
+    BSPL_PhotAstromParam8,
     BSPL_PhotAstrom_EllOrbs_Param1,
     BSPL_PhotAstrom_EllOrbs_Param2,
     BSPL_PhotAstrom_EllOrbs_Param3,
@@ -28089,15 +29301,10 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
 class FSPL(PSPL):
     """Finite-Source, Point-Lens models."""
 
-    # Adaptive limb sampling (used when |u| < 2 rho); see
-    # bagle.fspl_contour.adaptive_limb_images_amps.
-    amg_tol = 1e-4
-    amg_n_init = 64
-    amg_max_pts = 2048
-
-    # Gauss-Legendre nodes per sub-interval of the limb-darkening radial
-    # integral; see bagle.fspl_contour.ld_images_amps.
-    ld_n_nodes = 8
+    # Limb-darkening remainder disks per side of the limb-crossing kink
+    # (2 * ld_n_nodes + 1 limb sums per epoch); see
+    # bagle.fspl_contour.green_ld_images_amps.
+    ld_n_nodes = fspl_contour.LD_N_REM
 
     def limb_gamma(self, filt_idx=0):
         """
@@ -28118,9 +29325,9 @@ class FSPL(PSPL):
         """
         return 0.0
 
-    def fspl_disk_images_amps(self, zeta_c, rho, disk_images_amps, filt_idx=0):
+    def fspl_disk_images_amps(self, zeta_c, rho, n_nodes, filt_idx=0):
         """
-        Uniform or limb-darkened FSPL images from a uniform-disk sampler.
+        Uniform or limb-darkened FSPL images from the limb-integral kernel.
 
         Parameters
         ----------
@@ -28128,27 +29335,28 @@ class FSPL(PSPL):
             Source centres relative to the lens (Einstein radii).
         rho : float
             Source radius in Einstein radii.
-        disk_images_amps : callable
-            ``(zeta_rows, rho_rows) -> (images, amps)`` for uniform disks.
+        n_nodes : int
+            Limb nodes of each uniform-disk integral.
         filt_idx : int, optional
             Index of the filter or data set (selects ``gamma``).
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
+            Image positions relative to the lens (Einstein radii).
         amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
+            Image magnifications ``[+, -]`` (branch split, both
+            non-negative).
         """
         gamma = self.limb_gamma(filt_idx)
 
         # Uniform source: one disk per epoch.
         if gamma == 0:
-            return disk_images_amps(zeta_c, rho)
+            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
 
         # Linear limb darkening: brightness-weighted sum over nested disks.
-        return fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk_images_amps,
-                                           n_ld=self.ld_n_nodes)
+        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+                                                 n_rem=self.ld_n_nodes)
 
     def source_radius_thetaE_units(self):
         """
@@ -28166,83 +29374,6 @@ class FSPL(PSPL):
         if hasattr(self, "thetaE_amp"):
             return self.radiusS * 1e3 / self.thetaE_amp
         return self.radiusS
-
-    def amg_numpy(self, zeta_c, radiusS, filt_idx=0):
-        """
-        Adaptive-mesh FSPL images and magnifications (NumPy host path).
-
-        Error-controlled limb sampling (``amg_tol``, ``amg_n_init``,
-        ``amg_max_pts``): segments are bisected where the parabolic contour
-        approximation is poor, which concentrates samples where the limb
-        passes near the lens. See
-        :func:`bagle.fspl_contour.adaptive_limb_images_amps`.
-
-        Parameters
-        ----------
-        zeta_c : array_like, complex, shape (N_times,)
-            Source centres relative to the lens in Einstein radii
-            (complex East + i North).
-        radiusS : float
-            Source radius in Einstein radii.
-        filt_idx : int, optional
-            Index of the filter or data set (selects limb darkening).
-
-        Returns
-        -------
-        images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
-        amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
-        """
-        # Uniform disks with error-controlled limb sampling.
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.adaptive_limb_images_amps(
-                zeta_rows, rho_rows, n_init=self.amg_n_init, tol=self.amg_tol,
-                max_pts=self.amg_max_pts)
-
-        return self.fspl_disk_images_amps(zeta_c, radiusS, disk_images_amps,
-                                          filt_idx=filt_idx)
-
-    def get_all_arrays_amg(self, t, filt_idx=0):
-        """
-        Obtain the image and amplitude arrays for each t via adaptive mesh.
-
-        The limb sampling is refined where the parabolic contour
-        approximation is poor, i.e. where the source limb passes close to
-        the lens.
-
-        Parameters
-        ----------
-        t : array_like
-            Array of times to model.
-        filt_idx : int, optional
-            Index of the astrometric filter or data set.
-
-        Returns
-        -------
-        images : array_like
-            Array of positions of each lensed image at each t.
-            Shape = [len(t), n_images=2, [E,N]] in arcseconds.
-        amp_arr : array_like
-            Amplification of each lensed image at each t.
-            Shape = [len(t), n_images=2]
-
-        Notes
-        -----
-        Uses Green's theorem (Bozza et al. 2021) with parabolic corrections
-        from the analytic limb derivatives and error-controlled limb
-        refinement (:mod:`bagle.fspl_contour`). The source centre includes
-        parallax via ``filt_idx`` / ``obsLocation[filt_idx]``.
-        """
-        t = np.atleast_1d(np.asarray(t, dtype=float))
-
-        # Source centre relative to the lens (Einstein radii).
-        zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
-
-        images, amps = self.amg_numpy(zeta_c, self.source_radius_thetaE_units(),
-                                      filt_idx=filt_idx)
-
-        return self.fspl_images_to_sky(images, t, filt_idx=filt_idx), amps
 
     def im_pos1(self, w, z1):
         """
@@ -28350,11 +29481,12 @@ class FSPL(PSPL):
             Image centroids, East + i North. Arcsec on the sky for
             astrometric models; Einstein radii relative to the lens otherwise.
         amps : ndarray, shape = [len(t), N_sources=1, [+, -]]
-            Signed image amplifications (the minus image is negative while
-            the lens is inside the source).
+            Image magnifications of the branch split (light outside and
+            inside the Einstein ring); both are non-negative and their sum
+            is the total magnification.
         """
-        # Real centroids [N_times, [+, -], [E, N]] and amps [N_times, [+, -]].
-        # The JAX kernel (clustered limb), not the evenly spaced NumPy sampler.
+        # Real positions [N_times, [+, -], [E, N]] and amps [N_times, [+, -]]
+        # from the JAX limb-integral kernel.
         img_real, amps = self._get_all_arrays_real(t, filt_idx=filt_idx)
 
         # Complex East + i North with the source axis: [N_times, 1, [+, -]].
@@ -28368,10 +29500,9 @@ class FSPL(PSPL):
         """
         Real-valued FSPL image centroids and amplifications (host path).
 
-        The clustered-limb JAX kernel (:func:`bagle.jax.fspl.fspl_images_amps`)
-        at this model's ``n_outline``. That is the same sampler the traced
-        likelihood uses. ``get_all_arrays_CI`` and ``get_all_arrays_amg``
-        remain the older NumPy paths.
+        The JAX limb-integral kernel (:func:`bagle.jax.fspl.fspl_images_amps`)
+        on this model's ``n_outline`` limb nodes, the same kernel the traced
+        likelihood uses. :meth:`get_all_arrays_CI` is its NumPy twin.
 
         Parameters
         ----------
@@ -28383,9 +29514,9 @@ class FSPL(PSPL):
         Returns
         -------
         images : ndarray, shape (len(t), 2, 2)
-            Image centroids ``[+, -]`` x ``[E, N]``.
+            Image positions ``[+, -]`` x ``[E, N]``.
         amps : ndarray, shape (len(t), 2)
-            Image amplifications.
+            Image magnifications ``[+, -]`` (branch split).
         """
         from bagle.jax.fspl import fspl_images_amps, static_n_outline
 
@@ -28406,30 +29537,8 @@ class FSPL(PSPL):
         # Astrometric models want sky arcsec; photometry stays in thetaE.
         images = np.asarray(
             self.fspl_images_to_sky(images, t, filt_idx=filt_idx), dtype=float)
-        self.amgFlag = False
 
         return images, amps
-
-    def get_all_arrays_amg_only(self, t, filt_idx=0):
-        """
-        Alias for :meth:`get_all_arrays_amg` (host adaptive-mesh path).
-
-        Parameters
-        ----------
-        t : array_like
-            Array of times to model.
-        filt_idx : int, optional
-            Index of the astrometric filter or data set.
-
-        Returns
-        -------
-        images : ndarray, shape (len(t), 2, 2)
-            Image centroids in arcsec.
-        amps : ndarray, shape (len(t), 2)
-            Image amplifications.
-        """
-        return self.get_all_arrays_amg(t, filt_idx=filt_idx)
-
 
     def get_all_arrays_CI(self, t, filt_idx=0):
         """
@@ -28457,28 +29566,26 @@ class FSPL(PSPL):
 
         Notes
         -----
-        The source limb is sampled at ``n_outline`` equally spaced angles and
-        each point is mapped to its plus and minus images. Green's theorem
-        turns the image areas and centroid moments into contour sums
-        (Bozza et al. 2021, Eqs. 9 and 19). The parabolic corrections
-        (Eqs. 10 and 21-22) use the analytic first and second derivatives of
-        each image along the limb, as in VBMicrolensing. See
-        :mod:`bagle.fspl_contour`. Limb-darkened sources
-        (:meth:`limb_gamma` non-zero) sum nested uniform disks.
+        Each uniform disk is integrated with the source-plane limb integral
+        of :func:`bagle.fspl_contour.green_limb_images_amps` on
+        ``n_outline`` fixed limb nodes (the elliptic-integral subtraction
+        makes the remainder smooth, so no adaptive mesh is needed).
+        Per-image values use the branch split: light outside (+) and
+        inside (-) the Einstein ring. Limb-darkened sources
+        (:meth:`limb_gamma` non-zero) sum nested uniform disks. See
+        ``docs/dev/finite_source_kernels.md``.
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
 
         # Source centre relative to the lens (Einstein radii, complex E + iN).
         zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
 
-        # Uniform disks sampled at n_outline equally spaced limb angles.
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.uniform_limb_images_amps(zeta_rows, rho_rows,
-                                                         self.n_outline)
+        # Uniform disks integrated on n_outline fixed limb nodes.
+        n_nodes = fspl_contour.limb_node_count(getattr(self, 'n_outline', None))
 
-        # Lens-relative images (Einstein radii) and signed magnifications.
+        # Lens-relative images (Einstein radii) and branch magnifications.
         images, amps = self.fspl_disk_images_amps(
-            zeta_c, self.source_radius_thetaE_units(), disk_images_amps,
+            zeta_c, self.source_radius_thetaE_units(), n_nodes,
             filt_idx=filt_idx)
 
         return self.fspl_images_to_sky(images, t, filt_idx=filt_idx), amps
@@ -29431,8 +30538,9 @@ class FSPL_PhotParam2(PSPL_Param):
         Photometric magnitude of the base. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
 
     Notes
     -----
@@ -29619,8 +30727,9 @@ class FSPL_PhotAstromParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -29736,7 +30845,7 @@ class FSPL_PhotAstromParam1(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
-                                  parallax_vectors=None, n_outline=50):
+                                  parallax_vectors=None, n_outline=50, scan_angle=None):
         """Traced FSPL absolute-astrometry log-likelihood.
 
         Parameters
@@ -29751,6 +30860,10 @@ class FSPL_PhotAstromParam1(PSPL_Param):
             Precomputed parallax table.
         n_outline : int, optional
             Static limb count (not sampled).
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -29775,7 +30888,7 @@ class FSPL_PhotAstromParam1(PSPL_Param):
             t, p['t0'], xS0, xL0, muS, muL, thetaE, rho, n_outline,
             mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-            gamma=p.get('gamma'),
+            gamma=p.get('gamma'), scan_angle=scan_angle,
         )
 
     def __init__(self, mL, t0, beta, dL, dL_dS,
@@ -29927,8 +31040,9 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -30045,7 +31159,7 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err,
                                   y_err, b_sff=1.0, mag_src=18.0,
-                                  parallax_vectors=None, n_outline=50):
+                                  parallax_vectors=None, n_outline=50, scan_angle=None):
         """Traced FSPL absolute-astrometry log-likelihood (Param2).
 
         Parameters
@@ -30060,6 +31174,10 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
             Precomputed parallax table.
         n_outline : int, optional
             Static limb count (not sampled).
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -30084,7 +31202,7 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
             t, p['t0'], xS0, xL0, muS, muL, thetaE, rho, n_outline,
             mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-            gamma=p.get('gamma'),
+            gamma=p.get('gamma'), scan_angle=scan_angle,
         )
 
     def __init__(self, t0, u0_amp, tE, thetaE, piS,
@@ -30210,9 +31328,8 @@ class FSPL_Limb_PhotParam1(FSPL_PhotParam1):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -30291,9 +31408,8 @@ class FSPL_Limb_PhotParam2(FSPL_PhotParam2):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -30381,9 +31497,8 @@ class FSPL_Limb_PhotAstromParam1(FSPL_PhotAstromParam1):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -30477,9 +31592,8 @@ class FSPL_Limb_PhotAstromParam2(FSPL_PhotAstromParam2):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -30761,17 +31875,95 @@ class FSBL(PSBL):
         """
         return np.asarray(cent, dtype=np.float64)
 
+    def get_all_arrays_resolved(self, t, filt_idx=0):
+        """
+        Branch-split per-image magnifications and positions (host, plotting).
+
+        Each image contour is labelled by the host contour integrator and
+        the light of positive and of negative parity is reported separately
+        (:mod:`bagle.fsbl_resolved`): a contour that crosses the critical
+        curve is split along it, and a ring image gives up the region inside
+        its critical loop to its inner (negative) image. The per-image
+        values sum to the totals of :meth:`get_all_arrays`. Not used in
+        fitting.
+
+        Parameters
+        ----------
+        t : array_like
+            Times in MJD.
+        filt_idx : int, optional
+            Index of the filter or data set.
+
+        Returns
+        -------
+        amps : ndarray, shape = [N_times, N_sources=1, 5]
+            Image magnifications, sorted by decreasing magnification; NaN
+            in unused slots.
+        positions : ndarray, shape = [N_times, N_sources=1, 5, [E, N]]
+            Light-weighted image positions in the frame of
+            :meth:`get_resolved_astrometry` (arcsec on the sky for
+            astrometric models, Einstein radii from the lens origin
+            otherwise); NaN in unused slots.
+        """
+        t = np.atleast_1d(np.asarray(t, dtype=float))
+        zeta_c, z1, z2, m1, m2, rho, shift = self._contour_frame(t, filt_idx)
+        gamma = float(self.limb_gamma(filt_idx))
+
+        # Per-image values in the midpoint frame of the contour integrals.
+        amps, pos, _parity, _outlines = fsbl_resolved.resolved_limb_images(
+            zeta_c, rho, z1, z2, m1, m2, n_init=self._contour_n_init(),
+            tol=self.amg_tol, max_pts=self.amg_max_pts, gamma=gamma,
+            n_ld=self.ld_n_nodes)
+
+        # Back to the lens-origin frame of get_u, then to the model frame
+        # one image slot at a time.
+        pos = pos + shift[:, None]
+        positions = np.full((t.size, 5, 2), np.nan)
+        for k in range(5):
+            cent = np.stack([pos[:, k].real, pos[:, k].imag], axis=-1)
+            positions[:, k] = self._image_frame(t, cent, filt_idx=filt_idx)
+
+        return amps[:, np.newaxis, :], positions[:, np.newaxis]
+
+    def get_resolved_amplification(self, t, filt_idx=0, amp_arr=None):
+        """
+        Magnification of each FSBL image (branch split).
+
+        Parameters
+        ----------
+        t : array_like
+            Times in MJD.
+        filt_idx : int, optional
+            Index of the filter or data set.
+        amp_arr : array_like, optional
+            Per-image magnifications from :meth:`get_all_arrays_resolved`;
+            returned as given.
+
+        Returns
+        -------
+        A : ndarray, shape = [N_times, N_sources=1, 5]
+            Image magnifications, sorted by decreasing magnification; NaN in
+            unused slots. They sum to :meth:`get_amplification`.
+        """
+        if amp_arr is not None:
+            return np.asarray(amp_arr, dtype=float)
+
+        amps, _positions = self.get_all_arrays_resolved(t, filt_idx=filt_idx)
+
+        return amps
+
     def get_resolved_astrometry(self, t, image_arr=None, amp_arr=None, filt_idx=0):
         """
-        Position of the combined FSBL source image.
+        Light-weighted position of each FSBL image (branch split).
 
         Parameters
         ----------
         t : array_like, shape = [N_times]
             Array of times to model.
         image_arr : array_like, optional
-            Complex images from :meth:`get_all_arrays`,
-            shape = [N_times, N_sources=1, 1].
+            Complex images from :meth:`get_all_arrays` (the combined image,
+            shape = [N_times, 1, 1]). When given, that combined position is
+            returned in the old layout instead of the per-image positions.
         amp_arr : array_like, optional
             Unused; accepted for API symmetry.
         filt_idx : int, optional
@@ -30779,17 +31971,19 @@ class FSBL(PSBL):
 
         Returns
         -------
-        model_pos : ndarray, shape = [N_times, N_sources=1, 1, [E, N]]
-            Arcsec on the sky for astrometric models; Einstein radii from
-            the lens origin otherwise.
+        model_pos : ndarray, shape = [N_times, N_sources=1, 5, [E, N]]
+            Per-image positions (same order as
+            :meth:`get_resolved_amplification`): arcsec on the sky for
+            astrometric models; Einstein radii from the lens origin
+            otherwise. NaN in unused slots.
         """
-        if image_arr is None:
-            image_arr, amp_arr = self.get_all_arrays(t, filt_idx=filt_idx)
+        if image_arr is not None:
+            # Combined image from get_all_arrays, split into [E, N].
+            return _complex_to_vec(image_arr)
 
-        # Split complex positions into [E, N].
-        model_pos = _complex_to_vec(image_arr)
+        _amps, positions = self.get_all_arrays_resolved(t, filt_idx=filt_idx)
 
-        return model_pos
+        return positions
 
     def get_u(self, t, filt_idx=0):
         """
@@ -31022,7 +32216,8 @@ class FSBL(PSBL):
 
         return zeta_c, z1, z2, m1, m2, rho, shift
 
-    def _image_outline(self, t, filt_idx=0, n_outline=None, adaptive=False):
+    def _image_outline(self, t, filt_idx=0, n_outline=None, adaptive=False,
+                       ordered=False):
         """
         Binary-lens images of points on the source limb (image outlines).
 
@@ -31043,6 +32238,10 @@ class FSBL(PSBL):
             Use the limb angles chosen by the adaptive contour integrator
             for each epoch. Those are also the outer-disk angles of the
             limb-darkened integral.
+        ordered : bool, optional
+            Return each image contour as an ordered closed outline (one
+            contour per slot, see Notes) instead of the raw roots at each
+            limb sample.
 
         Returns
         -------
@@ -31059,11 +32258,19 @@ class FSBL(PSBL):
 
         Notes
         -----
-        The five slots are unordered solver roots, not image identities: a
-        slot can jump between images from one limb sample to the next.
+        By default the five slots are unordered solver roots, not image
+        identities: a slot can jump between images from one limb sample to
+        the next. With ``ordered=True`` the layout is
+        ``z_out [N_times, 5, N_pts]`` with one closed image contour per slot
+        (largest contour first, from the adaptive limb sampling),
+        ``parity [N_times, 5, N_pts]`` per vertex, ``theta`` set to None and
+        ``counts [N_times, 5]`` vertices per contour.
         """
         zeta_c, z1, z2, m1, m2, rho, shift = self._contour_frame(t, filt_idx)
         n_times = zeta_c.size
+
+        if ordered:
+            return self._ordered_outlines(zeta_c, z1, z2, m1, m2, rho, shift)
 
         # Limb angles: the integrator's adaptive choice, or a uniform grid.
         if adaptive:
@@ -31098,6 +32305,59 @@ class FSBL(PSBL):
             parity[i, :n_i] = par
 
         return z_out, parity, theta, counts
+
+    def _ordered_outlines(self, zeta_c, z1, z2, m1, m2, rho, shift):
+        """
+        Ordered closed outline of each image contour (uniform source).
+
+        Parameters
+        ----------
+        zeta_c : ndarray, complex, shape (N_times,)
+            Source centres in the contour frame.
+        z1, z2 : ndarray, complex, shape (N_times,)
+            Lens positions in the contour frame.
+        m1, m2 : float
+            Lens mass fractions.
+        rho : float
+            Source radius.
+        shift : ndarray, complex, shape (N_times,)
+            Contour-frame origin relative to the lens origin of get_u.
+
+        Returns
+        -------
+        z_out : ndarray, complex, shape (N_times, 5, N_pts)
+            Contour vertices (lens-origin frame, Einstein radii), largest
+            contour first; NaN padding.
+        parity : ndarray, float, shape (N_times, 5, N_pts)
+            Parity of each vertex (0 in padding).
+        theta : None
+            Not defined for ordered outlines.
+        counts : ndarray of int, shape (N_times, 5)
+            Vertices per contour.
+        """
+        n_times = zeta_c.size
+        _amps, _pos, _par, outlines = fsbl_resolved.resolved_limb_images(
+            zeta_c, rho, z1, z2, m1, m2, n_init=self._contour_n_init(),
+            tol=self.amg_tol, max_pts=self.amg_max_pts)
+
+        # Largest contours first, at most five per epoch.
+        per_epoch = []
+        for i, outl in enumerate(outlines):
+            outl = sorted(outl, key=lambda o: -o['z'].size)[:5]
+            per_epoch.append(outl)
+        n_pts = max((o['z'].size for outl in per_epoch for o in outl), default=1)
+
+        z_out = np.full((n_times, 5, n_pts), np.nan + 1j * np.nan)
+        parity = np.zeros((n_times, 5, n_pts))
+        counts = np.zeros((n_times, 5), dtype=int)
+        for i, outl in enumerate(per_epoch):
+            for k, o in enumerate(outl):
+                n_k = o['z'].size
+                z_out[i, k, :n_k] = o['z'] + shift[i]
+                parity[i, k, :n_k] = o['parity']
+                counts[i, k] = n_k
+
+        return z_out, parity, None, counts
 
  
 class FSBL_Phot(FSBL, PSPL_Phot):
@@ -31599,7 +32859,7 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
 
 
     def get_resolved_shift_outline(self, t, filt_idx=0, n_outline=None,
-                                   adaptive=False):
+                                   adaptive=False, ordered=False):
         """
         Lensed-image outlines relative to the lens origin, in mas.
 
@@ -31616,6 +32876,9 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
             Number of uniform limb samples (ignored when ``adaptive``).
         adaptive : bool, optional
             Use the limb angles chosen by the adaptive contour integrator.
+        ordered : bool, optional
+            One ordered closed contour per image slot; the layout is then
+            ``(N_times, 5, N_pts, [E, N])`` (see :meth:`_image_outline`).
 
         Returns
         -------
@@ -31625,7 +32888,8 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
             image slots and limb padding.
         """
         z_out, _parity, _theta, _counts = self._image_outline(
-            t, filt_idx=filt_idx, n_outline=n_outline, adaptive=adaptive)
+            t, filt_idx=filt_idx, n_outline=n_outline, adaptive=adaptive,
+            ordered=ordered)
 
         # Einstein radii -> mas, East / North on the last axis.
         xSL_outline = np.stack([z_out.real, z_out.imag], axis=-1) * self.thetaE_amp
@@ -31633,7 +32897,8 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
         return xSL_outline
 
     def get_resolved_astrometry_outline(self, t, filt_idx=0, n_outline=None,
-                                        adaptive=False, return_all=False):
+                                        adaptive=False, return_all=False,
+                                        ordered=False):
         """
         Sky positions of the lensed-image outlines of the source limb.
 
@@ -31657,6 +32922,12 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
             For limb-darkened models these are the angles of the outer disk.
         return_all : bool, optional
             Also return the image parities, limb angles and sample counts.
+        ordered : bool, optional
+            Return one ordered, closed outline per image contour (for drawing
+            the images as curves). The layout is then
+            ``xS_outline (N_times, 5, N_pts, [E, N])``, largest contour
+            first, with NaN padding; ``parity (N_times, 5, N_pts)``,
+            ``theta`` None and ``counts (N_times, 5)``.
 
         Returns
         -------
@@ -31680,13 +32951,15 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
         z_out, parity, theta, counts = self._image_outline(
-            t, filt_idx=filt_idx, n_outline=n_outline, adaptive=adaptive)
+            t, filt_idx=filt_idx, n_outline=n_outline, adaptive=adaptive,
+            ordered=ordered)
 
         # Lens origin on the sky, shape [N_times, 2] (arcsec).
         xL0 = np.asarray(self.get_lens_origin_astrometry(t, filt_idx=filt_idx))
 
         # Einstein radii -> arcsec, offset from the lens origin.
-        # Shape of xS_outline: [N_times, N_pts, 5, 2].
+        # Shape of xS_outline: [N_times, N_pts, 5, 2] (or [N_times, 5,
+        # N_pts, 2] when ordered).
         xSL = np.stack([z_out.real, z_out.imag], axis=-1) * self.thetaE_amp * 1e-3
         xS_outline = xL0[:, np.newaxis, np.newaxis, :] + xSL
 
@@ -31805,10 +33078,11 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
 
         rs = self.get_source_astrometry_unlensed(t, filt_idx=filt_idx)  # position of source
         rl = self.get_lens_astrometry(t, filt_idx=filt_idx)  # position of lens
-        images = self.get_resolved_astrometry(t, filt_idx=filt_idx)  # positions of images
-        #print(images.shape)
-        plus = images[:, 0, :]  # plus image
-        minus = images[:, 1, :]  # minus image
+        # Per-image positions [N_times, 5, [E, N]], brightest first; the
+        # animation follows the two brightest images.
+        images = self.get_resolved_astrometry(t, filt_idx=filt_idx)[:, 0]
+        plus = images[:, 0, :]  # brightest image
+        minus = images[:, 1, :]  # second-brightest image
         #print(filt_idx)
         #C = self.get_centroid_shift(t, filt_idx=filt_idx)
         A = self.get_amplification(t)
@@ -31996,7 +33270,7 @@ class FSBL_PhotParam1(PSBL_PhotParam1):
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced FSBL photometry log-likelihood (``radiusS`` in Einstein radii).
 
@@ -32015,6 +33289,10 @@ class FSBL_PhotParam1(PSBL_PhotParam1):
         n_outline : int or None, optional
             Initial uniform limb samples per disk for the traced contour
             (static); ``None`` uses the kernel default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
 
         Returns
         -------
@@ -32040,7 +33318,7 @@ class FSBL_PhotParam1(PSBL_PhotParam1):
             parallax_vectors=parallax_vectors,
             piE_E=p['piE_E'], piE_N=p['piE_N'],
             gp_params=gp_params, fixed_jitter=fixed_jitter,
-            gamma=p.get('gamma'),
+            gamma=p.get('gamma'), k_contour=k_contour,
         )
 
     def __init__(self, t0, u0_amp, tE, piE_E, piE_N, q, sep, phi, radiusS,
@@ -32154,7 +33432,7 @@ class FSBL_PhotAstromParam1(PSPL_Param):
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced FSBL PhotAstrom photometry (``radiusS`` in arcsec).
 
@@ -32173,6 +33451,10 @@ class FSBL_PhotAstromParam1(PSPL_Param):
         n_outline : int or None, optional
             Initial uniform limb samples per disk for the traced contour
             (static); ``None`` uses the kernel default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
 
         Returns
         -------
@@ -32202,13 +33484,14 @@ class FSBL_PhotAstromParam1(PSPL_Param):
             parallax_vectors=parallax_vectors,
             piE_E=piE_E, piE_N=piE_N,
             gp_params=gp_params, fixed_jitter=fixed_jitter,
-            gamma=p.get('gamma'),
+            gamma=p.get('gamma'), k_contour=k_contour,
         )
 
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None, n_outline=None):
+                                  parallax_vectors=None, n_outline=None,
+                                  k_contour=None, scan_angle=None):
         """
         Traced FSBL PhotAstrom absolute astrometry (``radiusS`` in arcsec).
 
@@ -32228,6 +33511,14 @@ class FSBL_PhotAstromParam1(PSPL_Param):
         n_outline : int or None, optional
             Initial uniform limb samples per disk (static); ``None`` uses
             the kernel default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -32254,6 +33545,7 @@ class FSBL_PhotAstromParam1(PSPL_Param):
             rho, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
             piS=piS, piL=piL, gamma=p.get('gamma'), n_outline=n_outline,
+            k_contour=k_contour, scan_angle=scan_angle,
         )
 
     def __init__(self, mLp, mLs, t0, radiusS, xS0_E, xS0_N,
@@ -32400,7 +33692,7 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced orbiting-FSBL photometry log-likelihood.
 
@@ -32421,6 +33713,10 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
         n_outline : int or None, optional
             Initial uniform limb samples per disk; ``None`` uses the kernel
             default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
 
         Returns
         -------
@@ -32435,12 +33731,13 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
             t, *args, mag_src, b_sff, mag_obs, mag_err,
             parallax_vectors=parallax_vectors, piS=piS, piL=piL,
             gamma=p.get('gamma'), n_outline=n_outline, gp_params=gp_params,
-            fixed_jitter=fixed_jitter)
+            fixed_jitter=fixed_jitter, k_contour=k_contour)
 
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, mag_src=18.0, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None, n_outline=None):
+                                  parallax_vectors=None, n_outline=None,
+                                  k_contour=None, scan_angle=None):
         """
         Traced orbiting-FSBL absolute astrometry log-likelihood.
 
@@ -32458,6 +33755,14 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
         n_outline : int or None, optional
             Initial uniform limb samples per disk; ``None`` uses the kernel
             default.
+        k_contour : int or None, optional
+            FSBL contour-tier epochs (static). ``None`` integrates every
+            epoch; an int sends the hardest ``k_contour`` epochs to the
+            contour and the rest to the hexadecapole tier.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -32471,7 +33776,8 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
         return fsbl_log_likely_astrometry(
             t, *args, mag_src, b_sff, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
-            piS=piS, piL=piL, gamma=p.get('gamma'), n_outline=n_outline)
+            piS=piS, piL=piL, gamma=p.get('gamma'), n_outline=n_outline,
+            k_contour=k_contour, scan_angle=scan_angle)
 
 
 class FSBL_PhotAstrom_LinOrbs_Param1(_FSBLOrbitTracedParam1,
@@ -38148,7 +39454,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
     filt_param_usage = BSBL_PhotAstromParam1.filt_param_usage
 
     @classmethod
-    def _jax_bfsbl_args(cls, vec, parallax_vectors=None, n_outline=None):
+    def _jax_bfsbl_args(cls, vec, parallax_vectors=None, n_outline=None,
+                        k_contour=None):
         """
         Traced BFSBL Param1 forward-model arguments from a packed vector.
 
@@ -38160,6 +39467,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
             Precomputed parallax table (parallax classes only).
         n_outline : int or None, optional
             Initial limb samples per disk (static).
+        k_contour : int or None, optional
+            Contour-tier rows over both sources (static).
 
         Returns
         -------
@@ -38195,7 +39504,7 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
                 rho_pri, rho_sec)
         kw = dict(gamma_pri=p.get('gamma_pri'), gamma_sec=p.get('gamma_sec'),
                   parallax_vectors=parallax_vectors, piS=piS, piL=piL,
-                  n_outline=n_outline)
+                  n_outline=n_outline, k_contour=k_contour)
 
         return p, args, kw
 
@@ -38203,7 +39512,7 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
     def jax_log_likely_photometry(cls, vec, t, mag_obs, mag_err, b_sff,
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True,
-                                  n_outline=None):
+                                  n_outline=None, k_contour=None):
         """
         Traced BFSBL photometric log-likelihood.
 
@@ -38224,6 +39533,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
             GP likelihood inputs (unused by these classes).
         n_outline : int or None, optional
             Initial limb samples per disk (static).
+        k_contour : int or None, optional
+            Contour-tier rows over both sources (static).
 
         Returns
         -------
@@ -38232,7 +39543,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
         """
         from bagle.jax.bfs import bfsbl_log_likely_photometry
 
-        p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline)
+        p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline,
+                                          k_contour=k_contour)
 
         # Source magnitudes from the fitter tuple or the class vector.
         if isinstance(mag_src, (tuple, list)):
@@ -38247,7 +39559,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, dmag_Lp_Ls=None,
-                                  parallax_vectors=None, n_outline=None):
+                                  parallax_vectors=None, n_outline=None,
+                                  k_contour=None, scan_angle=None):
         """
         Traced BFSBL astrometric log-likelihood.
 
@@ -38267,6 +39580,12 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
             Precomputed parallax table (parallax classes only).
         n_outline : int or None, optional
             Initial limb samples per disk (static).
+        k_contour : int or None, optional
+            Contour-tier rows over both sources (static).
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -38275,13 +39594,14 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
         """
         from bagle.jax.bfs import bfsbl_log_likely_astrometry
 
-        p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline)
+        p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline,
+                                          k_contour=k_contour)
         if dmag_Lp_Ls is None:
             dmag_Lp_Ls = p['dmag_Lp_Ls']
 
         return bfsbl_log_likely_astrometry(
             t, *args, p['mag_src_pri'], p['mag_src_sec'], b_sff, x_obs, y_obs,
-            x_err, y_err, dmag_Lp_Ls=dmag_Lp_Ls, **kw)
+            x_err, y_err, dmag_Lp_Ls=dmag_Lp_Ls, **kw, scan_angle=scan_angle)
 
     def __init__(self, mLp, mLs, t0, xS0_E, xS0_N, beta, muL_E, muL_N, muS_E, muS_N, dL,
                  dS, sepL, alphaL, sepS, alphaS, mag_src_pri, mag_src_sec, b_sff,
@@ -39422,13 +40742,10 @@ class BFSPL(PSPL):
     flux-weighted sum of the two sources.
     """
 
-    # Adaptive limb sampling when |u| < 2 rho; see fspl_contour.
-    amg_tol = 1e-4
-    amg_n_init = 64
-    amg_max_pts = 2048
-
-    # Gauss-Legendre nodes per LD sub-interval; see ld_images_amps.
-    ld_n_nodes = 8
+    # Limb-darkening remainder disks per side of the limb-crossing kink
+    # (2 * ld_n_nodes + 1 limb sums per epoch); see
+    # bagle.fspl_contour.green_ld_images_amps.
+    ld_n_nodes = fspl_contour.LD_N_REM
 
     def limb_gamma_pri(self, filt_idx=0):
         """
@@ -39506,7 +40823,7 @@ class BFSPL(PSPL):
 
         return rad
 
-    def _bfspl_disk_images_amps(self, zeta_c, rho, gamma, disk_images_amps):
+    def _bfspl_disk_images_amps(self, zeta_c, rho, gamma, n_nodes):
         """
         Uniform or limb-darkened FSPL images for one binary source.
 
@@ -39518,25 +40835,27 @@ class BFSPL(PSPL):
             Source radius in Einstein radii.
         gamma : float
             Linear limb-darkening coefficient (0 = uniform).
-        disk_images_amps : callable
-            ``(zeta_rows, rho_rows) -> (images, amps)`` for uniform disks.
+        n_nodes : int
+            Limb nodes of each uniform-disk integral.
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
+            Image positions relative to the lens (Einstein radii).
         amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
+            Image magnifications ``[+, -]`` (branch split).
         """
+        # Uniform source: one disk per epoch.
         if gamma == 0:
-            return disk_images_amps(zeta_c, rho)
+            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
 
-        return fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk_images_amps,
-                                           n_ld=self.ld_n_nodes)
+        # Linear limb darkening: brightness-weighted sum over nested disks.
+        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+                                                 n_rem=self.ld_n_nodes)
 
-    def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline, use_amg):
+    def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline):
         """
-        Contour images and amplifications for one binary source.
+        Branch-split images and magnifications for one binary source.
 
         Parameters
         ----------
@@ -39547,37 +40866,25 @@ class BFSPL(PSPL):
         gamma : float
             Linear limb-darkening coefficient (Gamma law).
         n_outline : int
-            Uniform limb samples when not using the adaptive mesh.
-        use_amg : bool
-            If True, use error-controlled adaptive limb sampling.
+            Number of limb nodes of the disk integral.
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Plus / minus image centroids (Einstein radii, lens-relative).
+            Plus / minus image positions (Einstein radii, lens-relative).
         amps : ndarray, shape (N_times, 2)
-            Signed magnifications ``[+, -]``.
+            Image magnifications ``[+, -]`` (branch split).
         """
-        if use_amg:
-            def disk_images_amps(zeta_rows, rho_rows):
-                return fspl_contour.adaptive_limb_images_amps(
-                    zeta_rows, rho_rows, n_init=self.amg_n_init,
-                    tol=self.amg_tol, max_pts=self.amg_max_pts)
-        else:
-            def disk_images_amps(zeta_rows, rho_rows):
-                return fspl_contour.uniform_limb_images_amps(
-                    zeta_rows, rho_rows, n_outline)
-
-        return self._bfspl_disk_images_amps(zeta_c, rho, gamma,
-                                            disk_images_amps)
+        # Uniform or limb-darkened disks through the limb-integral kernel.
+        return self._bfspl_disk_images_amps(zeta_c, rho, gamma, n_outline)
 
     def get_all_arrays(self, t, filt_idx=0):
         """
         Image centroids and amplifications for both finite sources.
 
-        Each source uses the clustered-limb JAX kernel
-        (:func:`bagle.jax.fspl.fspl_images_amps`) at that source's
-        ``n_outline``. Limb darkening sums nested uniform disks inside
+        Each source uses the JAX limb-integral kernel
+        (:func:`bagle.jax.fspl.fspl_images_amps`) on that source's
+        ``n_outline`` limb nodes. Limb darkening sums nested uniform disks inside
         the kernel.
 
         Parameters
@@ -39594,7 +40901,7 @@ class BFSPL(PSPL):
             :meth:`get_resolved_astrometry`: arcsec on the sky for
             astrometric models, Einstein radii from the lens otherwise.
         amps : ndarray, shape (N_times, 2, 2)
-            Signed magnifications ``[source, image]``.
+            Branch-split magnifications ``[source, image]``.
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
         n_t = t.size
@@ -39608,10 +40915,10 @@ class BFSPL(PSPL):
         n_pri = self._bfspl_outline('pri')
         n_sec = self._bfspl_outline('sec')
 
-        # Same clustered limb the traced likelihood uses, per source.
+        # Same kernel the traced likelihood uses, per source.
         def _disk(u_rows, rho, gamma, n_out):
             """
-            One source through the clustered-limb kernel.
+            One source through the JAX limb-integral kernel.
 
             Parameters
             ----------
@@ -40013,8 +41320,9 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -40158,7 +41466,7 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff=1.0, parallax_vectors=None,
-                                  n_outline=50):
+                                  n_outline=50, scan_angle=None):
         """
         Traced BFSPL astrometric log-likelihood.
 
@@ -40175,6 +41483,10 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
             Precomputed parallax table (parallax classes only).
         n_outline : int, optional
             Static limb samples per disk.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -40197,7 +41509,7 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
             n_outline, p['mag_src_pri'], p['mag_src_sec'], b_sff, x_obs,
             y_obs, x_err, y_err, gamma_pri=g['gamma_pri'],
             gamma_sec=g['gamma_sec'], parallax_vectors=parallax_vectors,
-            piE_E=g['piE_E'], piE_N=g['piE_N'], piL=g['piL'])
+            piE_E=g['piE_E'], piE_N=g['piE_N'], piL=g['piL'], scan_angle=scan_angle)
 
     def __init__(self, mL, t0, beta, dL, dL_dS,
                  xS0_E, xS0_N,
@@ -41056,6 +42368,70 @@ class PSPL_PhotAstrom_Par_Param7(ModelClassABC,
 
 
 @inheritdocstring
+class PSPL_PhotAstrom_noPar_Param8(ModelClassABC,
+                                   PSPL_PhotAstrom,
+                                   PSPL_noParallax,
+                                   PSPL_PhotAstromParam8):
+    """
+    Microlensing params with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotAstromParam8``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotAstromParam8``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
+class PSPL_PhotAstrom_Par_Param8(ModelClassABC,
+                                 PSPL_PhotAstrom,
+                                 PSPL_Parallax,
+                                 PSPL_PhotAstromParam8):
+    """
+    Microlensing params with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotAstromParam8``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotAstromParam8``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
 class PSPL_Astrom_Par_Param4(ModelClassABC,
                              PSPL_Astrom,
                              PSPL_Parallax,
@@ -41126,6 +42502,69 @@ class PSPL_Phot_noPar_Param3(ModelClassABC,
         checkconflicts(self)
 
 
+@inheritdocstring
+class PSPL_Phot_noPar_Param4(ModelClassABC,
+                             PSPL_Phot,
+                             PSPL_noParallax,
+                             PSPL_PhotParam4):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotParam4``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotParam4``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
+class PSPL_Phot_noPar_Param5(ModelClassABC,
+                             PSPL_Phot,
+                             PSPL_noParallax,
+                             PSPL_PhotParam5):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base, and a
+    trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotParam5``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotParam5``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
 # PSPL_phot_parallax / PSPL_phot_multiphot_parallax
 @inheritdocstring
 class PSPL_Phot_Par_Param1(ModelClassABC,
@@ -41176,6 +42615,69 @@ class PSPL_Phot_Par_Param3(ModelClassABC,
         checkconflicts(self)
 
 
+@inheritdocstring
+class PSPL_Phot_Par_Param4(ModelClassABC,
+                           PSPL_Phot,
+                           PSPL_Parallax,
+                           PSPL_PhotParam4):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotParam4``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotParam4``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
+class PSPL_Phot_Par_Param5(ModelClassABC,
+                           PSPL_Phot,
+                           PSPL_Parallax,
+                           PSPL_PhotParam5):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base, and a
+    trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_PhotParam5``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_PhotParam5``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
 # PSPL Phot parallax with GP
 @inheritdocstring
 class PSPL_Phot_Par_GP_Param1(ModelClassABC,
@@ -41223,6 +42725,39 @@ class PSPL_Phot_Par_GP_Param2_2(ModelClassABC,
         super().__init__(*args, **kwargs)
         startbases(self)
         checkconflicts(self)
+
+
+@inheritdocstring
+class PSPL_Phot_Par_GP_Param5_2(ModelClassABC,
+                                PSPL_GP,
+                                PSPL_Phot,
+                                PSPL_Parallax,
+                                PSPL_GP_PhotParam5_2):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base, a
+    trajectory-relative u0_amp sign, and a GP (PSPL_GP_PhotParam2_2 style)
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``PSPL_GP_PhotParam5_2``.
+        **kwargs : dict
+            Keyword arguments for ``PSPL_GP_PhotParam5_2``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
 
 
 @inheritdocstring
@@ -42124,6 +43659,18 @@ class PSBL_Phot_Par_Param1(ModelClassABC,
                            PSBL_Phot,
                            PSBL_Parallax,
                            PSBL_PhotParam1):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+# PSBL_phot_parallax
+@inheritdocstring
+class PSBL_Phot_Par_Param2(ModelClassABC,
+                           PSBL_Phot,
+                           PSBL_Parallax,
+                           PSBL_PhotParam2):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         startbases(self)
@@ -43079,6 +44626,70 @@ class BSPL_PhotAstrom_Par_Param3(ModelClassABC,
         super().__init__(*args, **kwargs)
         startbases(self)
         checkconflicts(self)
+
+
+@inheritdocstring
+class BSPL_PhotAstrom_noPar_Param8(ModelClassABC,
+                                   BSPL_PhotAstrom,
+                                   BSPL_noParallax,
+                                   BSPL_PhotAstromParam8):
+    """
+    Static binary source with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``BSPL_PhotAstromParam8``.
+        **kwargs : dict
+            Keyword arguments for ``BSPL_PhotAstromParam8``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
+
+
+@inheritdocstring
+class BSPL_PhotAstrom_Par_Param8(ModelClassABC,
+                                 BSPL_PhotAstrom,
+                                 BSPL_Parallax,
+                                 BSPL_PhotAstromParam8):
+    """
+    Static binary source with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+
+    def __init__(self, *args, **kwargs):
+        """
+        Build the model and run the shared base checks.
+
+        Parameters
+        ----------
+        *args : tuple
+            Positional arguments for ``BSPL_PhotAstromParam8``.
+        **kwargs : dict
+            Keyword arguments for ``BSPL_PhotAstromParam8``.
+
+        Returns
+        -------
+        None
+        """
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+        return None
 
 
 # =====
@@ -45538,6 +47149,50 @@ def u0_hat_from_thetaE_hat(thetaE_hat, beta):
     return u0_hat
 
 
+def u0_hat_perp_from_thetaE_hat(thetaE_hat, beta):
+    """
+    Calculate the closest approach vector direction with the sign of
+    ``beta`` (or ``u0_amp``) defined relative to the trajectory.
+
+    Unlike :func:`u0_hat_from_thetaE_hat` (Gould 2004 convention,
+    ``u0_amp > 0`` means ``u0_E > 0``), the returned direction is
+    ``thetaE_hat`` rotated by -90 degrees in the (E, N) plane:
+
+    .. math::
+
+        \\hat{u}_0 = \\mathrm{sign}(\\beta)\\,(\\hat{\\theta}_{E,N},\\,-\\hat{\\theta}_{E,E})
+
+    This is continuous in the direction of ``thetaE_hat`` for a fixed
+    sign of ``beta``. The two conventions are related by
+    ``u0_amp_perp = u0_amp_gould * sign(thetaE_hat[1])``.
+
+    Parameters
+    ----------
+    thetaE_hat : array_like
+        Unit vector along the relative proper motion in (E, N), shape ``(2,)``.
+    beta : float
+        Signed impact parameter (mas or Einstein radii). Only the sign is used.
+
+    Returns
+    -------
+    u0_hat : numpy.ndarray
+        Unit vector, shape ``(2,)``, perpendicular to ``thetaE_hat``.
+
+    Notes
+    -----
+    Traced counterpart: :func:`bagle.jax_physics.u0_hat_perp_from_thetaE_hat_jax`.
+    """
+    thetaE_hat = np.asarray(thetaE_hat, dtype=float)
+
+    # beta > 0 is +1, otherwise -1 (same tie-break as model.py).
+    sign = 1.0 if beta > 0 else -1.0
+
+    # thetaE_hat rotated by -90 deg: (E, N) -> (N, -E).
+    u0_hat = sign * np.array([thetaE_hat[1], -thetaE_hat[0]])
+
+    return u0_hat
+
+
 def get_angular_einstein_radius(m, d1, d2):
     # given the mass of the lens and the distance to source/lens we can calculate the einstein radius
     a = (1.0 / (d1 * units.pc)) - (1.0 / (d2 * units.pc))
@@ -45575,434 +47230,6 @@ def get_uhat(thetaE_hat, beta):
         else:
             u0_hat[1] = np.abs(thetaE_hat[0])
     return u0_hat
-
-
-def get_einstein_time(theta, v, days):
-    # returns the einstein crossing time
-    return (theta / np.linalg.norm(v)) * days
-
-
-def get_thetas(source, lens):
-    # returns a list of the relative angular positions of the source relative to the lens
-    thetas = []
-    for i in range(len(source)):
-        thetas.append(source[i] - lens[i])
-    return np.array(thetas)
-
-
-def get_amplitudes(vectors):
-    # takes in a list of vectors and returns a list of the amplitudes of those vectors
-    amplitudes = []
-    for i in vectors:
-        amplitudes.append(np.linalg.norm(i, axis=1))
-    return np.array(amplitudes)
-
-
-def get_unit_vectors(vectors):
-    # takes in a list of a list vectors, outputs a list of a list unit vectors
-    unit_vectors = []
-    for i in vectors:
-        times = []
-        for j in i:
-            times.append(get_unit_vector(j))
-        unit_vectors.append(times)
-    return np.array(unit_vectors)
-
-
-def get_plus(amps, hats, pos, lens, radius):
-    # given the positions of the source returns the positions of the positive image
-    plus = []
-    for i in range(len(amps)):
-        times = []
-        for j in range(len(amps[0])):
-            times.append(((0.5 * (amps[i][j] + np.sqrt(
-                (amps[i][j]) ** 2 + 4 * radius ** 2)) * hats[i][j])) + lens[i])
-        plus.append(times)
-    return np.array(plus)
-
-
-def get_minus(amps, hats, pos, lens, radius):
-    # given the positions of the source returns the positions of the negative image
-    minus = []
-    for i in range(len(amps)):
-        times = []
-        for j in range(len(amps[0])):
-            times.append(((0.5 * (amps[i][j] - np.sqrt(
-                (amps[i][j]) ** 2 + 4 * radius ** 2)) * hats[i][j])) + lens[i])
-        minus.append(times)
-    return np.array(minus)
-
-
-def oned_int(centre, function1, function2, ymax, ymin, n, x, middle, centres):
-    integral = 0
-    hy = (ymax - ymin) / n
-    for i in range(n + 1):
-        sqdistance = (x - middle[0]) ** 2 + (i * hy + ymin - middle[1]) ** 2
-        mindistance = 10000
-        for j in range(len(centres)):
-            distance = (x - centres[j][0]) ** 2 + (
-                    i * hy + ymin - centres[j][1]) ** 2
-            if distance < mindistance:
-                mindistance = distance
-        if mindistance == sqdistance:
-            if i == 0 or i == n:
-                integral += hy / 2 * function1(
-                    function2([x, i * hy + ymin]) - centre)
-            else:
-                integral += hy * function1(
-                    function2([x, i * hy + ymin]) - centre)
-    return integral
-
-
-def twod_int(centre, function1, function2, xmax, xmin, ymax, ymin, nx, ny,
-             middle, centres):
-    integral = 0
-    hx = (xmax - xmin) / nx
-    for i in range(nx + 1):
-        x = i * hx
-        if i == 0 or i == nx:
-            integral += hx / 2 * oned_int(centre, function1, function2, ymax,
-                                          ymin, ny, xmin + x, middle, centres)
-        else:
-            integral += hx * oned_int(centre, function1, function2, ymax, ymin,
-                                      ny, xmin + x, middle, centres)
-    return integral
-
-
-def twod_cent_x_int(centre, function1, function2, xmax, xmin, ymax, ymin, nx,
-                    ny, middle, centres):
-    integral = 0
-    hx = (xmax - xmin) / nx
-    for i in range(nx + 1):
-        x = i * hx
-        if i == 0 or i == nx:
-            integral += hx / 2 * oned_x_int(centre, function1, function2, ymax,
-                                            ymin, ny, xmin + x, middle,
-                                            centres)
-        else:
-            integral += hx * oned_x_int(centre, function1, function2, ymax,
-                                        ymin, ny, xmin + x, middle, centres)
-    return integral
-
-
-def oned_x_int(centre, function1, function2, ymax, ymin, n, x, middle,
-               centres):
-    integral = 0
-    hy = (ymax - ymin) / n
-    for i in range(n + 1):
-        sqdistance = (x - middle[0]) ** 2 + (i * hy + ymin - middle[1]) ** 2
-        mindistance = 10000
-        for j in range(len(centres)):
-            distance = (x - centres[j][0]) ** 2 + (
-                    i * hy + ymin - centres[j][1]) ** 2
-            if distance < mindistance:
-                mindistance = distance
-        if mindistance == sqdistance:
-            if i == 0 or i == n:
-                integral += hy / 2 * x * function1(
-                    function2([x, i * hy + ymin]) - centre)
-            else:
-                integral += hy * x * function1(
-                    function2([x, i * hy + ymin]) - centre)
-    return integral
-
-
-def twod_cent_y_int(centre, function1, function2, xmax, xmin, ymax, ymin, nx,
-                    ny, middle, centres):
-    integral = 0
-    hx = (xmax - xmin) / nx
-    for i in range(nx + 1):
-        x = i * hx
-        if i == 0 or i == nx:
-            integral += hx / 2 * oned_y_int(centre, function1, function2, ymax,
-                                            ymin, ny, xmin + x, middle,
-                                            centres)
-        else:
-            integral += hx * oned_y_int(centre, function1, function2, ymax,
-                                        ymin, ny, xmin + x, middle, centres)
-    return integral
-
-
-def oned_y_int(centre, function1, function2, ymax, ymin, n, x, middle,
-               centres):
-    integral = 0
-    hy = (ymax - ymin) / n
-    for i in range(n + 1):
-        sqdistance = (x - middle[0]) ** 2 + (i * hy + ymin - middle[1]) ** 2
-        mindistance = 10000
-        for j in range(len(centres)):
-            distance = (x - centres[j][0]) ** 2 + (
-                    i * hy + ymin - centres[j][1]) ** 2
-            if distance < mindistance:
-                mindistance = distance
-        if mindistance == sqdistance:
-            if i == 0 or i == n:
-                integral += hy / 2 * (i * hy + ymin) * function1(
-                    function2([x, i * hy + ymin]) - centre)
-            else:
-                integral += hy * (i * hy + ymin) * function1(
-                    function2([x, i * hy + ymin]) - centre)
-    return integral
-
-
-def get_image(y0, m1, d, R):
-    """ Function to find the images of the star
-    
-    Parameters
-    ----------
-    y0:
-        position of the cente of the source star, in units of anguler Einstein radius
-    m1:
-        Mass of rightmost lens divided by the total mass
-    d:
-        separation of the lenses in angular Einstein radii
-    R:
-        angular radius of the source in angular Einstein radii
-    """
-    # print("y0 = (%f, %f), m1 = %f, d = %f\n" %(y0[0],y0[1],m1,d))
-    """ These 2 arrays give make up of the contour grid at each step of the iteration
-            n = the number of grid points (n x n) centred on each previously saved point at a given step of the iteration
-            precision = the radius of star whos images may be found with the resolution of grid at this step
-    """
-    n = (76, 5, 5, 5, 5, 5, 5, 5, 5, 5)
-    precision = (
-        0.9, 0.4, 0.04, 0.009, 0.0015, 0.0004, 0.00008, 0.00005, 0.00001)
-
-    def source(x, m1, d):
-        # Given an image point, this function tells you where the source is
-        y1 = x[0] - m1 * (x[0] - (1 - m1) * d) / (
-                (x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (1 - m1) * (
-                     x[0] + m1 * d) / ((x[0] + m1 * d) ** 2 + x[1] ** 2)
-        y2 = x[1] - m1 * (x[1]) / ((x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (
-                1 - m1) * (x[1]) / ((x[0] + m1 * d) ** 2 + x[1] ** 2)
-        return np.array([y1, y2])
-
-    """ This block creates an n[0] x n[0] grid from -3 to 3 in both coordinates, and saves all the image points that correspond to
-    source locations closer than precision[0] to the centre of the source
-    """
-    interesting_points = []
-    for i in range(n[0]):
-        for j in range(n[0]):
-            x = (-3 + i / (n[0] - 1) * 6, -3 + j / (n[0] - 1) * 6)
-            y = source(x, m1, d)
-            s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-            if np.sqrt(s2) < precision[0]:
-                interesting_points.append(x)
-    # Note that after this step, the distance between points on the contour grid is 6/(n[0]-1)
-    if 1.2 * R > precision[0]:
-        return np.array(interesting_points)
-
-    resolution = 6 / (n[0] - 1)
-    for i in range(len(precision) - 1):
-        image = []
-        resolution = resolution * 1 / (n[i + 1])
-        if 1.2 * R > precision[i + 1]:
-            for j in interesting_points:
-                for k in range(n[i + 1]):
-                    for l in range(n[i + 1]):
-                        x = (j[0] + (k - (n[i + 1] - 1) / 2) * resolution,
-                             j[1] + (l - (n[i + 1] - 1) / 2) * resolution)
-                        y = source(x, m1, d)
-                        s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-                        if np.sqrt(s2) < 1.1 * R:
-                            image.append(x)
-            return np.array(image)
-        else:
-            for j in interesting_points:
-                for k in range(n[i + 1]):
-                    for l in range(n[i + 1]):
-                        x = (j[0] + (k - (n[i + 1] - 1) / 2) * resolution,
-                             j[1] + (l - (n[i + 1] - 1) / 2) * resolution)
-                        y = source(x, m1, d)
-                        s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-                        if np.sqrt(s2) < precision[i + 1]:
-                            image.append(x)
-            interesting_points = image
-    return np.array(image)
-
-
-def cluster(image, R):
-    """Split the image points up into a number of clusters
-    
-    At first there are 10 clusters
-            1. The centre of each cluster are set to be equally
-                spaced out in angle, at a radius of 1
-            2. Each point is looped through and assigned to the
-                cluster with the closest centre
-            3. The centre of the clusters is set to be the mean
-                position of all the points in the cluster.
-                If a cluster has no points, then it's centre is set
-                to (100,100), effectively deleting the cluster
-            4. Each point is then reassigned to the nearest cluster
-    
-    Parameters
-    ----------
-    image:
-        a list of points, all of which are inside some image of the star
-    R:
-        radius of the star
-
-    """
-    no_of_clusters = 10
-    centres = []
-    clusters = []
-    cluster1 = []
-    cluster2 = []
-    cluster3 = []
-    cluster4 = []
-    cluster5 = []
-    cluster6 = []
-    cluster7 = []
-    cluster8 = []
-    cluster9 = []
-    cluster10 = []
-    for i in range(no_of_clusters):
-        centres.append((np.cos(i * 2 * np.pi / no_of_clusters),
-                        np.sin(i * 2 * np.pi / no_of_clusters)))
-    loops = 0
-    total = 0
-    while loops < 2:
-        changed = False
-        for point in image:
-            shortestsqdistance = 10000000
-            shortestindex = 0
-            for j in range(len(centres)):
-                distance = (point[0] - centres[j][0]) ** 2 + (
-                        point[1] - centres[j][1]) ** 2
-                if distance < shortestsqdistance:
-                    shortestsqdistance = distance
-                    shortestindex = j
-            if shortestindex == 0:
-                cluster1.append(point)
-            elif shortestindex == 1:
-                cluster2.append(point)
-            elif shortestindex == 2:
-                cluster3.append(point)
-            elif shortestindex == 3:
-                cluster4.append(point)
-            elif shortestindex == 4:
-                cluster5.append(point)
-            elif shortestindex == 5:
-                cluster6.append(point)
-            elif shortestindex == 6:
-                cluster7.append(point)
-            elif shortestindex == 7:
-                cluster8.append(point)
-            elif shortestindex == 8:
-                cluster9.append(point)
-            elif shortestindex == 9:
-                cluster10.append(point)
-        cluster1 = np.array(cluster1)
-        cluster2 = np.array(cluster2)
-        cluster3 = np.array(cluster3)
-        cluster4 = np.array(cluster4)
-        cluster5 = np.array(cluster5)
-        cluster6 = np.array(cluster6)
-        cluster7 = np.array(cluster7)
-        cluster8 = np.array(cluster8)
-        cluster9 = np.array(cluster9)
-        cluster10 = np.array(cluster10)
-        clusters = []
-        clusters.append(cluster1)
-        clusters.append(cluster2)
-        clusters.append(cluster3)
-        clusters.append(cluster4)
-        clusters.append(cluster5)
-        clusters.append(cluster6)
-        clusters.append(cluster7)
-        clusters.append(cluster8)
-        clusters.append(cluster9)
-        clusters.append(cluster10)
-        centres = []
-        for k in range(no_of_clusters):
-            if len(clusters[k]) != 0:
-                centres.append((sum(clusters[k][:, 0]) / len(clusters[k]),
-                                sum(clusters[k][:, 1]) / len(clusters[k])))
-            else:
-                centres.append((100, 100))
-        if loops < 1:
-            cluster1 = []
-            cluster2 = []
-            cluster3 = []
-            cluster4 = []
-            cluster5 = []
-            cluster6 = []
-            cluster7 = []
-            cluster8 = []
-            cluster9 = []
-            cluster10 = []
-            loops += 1
-        else:
-            if changed == False and total < 10:
-                """Now if the maximum distance from a point in a cluster to the centre of the cluster is either greater than 3
-                standard deviations, or 25 R, then it creates a new cluster centre on the further point, and goes back through
-                the loop again.
-                """
-                for k in range(no_of_clusters):
-                    maxdistance = 0
-                    maxindex = 0
-                    totalsqdistance = 0
-                    std = 0
-                    if len(clusters[k]) > 1:
-                        for i in range(len(clusters[k])):
-                            distance = (centres[k][0] - clusters[k][i][
-                                0]) ** 2 + (centres[k][1] - clusters[k][i][
-                                1]) ** 2
-                            totalsqdistance += distance
-                            if np.sqrt(distance) > maxdistance:
-                                maxdistance = np.sqrt(distance)
-                                maxindex = i
-                        std = np.sqrt(totalsqdistance / (len(clusters[k]) - 1))
-                        if maxdistance > 3 * std:
-                            done = False
-                            for j in range(5):
-                                if centres[j][0] == 100 and done == False:
-                                    centres[j] = clusters[k][maxindex]
-                                    done = True
-                                    cluster1 = []
-                                    cluster2 = []
-                                    cluster3 = []
-                                    cluster4 = []
-                                    cluster5 = []
-                                    cluster6 = []
-                                    cluster7 = []
-                                    cluster8 = []
-                                    cluster9 = []
-                                    cluster10 = []
-                                    loops -= 1
-                                    changed = True
-
-            if changed == False and total < 8:
-                """Now if 2 clusters are too close together, it makes them one cluster assuming this to be 1 image,
-                    and goes through the loop again
-                        However, if an infinite loop is found where at cluster is continually broken up then merged
-                        together (c.f paper), the total < 8 here, when compared with the total < 10 on the previous step
-                        ensure that the algorithm errs on the side of splitting them up.
-                """
-                for k in range(no_of_clusters):
-                    for j in range(no_of_clusters - k - 1):
-                        if np.sqrt((centres[k][0] - centres[j + k + 1][
-                            0]) ** 2 + (centres[k][1] - centres[j + k + 1][
-                            1]) ** 2) < 0.4 and (
-                                centres[k][0] and centres[j + k + 1][
-                            0]) != 100:
-                            centres[k] = (100, 100)
-                            cluster1 = []
-                            cluster2 = []
-                            cluster3 = []
-                            cluster4 = []
-                            cluster5 = []
-                            cluster6 = []
-                            cluster7 = []
-                            cluster8 = []
-                            cluster9 = []
-                            cluster10 = []
-                            loops -= 1
-                            changed = True
-
-            loops += 1
-            total += 1
-    return (np.array(clusters), np.array(centres))
 
 
 # Keplerian PSBL / FSBL likelihoods. The descriptor is copied so ``cls`` is
@@ -46072,7 +47299,7 @@ for _bfsbl_name, _bfsbl_cls in list(globals().items()):
         _bfsbl_cls.jax_log_likely_astrometry = _bfsbl_ast
 
 
-# Reduced PSPL PhotAstrom (Param4, Param5, Param6, Param7) and Astrom Param4.
+# Reduced PSPL PhotAstrom (Param4 to Param8) and Astrom Param4.
 from bagle.jax.pspl_reduced import _PSPLGeoLnL, _PSPLReducedLnL
 
 _pspl_phot = _PSPLReducedLnL.__dict__['jax_log_likely_photometry']
@@ -46091,7 +47318,7 @@ for _pspl_name, _pspl_cls in list(globals().items()):
     if not _pspl_name.startswith('PSPL_PhotAstrom'):
         continue
     if not any(tag in _pspl_name for tag in (
-            'Param4', 'Param5', 'Param6', 'Param7')):
+            'Param4', 'Param5', 'Param6', 'Param7', 'Param8')):
         continue
     if 'geoproj' in _pspl_name:
         _pspl_cls.jax_log_likely_photometry = _pspl_geo_phot
@@ -46116,7 +47343,37 @@ for _pstl_name in ('PSTL_PhotAstromParam2', 'PSTL_PhotAstromParam3'):
     _pstl_cls.jax_log_likely_astrometry = _pstl_ast
 
 
-# PSBL GP Param2 only. The other reduced PSBL classes stay unregistered.
+# PSBL and FSBL parameterizations that had no traced likelihood.
+# Keplerian classes and Param1 already define their own methods.
+from bagle.jax.psbl_frames import _PSBLFrameLnL
+
+_frame_phot = _PSBLFrameLnL.__dict__['jax_log_likely_photometry']
+_frame_ast = _PSBLFrameLnL.__dict__['jax_log_likely_astrometry']
+for _frame_name, _frame_cls in list(globals().items()):
+    if not isinstance(_frame_cls, type):
+        continue
+    if not (_frame_name.startswith('PSBL_PhotAstrom')
+            or _frame_name.startswith('FSBL_PhotAstrom')
+            or _frame_name.startswith('FSBL_Limb_PhotAstrom')):
+        continue
+    if '_Par_' not in _frame_name and '_noPar_' not in _frame_name:
+        continue
+    if 'CircOrbs' in _frame_name or 'EllOrbs' in _frame_name:
+        continue
+    if 'GP' in _frame_name:
+        continue
+    if any('jax_log_likely_photometry' in _base.__dict__
+           for _base in _frame_cls.__mro__):
+        continue
+    _frame_names = getattr(_frame_cls, 'fitter_param_names', None)
+    if not _frame_names:
+        continue
+    _frame_cls.jax_log_likely_photometry = _frame_phot
+    if 'dmag_Lp_Ls' in _frame_names:
+        _frame_cls.jax_log_likely_astrometry = _frame_ast
+
+
+# PSBL GP Param2 uses the reduced GP kernel, not the frame kernel above.
 from bagle.jax.psbl_reduced import _PSBLReducedLnL
 
 _psbl_gp_phot = _PSBLReducedLnL.__dict__['jax_log_likely_photometry']

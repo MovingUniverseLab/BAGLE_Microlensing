@@ -132,6 +132,7 @@ Point source, point lens, astrometry only
 Point source, binary lens, photometry only
 ------------------------------------------
     - :class:`PSBL_Phot_Par_Param1`
+    - :class:`PSBL_Phot_Par_Param2`
     - :class:`PSBL_Phot_noPar_Param1`
     - :class:`PSBL_Phot_Par_GP_Param1`
     - :class:`PSBL_Phot_noPar_GP_Param1`
@@ -1162,7 +1163,8 @@ class PSPL(ABC):
         return chi2
 
 
-    def get_chi2_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=0):
+    def get_chi2_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs,
+                filt_idx=0, scan_angle=None):
         """
         Get the chi^2 value for this model given input astrometry data and
         uncertainties for the specified astrometric data set.
@@ -1185,6 +1187,8 @@ class PSPL(ABC):
             Length must match t.
         filt_idx : int, optional
             The index of the astrometric filter or data set.
+        scan_angle : array_like, optional
+            Angle that determines transformation between RA, Dec and 1-d astrometry.
 
         Returns
         -------
@@ -1193,9 +1197,19 @@ class PSPL(ABC):
 
         """
         pos_model = self.get_astrometry(t, filt_idx=filt_idx)
-        chi2_x = ((x_obs - pos_model[:, 0]) / x_err_obs) ** 2
-        chi2_y = ((y_obs - pos_model[:, 1]) / y_err_obs) ** 2
-
+        
+        if y_obs is not None:
+            chi2_x = ((x_obs - pos_model[:, 0]) / x_err_obs) ** 2
+            chi2_y = ((y_obs - pos_model[:, 1]) / y_err_obs) ** 2
+        else:
+            x_mod_scan, y_mod_scan = fc.convert_astrometry_to_scan_frame(
+                    pos_model[:,0], pos_model[:,1],
+                    scan_angle)
+            chi2_x = ((x_obs - x_mod_scan) / x_err_obs) ** 2
+            chi2_y = np.zeros_like(chi2_x)
+            if y_obs is not None:
+                chi2_y = ((y_obs - y_mod_scan) / y_err_obs) ** 2
+            
         chi2 = chi2_x + chi2_y
 
         return chi2
@@ -1287,7 +1301,8 @@ class PSPL(ABC):
         return lnL.sum()
 
 
-    def log_likely_astrometry_each(self, t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=0):
+    def log_likely_astrometry_each(self, t, x_obs, y_obs, x_err_obs, y_err_obs,
+            filt_idx=0, scan_angle=None):
         """
         Get the natural log of the likelihood for the input astrometric data in the
         specified filter or data sets. Note, this function eturns a list and it
@@ -1311,6 +1326,8 @@ class PSPL(ABC):
             Length must match t.
         filt_idx : int, optional
             Index of the astrometric filter or data set.
+        scan_angle : array_like, optional
+            Angle that determines transformation between RA, Dec and 1-d astrometry.
 
         Returns
         -------
@@ -1318,17 +1335,22 @@ class PSPL(ABC):
             List of ln(likelihood) for each astrometric measurement.
 
         """
-        chi2_xy = self.get_chi2_astrometry(t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=filt_idx)
+        chi2_xy = self.get_chi2_astrometry(t, x_obs, y_obs, x_err_obs, y_err_obs,
+                                    filt_idx=filt_idx, scan_angle=scan_angle)
 
         lnL_const_x = self.get_lnL_constant(x_err_obs)
-        lnL_const_y = self.get_lnL_constant(y_err_obs)
+        if y_obs is not None:
+            lnL_const_y = self.get_lnL_constant(y_err_obs)
+        else:
+            lnL_const_y = 0
 
         lnL = (-0.5 * chi2_xy) + lnL_const_x + lnL_const_y
 
         return lnL
 
 
-    def log_likely_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=0):
+    def log_likely_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs,
+            filt_idx=0, scan_angle=None):
         """
         Get the natural log of the likelihood for the input astrometric data in the
         specified filter or data sets. Note, this function eturns a list and it
@@ -1352,6 +1374,8 @@ class PSPL(ABC):
             Length must match t.
         filt_idx : int, optional
             Index of the astrometric filter or data set.
+        scan_angle : array_like, optional
+            Angle that determines transformation between RA, Dec and 1-d astrometry.
 
         Returns
         -------
@@ -1360,7 +1384,8 @@ class PSPL(ABC):
 
         """
         lnL = self.log_likely_astrometry_each(t, x_obs, y_obs, x_err_obs, y_err_obs,
-                                              filt_idx=filt_idx)
+                                              filt_idx=filt_idx,
+                                              scan_angle=scan_angle)
 
         return lnL.sum()
 
@@ -1706,7 +1731,8 @@ class PSPL_Phot(PSPL):
             "Astrometry is not supported on this object: " +
             str(self.__class__))
 
-    def log_likely_astrometry(self, t, x, y, xerr, yerr, filt_idx=0):
+    def log_likely_astrometry(self, t, x, y, xerr, yerr, filt_idx=0,
+                              scan_angle=None):
         raise RuntimeError(
             "Astrometry is not supported on this object: " +
             str(self.__class__))
@@ -3406,6 +3432,181 @@ class PSPL_PhotParam3(PSPL_Param):
 
         return
 
+
+class PSPL_PhotParam4(PSPL_Param):
+    """
+    Point source point lens model for microlensing photometry only.
+
+    Photometry-only counterpart of :class:`PSPL_PhotAstromParam7`.
+    Same as :class:`PSPL_PhotParam2` except the microlensing parallax is
+    sampled as an amplitude and direction,
+    :math:`\\log_{10}\\pi_E` and :math:`\\phi_{\\mu_\\mathrm{rel}}`,
+    instead of Cartesian :math:`(\\pi_{E,E},\\pi_{E,N})`.
+
+    :math:`\\phi_{\\mu_\\mathrm{rel}}` is the angle of
+    :math:`\\vec{\\mu}_\\mathrm{rel}` (and of :math:`\\vec{\\pi}_E`)
+    in degrees East of North, so
+
+    .. math::
+
+        (\\pi_{E,E},\\,\\pi_{E,N})
+        = 10^{\\log_{10}\\pi_E}\\,(\\sin\\phi,\\,\\cos\\phi).
+
+    Attributes
+    ----------
+    t0 : float
+        Time (MJD.DDD) of closest projected approach between source and lens
+        as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and source on the plane of the
+        sky at closest approach in units of thetaE. Positive when
+        u0_hat[0] > 0; negative when u0_hat[0] < 0.
+    tE : float
+        Einstein crossing time (days).
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    b_sff : numpy array or list
+        Source flux fraction for each filter,
+        :math:`b_\\mathrm{sff} = f_S / (f_S + f_L + f_N)`.
+    mag_base : numpy array or list
+        Baseline magnitude for each photometric filter.
+
+    Notes
+    -----
+
+    .. note:: Required parameters if calculating with parallax
+
+        * raL: Right ascension of the lens in decimal degrees.
+        * decL: Declination of the lens in decimal degrees.
+        * obsLocation: The observers location for each photometric
+                       dataset (def=['earth']) such as 'jwst' or 'spitzer'.
+                       Can be a single string if all observer locations are
+                       identical. Otherwise, array of same length as mag_base
+                       or b_sff (e.g. other photometric parameters).
+    """
+    fitter_param_names = ['t0', 'u0_amp', 'tE', 'log10_piE', 'phi_muRel',
+                          'b_sff', 'mag_base']
+    filt_param_names = ['b_sff', 'mag_base']
+    filt_param_usage = ['both', 'phot']
+    additional_param_names = ['piE_E', 'piE_N', 'mag_src']
+
+    paramAstromFlag = False
+    paramPhotFlag = True
+
+    def __init__(self, t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth'):
+        self.t0 = t0
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.log10_piE = log10_piE
+        self.phi_muRel = phi_muRel  # degrees
+        self.b_sff = b_sff
+        self.mag_base = mag_base
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+
+        # Must call after setting parameters.
+        # This checks for proper parameter formatting.
+        super().__init__()
+
+        # Derived quantities
+        self.phi_muRel_rad = np.deg2rad(phi_muRel)
+        self.piE_amp = 10 ** log10_piE
+        self.piE = self.piE_amp * np.array([np.sin(self.phi_muRel_rad),
+                                            np.cos(self.phi_muRel_rad)])
+        self.piE_E, self.piE_N = self.piE
+
+        self.mag_src = self.mag_base - 2.5 * np.log10(self.b_sff)
+
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+
+        # Sign convention same as Gould 2004 / PSPL_PhotParam2:
+        # u0_amp > 0 means u0_E > 0; u0_amp < 0 means u0_E < 0.
+        self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        return
+
+
+class PSPL_PhotParam5(PSPL_PhotParam4):
+    """
+    Point source point lens model for microlensing photometry only.
+
+    Same as :class:`PSPL_PhotParam4` except for the sign convention on
+    ``u0_amp``. Here the sign is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}` rather than relative to East, so
+
+    .. math::
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The closest-approach vector is
+    :math:`\\hat{\\theta}_E` rotated by -90 degrees in the (E, N) plane,
+    which is continuous in :math:`\\phi_{\\mu_\\mathrm{rel}}` for a fixed
+    ``u0_amp``. The Gould 2004 convention used by :class:`PSPL_PhotParam4`
+    (``u0_amp > 0`` means ``u0_E > 0``) flips the side of the trajectory
+    at :math:`\\phi = 90` and :math:`270` degrees, which splits continuous
+    posteriors into separate islands in (``u0_amp``, ``phi_muRel``).
+
+    The two conventions are related by
+
+    .. math::
+
+        u_{0,\\mathrm{amp}}^{\\mathrm{Param5}}
+        = u_{0,\\mathrm{amp}}^{\\mathrm{Param4}}\\,\\mathrm{sign}(\\cos\\phi).
+
+    Attributes
+    ----------
+    t0 : float
+        Time (MJD.DDD) of closest projected approach between source and lens
+        as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and source on the plane of the
+        sky at closest approach in units of thetaE. Positive when the
+        source lies along :math:`(\\cos\\phi, -\\sin\\phi)` from the lens;
+        negative when it lies along :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    b_sff : numpy array or list
+        Source flux fraction for each filter,
+        :math:`b_\\mathrm{sff} = f_S / (f_S + f_L + f_N)`.
+    mag_base : numpy array or list
+        Baseline magnitude for each photometric filter.
+
+    Notes
+    -----
+
+    .. note:: Required parameters if calculating with parallax
+
+        * raL: Right ascension of the lens in decimal degrees.
+        * decL: Declination of the lens in decimal degrees.
+        * obsLocation: The observers location for each photometric
+                       dataset (def=['earth']) such as 'jwst' or 'spitzer'.
+                       Can be a single string if all observer locations are
+                       identical. Otherwise, array of same length as mag_base
+                       or b_sff (e.g. other photometric parameters).
+    """
+
+    def __init__(self, t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth'):
+        super().__init__(t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                         raL=raL, decL=decL, obsLocation=obsLocation)
+
+        # Replace the Gould 2004 u0 direction with the trajectory-relative one.
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        return
+
+
 class PSPL_PhotParam1_geoproj(PSPL_PhotParam1):
     fitter_param_names = [
         't0_geotr',
@@ -5089,6 +5290,105 @@ class PSPL_PhotAstromParam7(PSPL_Param):
         return
 
 
+class PSPL_PhotAstromParam8(PSPL_PhotAstromParam7):
+    """
+    Point Source Point Lens model for photometry and astrometry.
+
+    Same as :class:`PSPL_PhotAstromParam7` except for the sign convention on
+    ``u0_amp``. Here the sign is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}` rather than relative to East, so
+
+    .. math::
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The closest-approach vector is
+    :math:`\\hat{\\theta}_E` rotated by -90 degrees in the (E, N) plane,
+    which is continuous in :math:`\\phi_{\\mu_\\mathrm{rel}}` for a fixed
+    ``u0_amp``. The Gould 2004 convention used by
+    :class:`PSPL_PhotAstromParam7` (``u0_amp > 0`` means ``u0_E > 0``)
+    flips the side of the trajectory at :math:`\\phi = 90` and :math:`270`
+    degrees, which splits continuous posteriors into separate islands in
+    (``u0_amp``, ``phi_muRel``).
+
+    The two conventions are related by
+
+    .. math::
+
+        u_{0,\\mathrm{amp}}^{\\mathrm{Param8}}
+        = u_{0,\\mathrm{amp}}^{\\mathrm{Param7}}\\,\\mathrm{sign}(\\cos\\phi).
+
+    Attributes
+    ----------
+    t0 : float
+        Time of photometric peak, as seen from Earth (MJD.DDD)
+    u0_amp : float
+        Angular distance between the source and the geometric center of
+        the lens on the plane of the sky at closest approach in units of
+        thetaE. Positive when the source lies along
+        :math:`(\\cos\\phi, -\\sin\\phi)` from the lens; negative when it
+        lies along :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_thetaE : float
+        log10 of the Einstein radius in mas.
+    piS : float
+        Source parallax (mas).
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    xS0_E : array_like
+        R.A. of source position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    xS0_N : array_like
+        Dec. of source position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    muS_E : float
+        RA source proper motion (mas/yr).
+    muS_N : float
+        Dec source proper motion (mas/yr).
+    b_sff : numpy array or list
+        Source flux fraction for each filter,
+        :math:`b_\\mathrm{sff} = f_S / (f_S + f_L + f_N)`.
+    mag_base : numpy array or list
+        Baseline magnitude for each photometric filter.
+
+    Notes
+    -----
+
+    .. note:: Required parameters if calculating with parallax
+
+        * raL: Right ascension of the lens in decimal degrees.
+        * decL: Declination of the lens in decimal degrees.
+        * obsLocation: The observers location for each photometric
+                       dataset (def=['earth']) such as 'jwst' or 'spitzer'.
+    """
+
+    def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
+                 log10_piE, phi_muRel,
+                 xS0_E, xS0_N,
+                 muS_E, muS_N,
+                 b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth'):
+        super().__init__(t0, u0_amp, tE, log10_thetaE, piS,
+                         log10_piE, phi_muRel,
+                         xS0_E, xS0_N,
+                         muS_E, muS_N,
+                         b_sff, mag_base,
+                         raL=raL, decL=decL, obsLocation=obsLocation)
+
+        # Replace the Gould 2004 u0 direction with the trajectory-relative one,
+        # then redo the lens position that depends on it.
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
+        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+
+        return
+
+
 class PSPL_GP_PhotParam1(PSPL_PhotParam1):
     # Optional data-set specific parameters -- handled as dictionaries
     # (with keys on the filter index). Not ever data-set needs these.
@@ -5350,6 +5650,47 @@ class PSPL_GP_PhotParam3(PSPL_PhotParam3):
 
         super().__init__(t0, u0_amp, log_tE, log_piE, phi_muRel, b_sff, mag_base,
                          raL=raL, decL=decL, obsLocation=obsLocation)
+
+        # Setup a useful "use_phot_gp" flag.
+        self.use_gp_phot = np.zeros(len(self.b_sff), dtype='bool')
+        for key in self.gp_log_sigma.keys():
+            self.use_gp_phot[key] = True
+
+        return
+
+
+class PSPL_GP_PhotParam5_2(PSPL_PhotParam5):
+    """
+    Same as :class:`PSPL_PhotParam5` (log10_piE, phi_muRel, mag_base, and a
+    trajectory-relative u0_amp sign) with the Gaussian process
+    parametrization of :class:`PSPL_GP_PhotParam2_2`.
+
+    The GP parameters are optional and data-set specific, passed as
+    dictionaries keyed on the photometric filter index. Only data-sets
+    included in the dictionaries use a GP.
+    """
+    phot_optional_param_names = ['gp_log_sigma', 'gp_rho', 'gp_log_omega04_S0', 'gp_log_omega0']
+    additional_param_names = PSPL_PhotParam5.additional_param_names + ['gp_log_rho', 'gp_log_S0']
+
+    def __init__(self, t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                 gp_log_sigma, gp_rho, gp_log_omega04_S0, gp_log_omega0,
+                 raL=None, decL=None, obsLocation='earth'):
+
+        self.gp_log_sigma = gp_log_sigma
+        self.gp_rho = gp_rho
+        self.gp_log_omega04_S0 = gp_log_omega04_S0
+        self.gp_log_omega0 = gp_log_omega0
+
+        super().__init__(t0, u0_amp, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                         raL=raL, decL=decL, obsLocation=obsLocation)
+
+        self.gp_log_rho = {}
+        for key, val in self.gp_rho.items():
+            self.gp_log_rho[key] = np.log(val)
+
+        self.gp_log_S0 = {}
+        for key, val in self.gp_log_omega04_S0.items():
+            self.gp_log_S0[key] = self.gp_log_omega04_S0[key] - 4 * self.gp_log_omega0[key]
 
         # Setup a useful "use_phot_gp" flag.
         self.use_gp_phot = np.zeros(len(self.b_sff), dtype='bool')
@@ -13463,6 +13804,136 @@ class PSBL_PhotParam1(PSPL_Param):
         return
 
 
+class PSBL_PhotParam2(PSPL_Param):
+    """
+    Point source binary lens, photometry only.
+
+    Photometry-only analog of PSBL_PhotAstromParam3: the binary axis angle
+    is measured East of North (``alpha``) and the baseline magnitude
+    (``mag_base``) is fit instead of the source magnitude. Separation is in
+    units of thetaE since photometry alone does not constrain thetaE.
+    Note that this is a STATIC binary lens, i.e. there is no orbital motion.
+
+    Attributes
+    ----------
+    t0: float
+        Time (MJD.DDD) of closest projected approach between the source and
+        the geometric center of the lens system as seen in Solar System
+        barycentric coordinates.
+    u0_amp: float
+        Angular distance between the source and the GEOMETRIC center of the
+        lenses on the plane of the sky at closest approach in units of
+        thetaE. It can be
+          * positive (u0_amp > 0 when u0_hat[0] > 0) or
+          * negative (u0_amp < 0 when u0_hat[0] < 0).
+    tE: float
+        Einstein crossing time based on the system mass. [MJD]
+    piE_E: float
+        The microlensing parallax in the East direction in units of thetaE
+    piE_N: float
+        The microlensing parallax in the North direction in units of thetaE
+    q: float
+        Mass ratio (M2 / M1)
+    sep: float
+        Angular separation of the two lenses in units of thetaE where
+        thetaE is defined with the total binary mass.
+    alpha: float
+        Angle made between the binary axis (pointing to the primary) and
+        North; measured in degrees East of North.
+    b_sff: array or list
+        The ratio of the source flux to the total (source + neighbors + lens)
+        :math:`b_sff = f_S / (f_S + f_L + f_N)`. This must be passed in as a list or
+        array, with one entry for each photometric filter.
+    mag_base: array or list
+        Photometric magnitude of the base. This must be passed in as a
+        list or array, with one entry for each photometric filter.
+    raL: float, optional
+        Right ascension of the lens in decimal degrees.
+    decL: float, optional
+        Declination of the lens in decimal degrees.
+    obsLocation: str or list[str], optional
+        The observers location for each photometric dataset (def=['earth'])
+    root_tol : float
+        Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
+    """
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'piE_E',
+        'piE_N',
+        'q',
+        'sep',
+        'alpha',
+        'b_sff',
+        'mag_base',
+    ]
+    filt_param_names = ['b_sff', 'mag_base']
+    filt_param_usage = ['both', 'phot']
+    additional_param_names = ['phi', 'mag_src']
+
+    paramAstromFlag = False
+    paramPhotFlag = True
+    orbitFlag = False
+
+    def __init__(self, t0, u0_amp, tE, piE_E, piE_N, q, sep, alpha,
+                 b_sff, mag_base,
+                 raL=None, decL=None, obsLocation='earth', root_tol=1e-8):
+        self.t0 = t0
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.piE = np.array([piE_E, piE_N])
+        self.q = q
+        self.sep = sep
+        self.alpha = alpha
+        self.b_sff = b_sff
+        self.mag_base = mag_base
+
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+        self.root_tol = root_tol
+
+        # Check variable formatting.
+        super().__init__()
+
+        # Derived quantities
+        self.mag_src = self.mag_base - 2.5 * np.log10(self.b_sff)
+        self.piE_amp = np.linalg.norm(self.piE)
+
+        # Binary axis (pointing to the primary) East of North, and its
+        # angle relative to the piE / muRel direction.
+        self.alpha_rad = self.alpha * np.pi / 180.0
+        self.phi_piE_rad = np.arctan2(self.piE[0], self.piE[1])
+        self.phi_rad = self.alpha_rad - self.phi_piE_rad
+        self.phi = np.rad2deg(self.phi_rad)
+        self.phi_rho1_rad = self.alpha_rad
+
+        self.xL1_over_theta = np.array([0.5 * self.sep * np.sin(self.phi_rho1_rad),
+                                        0.5 * self.sep * np.cos(self.phi_rho1_rad)])
+        self.xL2_over_theta = -self.xL1_over_theta
+
+        # Get thetaE_hat (same direction as piE and muRel)
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+
+        # Closest approach vector; same sign convention as PSBL_PhotParam1
+        # (u0_amp > 0 means u0_E > 0).
+        self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        # Fractional Einstein radius of each binary component; only valid
+        # in phot models where everything is divided by thetaE.
+        self.m1 = 1.0 / (1.0 + self.q)
+        self.m2 = self.q / (1.0 + self.q)
+
+        # Set flux contributions from lens to 0 for some
+        # astrometry plots (unblended).
+        self.dmag_Lp_Ls = np.zeros(len(self.mag_src))
+
+        return
+
+
 class PSBL_Phot_EllOrbs_Param1(PSPL_Param):
     """
     Point source binary lens, photometry only, with Keplerian orbital motion.
@@ -19043,6 +19514,228 @@ class BSPL_PhotAstromParam3(PSPL_Param):
         # the sign of beta is always the same as the sign of u0_amp. Therefore this
         # usage of the function with u0_amp works exactly the same.
         self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta)
+        self.u0 = np.abs(self.u0_amp) * self.u0_hat
+
+        # Angular separation vector between source and lens
+        # (vector from lens to source)
+        self.thetaS0 = self.u0 * self.thetaE_amp  # mas
+
+        # Calculate the position of the lens on the sky at time, t0
+        self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
+
+        #####
+        # Derived binary source parameters.
+        #####
+        # Primary -- at origin
+        self.t0_pri = self.t0
+        self.xS0_pri = self.xS0
+        self.u0_amp_pri = self.u0_amp
+        self.u0_pri = self.u0
+
+        # Secondary
+        sep_vec = self.sep * np.array((np.sin(self.alpha_rad),
+                                       np.cos(self.alpha_rad)))  # mas
+
+        self.xS0_sec = self.xS0_pri + (sep_vec * 1e-3)
+
+        return
+
+
+class BSPL_PhotAstromParam8(PSPL_Param):
+    """BSPL model for astrometry and photometry, with no orbital motion.
+
+    The binary source analog of :class:`PSPL_PhotAstromParam8`. Same as
+    :class:`BSPL_PhotAstromParam3` except the microlensing parallax is
+    sampled as an amplitude and direction,
+    :math:`\\log_{10}\\pi_E` and :math:`\\phi_{\\mu_\\mathrm{rel}}`,
+    and the sign of ``u0_amp`` is defined relative to the direction of
+    :math:`\\vec{\\mu}_\\mathrm{rel}`, so
+
+    .. math::
+
+        (\\pi_{E,E},\\,\\pi_{E,N})
+        = 10^{\\log_{10}\\pi_E}\\,(\\sin\\phi,\\,\\cos\\phi)
+
+        \\vec{u}_0 = u_{0,\\mathrm{amp}}\\,(\\cos\\phi,\\,-\\sin\\phi)
+
+    in (E, N). The two sources share the same proper motion and keep a
+    fixed separation vector (static binary).
+
+    Note the attributes, RA (raL) and Dec (decL) are required
+    if you are calculating a model with parallax.
+
+    Attributes
+    ----------
+    t0: float
+        Time (MJD.DDD) of closest projected approach between the lens and
+        the source primary, as seen in Solar System barycentric coordinates.
+    u0_amp : float
+        Angular distance between the lens and the source primary on the
+        plane of the sky at closest approach in units of thetaE. Positive
+        when the source primary lies along :math:`(\\cos\\phi, -\\sin\\phi)`
+        from the lens; negative when it lies along
+        :math:`(-\\cos\\phi, \\sin\\phi)`.
+    tE : float
+        Einstein crossing time (days).
+    log10_thetaE : float
+        log10 of the Einstein radius in mas.
+    piS : float
+        Amplitude of the parallax (1AU/dS) of the source. (mas)
+    log10_piE : float
+        log10 of the microlensing parallax amplitude.
+    phi_muRel : float
+        Angle of the muRel (and piE) vector in degrees East of North.
+    xS0_E : array
+        R.A. of source primary position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    xS0_N : array
+        Dec. of source primary position on sky at t = t0 (arcsec) in an
+        arbitrary ref. frame. One entry per filter.
+    muS_E : float
+        RA Source proper motion (mas/yr)
+        Identical proper motions are assumed for the source primary and secondary.
+    muS_N : float
+        Dec Source proper motion (mas/yr)
+        Identical proper motions are assumed for the source primary and secondary.
+    sep: float
+        Angular separation of the source secondary from the
+        source primary (mas).
+    alpha: float
+        Angle made between the binary source axis and North;
+        measured in degrees East of North.
+    fratio_bin: float
+        Flux ratio of secondary flux / primary flux. One entry per filter.
+    mag_base : array or list
+        Photometric magnitude of the base. This must be passed in as a
+        list or array, with one entry for each photometric filter.
+        Note that
+            :math:`flux_{base} = f_{src1} + f_{src2} + f_{blend}`
+    b_sff: array or list
+        The ratio of the source flux to the total (source + neighbors + lens)
+        :math:`b_sff = (f_{S1} + f_{S2}) / (f_{S1} + f_{s2} + f_L + f_N)`.
+        This must be passed in as a list or
+        array, with one entry for each photometric filter.
+    raL: float, optional
+        Right ascension of the lens in decimal degrees.
+    decL: float, optional
+        Declination of the lens in decimal degrees.
+    obsLocation: str or list[str], optional
+        The observers location for each photometric dataset (def=['earth'])
+        such as 'jwst' or 'spitzer'. Can be a single string if all observer
+        locations are identical. Otherwise, array of same length as mag_base
+        or b_sff (e.g. other photometric parameters).
+    """
+
+    fitter_param_names = [
+        't0',
+        'u0_amp',
+        'tE',
+        'log10_thetaE',
+        'piS',
+        'log10_piE',
+        'phi_muRel',
+        'xS0_E',
+        'xS0_N',
+        'muS_E',
+        'muS_N',
+        'sep',
+        'alpha',
+        'fratio_bin',
+        'mag_base',
+        'b_sff',
+    ]
+    filt_param_names = ['xS0_E', 'xS0_N', 'fratio_bin', 'mag_base', 'b_sff']
+    filt_param_usage = ['astrom', 'astrom', 'both', 'phot', 'both']
+    additional_param_names = ['thetaE_amp', 'piE_E', 'piE_N',
+                              'mL', 'piL', 'piRel',
+                              'muL_E', 'muL_N',
+                              'muRel_E', 'muRel_N']
+
+    paramAstromFlag = True
+    paramPhotFlag = True
+    orbitFlag = False
+
+    def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
+                 log10_piE, phi_muRel,
+                 xS0_E, xS0_N,
+                 muS_E, muS_N,
+                 sep, alpha, fratio_bin,
+                 mag_base, b_sff,
+                 raL=None, decL=None, obsLocation='earth'):
+        self.t0 = t0  # time of closest approach for system=primary pos
+        self.u0_amp = u0_amp
+        self.tE = tE
+        self.log10_thetaE = log10_thetaE
+        self.thetaE_amp = 10 ** log10_thetaE
+        self.piS = piS
+        self.log10_piE = log10_piE
+        self.phi_muRel = phi_muRel  # degrees
+        self.xS0_E = xS0_E
+        self.xS0_N = xS0_N
+        self.muS = np.array([muS_E, muS_N])
+        self.mag_base = np.array(mag_base)
+        self.b_sff = np.array(b_sff)
+        self.raL = raL
+        self.decL = decL
+        self.obsLocation = obsLocation
+
+        # Binary source parameters.
+        self.sep = sep  # mas
+        self.alpha = alpha
+        self.fratio_bin = np.array(fratio_bin)
+        self.alpha_rad = self.alpha * np.pi / 180.0
+
+        self.mag_src_pri = self.mag_base \
+                           - 2.5 * np.log10(self.b_sff) \
+                           + 2.5 * np.log10(1.0 + self.fratio_bin)
+        self.mag_src_sec = self.mag_base \
+                           - 2.5 * np.log10(self.b_sff) \
+                           + 2.5 * np.log10(1.0 + (1.0 / self.fratio_bin))
+
+        # Must call after setting parameters.
+        # This checks for proper parameter formatting.
+        super().__init__()
+
+        # Microlensing parallax vector from amplitude and direction.
+        self.phi_muRel_rad = np.deg2rad(phi_muRel)
+        self.piE_amp = 10 ** log10_piE
+        self.piE = self.piE_amp * np.array([np.sin(self.phi_muRel_rad),
+                                            np.cos(self.phi_muRel_rad)])
+        self.piE_E, self.piE_N = self.piE
+
+        # Derived quantities
+        self.beta = self.u0_amp * self.thetaE_amp
+        self.piRel = self.piE_amp * self.thetaE_amp
+        self.muRel_amp = self.thetaE_amp / (self.tE / days_per_year)
+        self.piL = self.piRel + self.piS
+
+        kappa_tmp = 4.0 * const.G / (const.c ** 2 * units.AU)
+        kappa = kappa_tmp.to(units.mas / units.Msun,
+                             equivalencies=units.dimensionless_angles()).value
+        self.mL = self.thetaE_amp ** 2 / (self.piRel * kappa)
+
+        # Calculate the distance to source and lens.
+        dL = (self.piL * units.mas).to(units.parsec,
+                                       equivalencies=units.parallax())
+        dS = (self.piS * units.mas).to(units.parsec,
+                                       equivalencies=units.parallax())
+        self.dL = dL.to('pc').value
+        self.dS = dS.to('pc').value
+
+        # Get the directional vectors.
+        self.thetaE_hat = self.piE / self.piE_amp
+        self.muRel_hat = self.thetaE_hat
+        self.thetaE = self.thetaE_amp * self.thetaE_hat
+
+        # Calculate the relative proper motion vector.
+        self.muRel = self.muRel_amp * self.thetaE_hat
+        self.muRel_E, self.muRel_N = self.muRel
+        self.muL = self.muS - self.muRel
+        self.muL_E, self.muL_N = self.muL
+
+        # Trajectory-relative u0 sign (same as PSPL_PhotAstromParam8):
+        # u0_hat is thetaE_hat rotated by -90 deg, times sign(u0_amp).
+        self.u0_hat = u0_hat_perp_from_thetaE_hat(self.thetaE_hat, self.u0_amp)
         self.u0 = np.abs(self.u0_amp) * self.u0_hat
 
         # Angular separation vector between source and lens
@@ -26466,15 +27159,10 @@ class BSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
 class FSPL(PSPL):
     """Finite-Source, Point-Lens models."""
 
-    # Adaptive limb sampling (used when |u| < 2 rho); see
-    # bagle.fspl_contour.adaptive_limb_images_amps.
-    amg_tol = 1e-4
-    amg_n_init = 64
-    amg_max_pts = 2048
-
-    # Gauss-Legendre nodes per sub-interval of the limb-darkening radial
-    # integral; see bagle.fspl_contour.ld_images_amps.
-    ld_n_nodes = 8
+    # Limb-darkening remainder disks per side of the limb-crossing kink
+    # (2 * ld_n_nodes + 1 limb sums per epoch); see
+    # bagle.fspl_contour.green_ld_images_amps.
+    ld_n_nodes = fspl_contour.LD_N_REM
 
     def limb_gamma(self, filt_idx=0):
         """
@@ -26495,9 +27183,9 @@ class FSPL(PSPL):
         """
         return 0.0
 
-    def fspl_disk_images_amps(self, zeta_c, rho, disk_images_amps, filt_idx=0):
+    def fspl_disk_images_amps(self, zeta_c, rho, n_nodes, filt_idx=0):
         """
-        Uniform or limb-darkened FSPL images from a uniform-disk sampler.
+        Uniform or limb-darkened FSPL images from the limb-integral kernel.
 
         Parameters
         ----------
@@ -26505,27 +27193,28 @@ class FSPL(PSPL):
             Source centres relative to the lens (Einstein radii).
         rho : float
             Source radius in Einstein radii.
-        disk_images_amps : callable
-            ``(zeta_rows, rho_rows) -> (images, amps)`` for uniform disks.
+        n_nodes : int
+            Limb nodes of each uniform-disk integral.
         filt_idx : int, optional
             Index of the filter or data set (selects ``gamma``).
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
+            Image positions relative to the lens (Einstein radii).
         amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
+            Image magnifications ``[+, -]`` (branch split, both
+            non-negative).
         """
         gamma = self.limb_gamma(filt_idx)
 
         # Uniform source: one disk per epoch.
         if gamma == 0:
-            return disk_images_amps(zeta_c, rho)
+            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
 
         # Linear limb darkening: brightness-weighted sum over nested disks.
-        return fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk_images_amps,
-                                           n_ld=self.ld_n_nodes)
+        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+                                                 n_rem=self.ld_n_nodes)
 
     def get_all_arrays_CI(self, t, filt_idx=0):
         """
@@ -26553,28 +27242,26 @@ class FSPL(PSPL):
 
         Notes
         -----
-        The source limb is sampled at ``n_outline`` equally spaced angles and
-        each point is mapped to its plus and minus images. Green's theorem
-        turns the image areas and centroid moments into contour sums
-        (Bozza et al. 2021, Eqs. 9 and 19). The parabolic corrections
-        (Eqs. 10 and 21-22) use the analytic first and second derivatives of
-        each image along the limb, as in VBMicrolensing. See
-        :mod:`bagle.fspl_contour`. Limb-darkened sources
-        (:meth:`limb_gamma` non-zero) sum nested uniform disks.
+        Each uniform disk is integrated with the source-plane limb integral
+        of :func:`bagle.fspl_contour.green_limb_images_amps` on
+        ``n_outline`` fixed limb nodes (the elliptic-integral subtraction
+        makes the remainder smooth, so no adaptive mesh is needed).
+        Per-image values use the branch split: light outside (+) and
+        inside (-) the Einstein ring. Limb-darkened sources
+        (:meth:`limb_gamma` non-zero) sum nested uniform disks. See
+        ``docs/dev/finite_source_kernels.md``.
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
 
         # Source centre relative to the lens (Einstein radii, complex E + iN).
         zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
 
-        # Uniform disks sampled at n_outline equally spaced limb angles.
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.uniform_limb_images_amps(zeta_rows, rho_rows,
-                                                         self.n_outline)
+        # Uniform disks integrated on n_outline fixed limb nodes.
+        n_nodes = fspl_contour.limb_node_count(getattr(self, 'n_outline', None))
 
-        # Lens-relative images (Einstein radii) and signed magnifications.
+        # Lens-relative images (Einstein radii) and branch magnifications.
         images, amps = self.fspl_disk_images_amps(
-            zeta_c, self.source_radius_thetaE_units(), disk_images_amps,
+            zeta_c, self.source_radius_thetaE_units(), n_nodes,
             filt_idx=filt_idx)
 
         return self.fspl_images_to_sky(images, t, filt_idx=filt_idx), amps
@@ -26643,83 +27330,6 @@ class FSPL(PSPL):
             return self.radiusS * 1e3 / self.thetaE_amp
         return self.radiusS
 
-    def amg_numpy(self, zeta_c, radiusS, filt_idx=0):
-        """
-        Adaptive-mesh FSPL images and magnifications (NumPy host path).
-
-        Error-controlled limb sampling (``amg_tol``, ``amg_n_init``,
-        ``amg_max_pts``): segments are bisected where the parabolic contour
-        approximation is poor, which concentrates samples where the limb
-        passes near the lens. See
-        :func:`bagle.fspl_contour.adaptive_limb_images_amps`.
-
-        Parameters
-        ----------
-        zeta_c : array_like, complex, shape (N_times,)
-            Source centres relative to the lens in Einstein radii
-            (complex East + i North).
-        radiusS : float
-            Source radius in Einstein radii.
-        filt_idx : int, optional
-            Index of the filter or data set (selects limb darkening).
-
-        Returns
-        -------
-        images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
-        amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
-        """
-        # Uniform disks with error-controlled limb sampling.
-        def disk_images_amps(zeta_rows, rho_rows):
-            return fspl_contour.adaptive_limb_images_amps(
-                zeta_rows, rho_rows, n_init=self.amg_n_init, tol=self.amg_tol,
-                max_pts=self.amg_max_pts)
-
-        return self.fspl_disk_images_amps(zeta_c, radiusS, disk_images_amps,
-                                          filt_idx=filt_idx)
-
-    def get_all_arrays_amg(self, t, filt_idx=0):
-        """
-        Obtain the image and amplitude arrays for each t via adaptive mesh.
-
-        The limb sampling is refined where the parabolic contour
-        approximation is poor, i.e. where the source limb passes close to
-        the lens.
-
-        Parameters
-        ----------
-        t : array_like
-            Array of times to model.
-        filt_idx : int, optional
-            Index of the astrometric filter or data set.
-
-        Returns
-        -------
-        images : array_like
-            Array of positions of each lensed image at each t.
-            Shape = [len(t), n_images=2, [E,N]] in arcseconds.
-        amp_arr : array_like
-            Amplification of each lensed image at each t.
-            Shape = [len(t), n_images=2]
-
-        Notes
-        -----
-        Uses Green's theorem (Bozza et al. 2021) with parabolic corrections
-        from the analytic limb derivatives and error-controlled limb
-        refinement (:mod:`bagle.fspl_contour`). The source centre includes
-        parallax via ``filt_idx`` / ``obsLocation[filt_idx]``.
-        """
-        t = np.atleast_1d(np.asarray(t, dtype=float))
-
-        # Source centre relative to the lens (Einstein radii).
-        zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
-
-        images, amps = self.amg_numpy(zeta_c, self.source_radius_thetaE_units(),
-                                      filt_idx=filt_idx)
-
-        return self.fspl_images_to_sky(images, t, filt_idx=filt_idx), amps
-
     def im_pos1(self, w, z1):
         z1 = z1[0] + 1j * z1[1]
         z1bar = np.conjugate(z1)
@@ -26751,8 +27361,9 @@ class FSPL(PSPL):
             Image centroids, East + i North. Arcsec on the sky for
             astrometric models; Einstein radii relative to the lens otherwise.
         amps : ndarray, shape = [len(t), N_sources=1, [+, -]]
-            Signed image amplifications (the minus image is negative while
-            the lens is inside the source).
+            Image magnifications of the branch split (light outside and
+            inside the Einstein ring); both are non-negative and their sum
+            is the total magnification.
         """
         # Real centroids [N_times, [+, -], [E, N]] and amps [N_times, [+, -]].
         img_real, amps = self._get_all_arrays_real(t, filt_idx=filt_idx)
@@ -26766,11 +27377,10 @@ class FSPL(PSPL):
 
     def _get_all_arrays_real(self, t, filt_idx=0):
         """
-        Real-valued FSPL image centroids and amplifications (host path).
+        Real-valued FSPL image positions and magnifications (host path).
 
-        Uniform contour integration when ``|u| >= 2 rho``; adaptive mesh
-        when the source limb can pass close to the lens. One preallocated
-        output when a light curve mixes both regimes.
+        Same limb-integral kernel for every epoch (see
+        :meth:`get_all_arrays_CI`).
 
         Parameters
         ----------
@@ -26782,33 +27392,11 @@ class FSPL(PSPL):
         Returns
         -------
         images : ndarray, shape (len(t), 2, 2)
-            Image centroids ``[+, -]`` x ``[E, N]``.
+            Image positions ``[+, -]`` x ``[E, N]``.
         amps : ndarray, shape (len(t), 2)
-            Image amplifications.
+            Image magnifications ``[+, -]`` (branch split).
         """
-        t = np.atleast_1d(np.asarray(t, dtype=float))
-        u_amp = np.linalg.norm(self.get_u(t, filt_idx=filt_idx), axis=1)
-
-        # Adaptive mesh is only needed when a source-boundary point can sit
-        # near the lens (|u| ~ rho). Uniform CI is enough farther away.
-        rho = self.source_radius_thetaE_units()
-        close = u_amp < (2.0 * rho)
-        if not np.any(close):
-            self.amgFlag = False
-            return self.get_all_arrays_CI(t, filt_idx)
-        if np.all(close):
-            self.amgFlag = True
-            return self.get_all_arrays_amg(t, filt_idx)
-
-        far = ~close
-        images = np.empty((t.size, 2, 2), dtype=float)
-        amps = np.empty((t.size, 2), dtype=float)
-        images[far], amps[far] = self.get_all_arrays_CI(t[far], filt_idx)
-        images[close], amps[close] = self.get_all_arrays_amg(
-            t[close], filt_idx
-        )
-        self.amgFlag = True
-        return images, amps
+        return self.get_all_arrays_CI(t, filt_idx)
 
     def get_u(self, t, filt_idx=0):
         """
@@ -27590,8 +28178,9 @@ class FSPL_PhotParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
 
     Notes
     -----
@@ -27705,8 +28294,9 @@ class FSPL_PhotParam2(PSPL_Param):
         Photometric magnitude of the base. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
 
     Notes
     -----
@@ -27841,8 +28431,9 @@ class FSPL_PhotAstromParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -28029,8 +28620,9 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int (optional)
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -28195,9 +28787,8 @@ class FSPL_Limb_PhotParam1(FSPL_PhotParam1):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -28276,9 +28867,8 @@ class FSPL_Limb_PhotParam2(FSPL_PhotParam2):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -28366,9 +28956,8 @@ class FSPL_Limb_PhotAstromParam1(FSPL_PhotAstromParam1):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -28462,9 +29051,8 @@ class FSPL_Limb_PhotAstromParam2(FSPL_PhotAstromParam2):
         ``gamma = 0`` is a uniform source. The central-intensity coefficient
         is :math:`u = 3 \\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``).
     n_outline : int, optional
-        Number of equally spaced source-limb samples used by the contour
-        integrals when the lens is far from the source (``|u| >= 2 rho``);
-        closer epochs use the adaptive mesh (``amg_tol``). Limb darkening
+        Number of fixed source-limb nodes of the finite-source integral
+        (also the number of outline points for plots). Limb darkening
         evaluates ``2 * ld_n_nodes + 1`` nested disks per epoch. Default 50.
     raL : float, optional
         Right ascension of the lens in decimal degrees. Required for
@@ -28508,19 +29096,16 @@ class BFSPL(PSPL):
     """
     Binary Finite-Source, Point-Lens models.
 
-    Each source is integrated with the point-lens contour code in
-    :mod:`bagle.fspl_contour` (uniform or adaptive limb, optional linear
-    limb darkening via nested disks). Photometry and astrometry are the
+    Each source is integrated with the point-lens limb-integral kernel in
+    :mod:`bagle.fspl_contour` (optional linear limb darkening via nested
+    disks). Photometry and astrometry are the
     flux-weighted sum of the two sources.
     """
 
-    # Adaptive limb sampling when |u| < 2 rho; see fspl_contour.
-    amg_tol = 1e-4
-    amg_n_init = 64
-    amg_max_pts = 2048
-
-    # Gauss-Legendre nodes per LD sub-interval; see ld_images_amps.
-    ld_n_nodes = 8
+    # Limb-darkening remainder disks per side of the limb-crossing kink
+    # (2 * ld_n_nodes + 1 limb sums per epoch); see
+    # bagle.fspl_contour.green_ld_images_amps.
+    ld_n_nodes = fspl_contour.LD_N_REM
 
     def limb_gamma_pri(self, filt_idx=0):
         """
@@ -28598,7 +29183,7 @@ class BFSPL(PSPL):
 
         return rad
 
-    def _bfspl_disk_images_amps(self, zeta_c, rho, gamma, disk_images_amps):
+    def _bfspl_disk_images_amps(self, zeta_c, rho, gamma, n_nodes):
         """
         Uniform or limb-darkened FSPL images for one binary source.
 
@@ -28610,25 +29195,27 @@ class BFSPL(PSPL):
             Source radius in Einstein radii.
         gamma : float
             Linear limb-darkening coefficient (0 = uniform).
-        disk_images_amps : callable
-            ``(zeta_rows, rho_rows) -> (images, amps)`` for uniform disks.
+        n_nodes : int
+            Limb nodes of each uniform-disk integral.
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Image centroids relative to the lens (Einstein radii).
+            Image positions relative to the lens (Einstein radii).
         amps : ndarray, shape (N_times, 2)
-            Signed image amplifications.
+            Image magnifications ``[+, -]`` (branch split).
         """
+        # Uniform source: one disk per epoch.
         if gamma == 0:
-            return disk_images_amps(zeta_c, rho)
+            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
 
-        return fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk_images_amps,
-                                           n_ld=self.ld_n_nodes)
+        # Linear limb darkening: brightness-weighted sum over nested disks.
+        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+                                                 n_rem=self.ld_n_nodes)
 
-    def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline, use_amg):
+    def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline):
         """
-        Contour images and amplifications for one binary source.
+        Branch-split images and magnifications for one binary source.
 
         Parameters
         ----------
@@ -28639,38 +29226,25 @@ class BFSPL(PSPL):
         gamma : float
             Linear limb-darkening coefficient (Gamma law).
         n_outline : int
-            Uniform limb samples when not using the adaptive mesh.
-        use_amg : bool
-            If True, use error-controlled adaptive limb sampling.
+            Number of limb nodes of the disk integral.
 
         Returns
         -------
         images : ndarray, shape (N_times, 2, 2)
-            Plus / minus image centroids (Einstein radii, lens-relative).
+            Plus / minus image positions (Einstein radii, lens-relative).
         amps : ndarray, shape (N_times, 2)
-            Signed magnifications ``[+, -]``.
+            Image magnifications ``[+, -]`` (branch split).
         """
-        if use_amg:
-            def disk_images_amps(zeta_rows, rho_rows):
-                return fspl_contour.adaptive_limb_images_amps(
-                    zeta_rows, rho_rows, n_init=self.amg_n_init,
-                    tol=self.amg_tol, max_pts=self.amg_max_pts)
-        else:
-            def disk_images_amps(zeta_rows, rho_rows):
-                return fspl_contour.uniform_limb_images_amps(
-                    zeta_rows, rho_rows, n_outline)
-
-        return self._bfspl_disk_images_amps(zeta_c, rho, gamma,
-                                            disk_images_amps)
+        # Uniform or limb-darkened disks through the limb-integral kernel.
+        return self._bfspl_disk_images_amps(zeta_c, rho, gamma, n_outline)
 
     def get_all_arrays(self, t, filt_idx=0):
         """
         Image centroids and amplifications for both finite sources.
 
-        Each source uses the point-lens contour integrals in
-        :mod:`bagle.fspl_contour`. Adaptive limb sampling is used when
-        ``|u| < 2 rho`` for that source; otherwise ``n_outline`` equally
-        spaced samples. Limb darkening (when
+        Each source uses the point-lens limb-integral kernel
+        (:func:`bagle.fspl_contour.green_limb_images_amps`) on that source's
+        ``n_outline`` limb nodes. Limb darkening (when
         :meth:`limb_gamma_pri` / :meth:`limb_gamma_sec` are non-zero) sums
         nested uniform disks.
 
@@ -28688,7 +29262,7 @@ class BFSPL(PSPL):
             :meth:`get_resolved_astrometry`: arcsec on the sky for
             astrometric models, Einstein radii from the lens otherwise.
         amps : ndarray, shape (N_times, 2, 2)
-            Signed magnifications ``[source, image]``.
+            Branch-split magnifications ``[source, image]``.
         """
         t = np.atleast_1d(np.asarray(t, dtype=float))
         n_t = t.size
@@ -28705,32 +29279,9 @@ class BFSPL(PSPL):
         n_pri = self._bfspl_outline('pri')
         n_sec = self._bfspl_outline('sec')
 
-        # Adaptive mesh only when a limb point can sit near the lens.
-        close_pri = np.abs(zeta_pri) < (2.0 * rho_pri)
-        close_sec = np.abs(zeta_sec) < (2.0 * rho_sec)
-
-        img_pri = np.empty((n_t, 2, 2), dtype=float)
-        amp_pri = np.empty((n_t, 2), dtype=float)
-        img_sec = np.empty((n_t, 2, 2), dtype=float)
-        amp_sec = np.empty((n_t, 2), dtype=float)
-
-        # Primary: split close / far epochs like FSPL.get_all_arrays.
-        if n_t > 0:
-            far = ~close_pri
-            if np.any(far):
-                img_pri[far], amp_pri[far] = self._bfspl_one_source(
-                    zeta_pri[far], rho_pri, g_pri, n_pri, use_amg=False)
-            if np.any(close_pri):
-                img_pri[close_pri], amp_pri[close_pri] = self._bfspl_one_source(
-                    zeta_pri[close_pri], rho_pri, g_pri, n_pri, use_amg=True)
-
-            far = ~close_sec
-            if np.any(far):
-                img_sec[far], amp_sec[far] = self._bfspl_one_source(
-                    zeta_sec[far], rho_sec, g_sec, n_sec, use_amg=False)
-            if np.any(close_sec):
-                img_sec[close_sec], amp_sec[close_sec] = self._bfspl_one_source(
-                    zeta_sec[close_sec], rho_sec, g_sec, n_sec, use_amg=True)
+        # Each source through the limb-integral kernel (all epochs alike).
+        img_pri, amp_pri = self._bfspl_one_source(zeta_pri, rho_pri, g_pri, n_pri)
+        img_sec, amp_sec = self._bfspl_one_source(zeta_sec, rho_sec, g_sec, n_sec)
 
         # Convert lens-relative Einstein radii to sky arcsec when needed.
         if getattr(self, 'astrometryFlag', False):
@@ -29103,8 +29654,9 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
         Photometric magnitude of the source. This must be passed in as a
         list or array, with one entry for each photometric filter.
     n_outline: int
-        Number of boundary points to use when approximating the source outline.
-        Calculation time scales approximately linearly with 'n_outline'.
+        Number of fixed source-limb nodes of the finite-source integral (also
+        the number of outline points for plots). Calculation time scales
+        approximately linearly with 'n_outline'. Default 50.
     raL: float, optional
         Right ascension of the lens in decimal degrees.
     decL: float, optional
@@ -29832,6 +30384,36 @@ class PSPL_PhotAstrom_Par_Param7(ModelClassABC,
 
 
 @inheritdocstring
+class PSPL_PhotAstrom_noPar_Param8(ModelClassABC,
+                                   PSPL_PhotAstrom,
+                                   PSPL_noParallax,
+                                   PSPL_PhotAstromParam8):
+    """
+    Microlensing params with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
+class PSPL_PhotAstrom_Par_Param8(ModelClassABC,
+                                 PSPL_PhotAstrom,
+                                 PSPL_Parallax,
+                                 PSPL_PhotAstromParam8):
+    """
+    Microlensing params with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
 class PSPL_Astrom_Par_Param4(ModelClassABC,
                              PSPL_Astrom,
                              PSPL_Parallax,
@@ -29902,6 +30484,35 @@ class PSPL_Phot_noPar_Param3(ModelClassABC,
         checkconflicts(self)
 
 
+@inheritdocstring
+class PSPL_Phot_noPar_Param4(ModelClassABC,
+                             PSPL_Phot,
+                             PSPL_noParallax,
+                             PSPL_PhotParam4):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base
+    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
+class PSPL_Phot_noPar_Param5(ModelClassABC,
+                             PSPL_Phot,
+                             PSPL_noParallax,
+                             PSPL_PhotParam5):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base, and a
+    trajectory-relative u0_amp sign
+    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
 # PSPL_phot_parallax / PSPL_phot_multiphot_parallax
 @inheritdocstring
 class PSPL_Phot_Par_Param1(ModelClassABC,
@@ -29941,6 +30552,35 @@ class PSPL_Phot_Par_Param3(ModelClassABC,
                            PSPL_Phot,
                            PSPL_Parallax,
                            PSPL_PhotParam3):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
+class PSPL_Phot_Par_Param4(ModelClassABC,
+                           PSPL_Phot,
+                           PSPL_Parallax,
+                           PSPL_PhotParam4):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base
+    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
+class PSPL_Phot_Par_Param5(ModelClassABC,
+                           PSPL_Phot,
+                           PSPL_Parallax,
+                           PSPL_PhotParam5):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base, and a
+    trajectory-relative u0_amp sign
+    """
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         startbases(self)
@@ -30035,6 +30675,22 @@ class PSPL_Phot_Par_GP_Param3(ModelClassABC,
                               PSPL_Phot,
                               PSPL_Parallax,
                               PSPL_GP_PhotParam3):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
+class PSPL_Phot_Par_GP_Param5_2(ModelClassABC,
+                                PSPL_GP,
+                                PSPL_Phot,
+                                PSPL_Parallax,
+                                PSPL_GP_PhotParam5_2):
+    """
+    Microlensing params with log10_piE, phi_muRel, mag_base, a
+    trajectory-relative u0_amp sign, and a GP (PSPL_GP_PhotParam2_2 style)
+    """
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         startbases(self)
@@ -30844,6 +31500,18 @@ class PSBL_Phot_Par_Param1(ModelClassABC,
         checkconflicts(self)
 
 
+# PSBL_phot_parallax
+@inheritdocstring
+class PSBL_Phot_Par_Param2(ModelClassABC,
+                           PSBL_Phot,
+                           PSBL_Parallax,
+                           PSBL_PhotParam2):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
 # PSBL_photom_parallax
 @inheritdocstring
 class PSBL_Phot_Par_EllOrbs_Param1(ModelClassABC,
@@ -31169,6 +31837,36 @@ class BSPL_PhotAstrom_Par_Param3(ModelClassABC,
                                  BSPL_PhotAstrom,
                                  BSPL_Parallax,
                                  BSPL_PhotAstromParam3):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
+class BSPL_PhotAstrom_noPar_Param8(ModelClassABC,
+                                   BSPL_PhotAstrom,
+                                   BSPL_noParallax,
+                                   BSPL_PhotAstromParam8):
+    """
+    Static binary source with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        startbases(self)
+        checkconflicts(self)
+
+
+@inheritdocstring
+class BSPL_PhotAstrom_Par_Param8(ModelClassABC,
+                                 BSPL_PhotAstrom,
+                                 BSPL_Parallax,
+                                 BSPL_PhotAstromParam8):
+    """
+    Static binary source with log10_piE, phi_muRel, log10_thetaE, mag_base,
+    and a trajectory-relative u0_amp sign
+    """
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         startbases(self)
@@ -32655,6 +33353,42 @@ def u0_hat_from_thetaE_hat(thetaE_hat, beta):
     return u0_hat
 
 
+def u0_hat_perp_from_thetaE_hat(thetaE_hat, beta):
+    """
+    Calculate the closest approach vector direction with the sign of
+    ``beta`` (or ``u0_amp``) defined relative to the trajectory.
+
+    Unlike :func:`u0_hat_from_thetaE_hat` (Gould 2004 convention,
+    ``u0_amp > 0`` means ``u0_E > 0``), the returned direction is
+    ``thetaE_hat`` rotated by -90 degrees in the (E, N) plane:
+
+    .. math::
+
+        \\hat{u}_0 = \\mathrm{sign}(\\beta)\\,(\\hat{\\theta}_{E,N},\\,-\\hat{\\theta}_{E,E})
+
+    This is continuous in the direction of ``thetaE_hat`` for a fixed
+    sign of ``beta``. The two conventions are related by
+    ``u0_amp_perp = u0_amp_gould * sign(thetaE_hat[1])``.
+
+    Parameters
+    ----------
+    thetaE_hat : array_like
+        Unit vector along the relative proper motion in (E, N), shape ``(2,)``.
+    beta : float
+        Signed impact parameter (mas or Einstein radii). Only the sign is used.
+
+    Returns
+    -------
+    u0_hat : numpy.ndarray
+        Unit vector, shape ``(2,)``, perpendicular to ``thetaE_hat``.
+    """
+    thetaE_hat = np.asarray(thetaE_hat, dtype=float)
+    sign = 1.0 if beta > 0 else -1.0
+    u0_hat = sign * np.array([thetaE_hat[1], -thetaE_hat[0]])
+
+    return u0_hat
+
+
 def convert_u0_amp_t0_psbl(t0_in, u0_amp_in, tE, thetaE_amp, thetaE_hat, q, sep,
                            phi_rad, coords_in, coords_out='geom_mid'):
     """
@@ -33004,8 +33738,8 @@ def set_bsbl_keplerian_frames(model, t_in, u0_amp_in, xS0_in, lens_in, src_in):
 def get_angular_einstein_radius(m, d1, d2):
     # given the mass of the lens and the distance to source/lens we can calculate the einstein radius
     a = (1.0 / (d1 * units.pc)) - (1.0 / (d2 * units.pc))
-    A = units.rad * np.sqrt(
-        (4.0 * const.G * m * units.M_sun / const.c ** 2) * a)
+    A = units.rad * np.sqrt((4.0 * const.G * m * units.M_sun / const.c ** 2) * a)
+    
     return A.to('mas').value
 
 
@@ -33038,1794 +33772,3 @@ def get_uhat(thetaE_hat, beta):
         else:
             u0_hat[1] = np.abs(thetaE_hat[0])
     return u0_hat
-
-
-def get_einstein_time(theta, v, days):
-    # returns the einstein crossing time
-    return (theta / np.linalg.norm(v)) * days
-
-
-def get_thetas(source, lens):
-    # returns a list of the relative angular positions of the source relative to the lens
-    thetas = []
-    for i in range(len(source)):
-        thetas.append(source[i] - lens[i])
-    return np.array(thetas)
-
-
-def get_amplitudes(vectors):
-    # takes in a list of vectors and returns a list of the amplitudes of those vectors
-    amplitudes = []
-    for i in vectors:
-        amplitudes.append(np.linalg.norm(i, axis=1))
-    return np.array(amplitudes)
-
-
-def get_unit_vectors(vectors):
-    # takes in a list of a list vectors, outputs a list of a list unit vectors
-    unit_vectors = []
-    for i in vectors:
-        times = []
-        for j in i:
-            times.append(get_unit_vector(j))
-        unit_vectors.append(times)
-    return np.array(unit_vectors)
-
-
-def get_plus(amps, hats, pos, lens, radius):
-    # given the positions of the source returns the positions of the positive image
-    plus = []
-    for i in range(len(amps)):
-        times = []
-        for j in range(len(amps[0])):
-            times.append(((0.5 * (amps[i][j] + np.sqrt(
-                (amps[i][j]) ** 2 + 4 * radius ** 2)) * hats[i][j])) + lens[i])
-        plus.append(times)
-    return np.array(plus)
-
-
-def get_minus(amps, hats, pos, lens, radius):
-    # given the positions of the source returns the positions of the negative image
-    minus = []
-    for i in range(len(amps)):
-        times = []
-        for j in range(len(amps[0])):
-            times.append(((0.5 * (amps[i][j] - np.sqrt(
-                (amps[i][j]) ** 2 + 4 * radius ** 2)) * hats[i][j])) + lens[i])
-        minus.append(times)
-    return np.array(minus)
-
-
-def oned_int(centre, function1, function2, ymax, ymin, n, x, middle, centres):
-    integral = 0
-    hy = (ymax - ymin) / n
-    for i in range(n + 1):
-        sqdistance = (x - middle[0]) ** 2 + (i * hy + ymin - middle[1]) ** 2
-        mindistance = 10000
-        for j in range(len(centres)):
-            distance = (x - centres[j][0]) ** 2 + (
-                    i * hy + ymin - centres[j][1]) ** 2
-            if distance < mindistance:
-                mindistance = distance
-        if mindistance == sqdistance:
-            if i == 0 or i == n:
-                integral += hy / 2 * function1(
-                    function2([x, i * hy + ymin]) - centre)
-            else:
-                integral += hy * function1(
-                    function2([x, i * hy + ymin]) - centre)
-    return integral
-
-
-def twod_int(centre, function1, function2, xmax, xmin, ymax, ymin, nx, ny,
-             middle, centres):
-    integral = 0
-    hx = (xmax - xmin) / nx
-    for i in range(nx + 1):
-        x = i * hx
-        if i == 0 or i == nx:
-            integral += hx / 2 * oned_int(centre, function1, function2, ymax,
-                                          ymin, ny, xmin + x, middle, centres)
-        else:
-            integral += hx * oned_int(centre, function1, function2, ymax, ymin,
-                                      ny, xmin + x, middle, centres)
-    return integral
-
-
-def twod_cent_x_int(centre, function1, function2, xmax, xmin, ymax, ymin, nx,
-                    ny, middle, centres):
-    integral = 0
-    hx = (xmax - xmin) / nx
-    for i in range(nx + 1):
-        x = i * hx
-        if i == 0 or i == nx:
-            integral += hx / 2 * oned_x_int(centre, function1, function2, ymax,
-                                            ymin, ny, xmin + x, middle,
-                                            centres)
-        else:
-            integral += hx * oned_x_int(centre, function1, function2, ymax,
-                                        ymin, ny, xmin + x, middle, centres)
-    return integral
-
-
-def oned_x_int(centre, function1, function2, ymax, ymin, n, x, middle,
-               centres):
-    integral = 0
-    hy = (ymax - ymin) / n
-    for i in range(n + 1):
-        sqdistance = (x - middle[0]) ** 2 + (i * hy + ymin - middle[1]) ** 2
-        mindistance = 10000
-        for j in range(len(centres)):
-            distance = (x - centres[j][0]) ** 2 + (
-                    i * hy + ymin - centres[j][1]) ** 2
-            if distance < mindistance:
-                mindistance = distance
-        if mindistance == sqdistance:
-            if i == 0 or i == n:
-                integral += hy / 2 * x * function1(
-                    function2([x, i * hy + ymin]) - centre)
-            else:
-                integral += hy * x * function1(
-                    function2([x, i * hy + ymin]) - centre)
-    return integral
-
-
-def twod_cent_y_int(centre, function1, function2, xmax, xmin, ymax, ymin, nx,
-                    ny, middle, centres):
-    integral = 0
-    hx = (xmax - xmin) / nx
-    for i in range(nx + 1):
-        x = i * hx
-        if i == 0 or i == nx:
-            integral += hx / 2 * oned_y_int(centre, function1, function2, ymax,
-                                            ymin, ny, xmin + x, middle,
-                                            centres)
-        else:
-            integral += hx * oned_y_int(centre, function1, function2, ymax,
-                                        ymin, ny, xmin + x, middle, centres)
-    return integral
-
-
-def oned_y_int(centre, function1, function2, ymax, ymin, n, x, middle,
-               centres):
-    integral = 0
-    hy = (ymax - ymin) / n
-    for i in range(n + 1):
-        sqdistance = (x - middle[0]) ** 2 + (i * hy + ymin - middle[1]) ** 2
-        mindistance = 10000
-        for j in range(len(centres)):
-            distance = (x - centres[j][0]) ** 2 + (
-                    i * hy + ymin - centres[j][1]) ** 2
-            if distance < mindistance:
-                mindistance = distance
-        if mindistance == sqdistance:
-            if i == 0 or i == n:
-                integral += hy / 2 * (i * hy + ymin) * function1(
-                    function2([x, i * hy + ymin]) - centre)
-            else:
-                integral += hy * (i * hy + ymin) * function1(
-                    function2([x, i * hy + ymin]) - centre)
-    return integral
-
-
-def get_image(y0, m1, d, R):
-    """ Function to find the images of the star
-    
-    Parameters
-    ----------
-    y0:
-        position of the cente of the source star, in units of anguler Einstein radius
-    m1:
-        Mass of rightmost lens divided by the total mass
-    d:
-        separation of the lenses in angular Einstein radii
-    R:
-        angular radius of the source in angular Einstein radii
-    """
-    # print("y0 = (%f, %f), m1 = %f, d = %f\n" %(y0[0],y0[1],m1,d))
-    """ These 2 arrays give make up of the contour grid at each step of the iteration
-            n = the number of grid points (n x n) centred on each previously saved point at a given step of the iteration
-            precision = the radius of star whos images may be found with the resolution of grid at this step
-    """
-    n = (76, 5, 5, 5, 5, 5, 5, 5, 5, 5)
-    precision = (
-        0.9, 0.4, 0.04, 0.009, 0.0015, 0.0004, 0.00008, 0.00005, 0.00001)
-
-    def source(x, m1, d):
-        # Given an image point, this function tells you where the source is
-        y1 = x[0] - m1 * (x[0] - (1 - m1) * d) / (
-                (x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (1 - m1) * (
-                     x[0] + m1 * d) / ((x[0] + m1 * d) ** 2 + x[1] ** 2)
-        y2 = x[1] - m1 * (x[1]) / ((x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (
-                1 - m1) * (x[1]) / ((x[0] + m1 * d) ** 2 + x[1] ** 2)
-        return np.array([y1, y2])
-
-    """ This block creates an n[0] x n[0] grid from -3 to 3 in both coordinates, and saves all the image points that correspond to
-    source locations closer than precision[0] to the centre of the source
-    """
-    interesting_points = []
-    for i in range(n[0]):
-        for j in range(n[0]):
-            x = (-3 + i / (n[0] - 1) * 6, -3 + j / (n[0] - 1) * 6)
-            y = source(x, m1, d)
-            s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-            if np.sqrt(s2) < precision[0]:
-                interesting_points.append(x)
-    # Note that after this step, the distance between points on the contour grid is 6/(n[0]-1)
-    if 1.2 * R > precision[0]:
-        return np.array(interesting_points)
-
-    resolution = 6 / (n[0] - 1)
-    for i in range(len(precision) - 1):
-        image = []
-        resolution = resolution * 1 / (n[i + 1])
-        if 1.2 * R > precision[i + 1]:
-            for j in interesting_points:
-                for k in range(n[i + 1]):
-                    for l in range(n[i + 1]):
-                        x = (j[0] + (k - (n[i + 1] - 1) / 2) * resolution,
-                             j[1] + (l - (n[i + 1] - 1) / 2) * resolution)
-                        y = source(x, m1, d)
-                        s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-                        if np.sqrt(s2) < 1.1 * R:
-                            image.append(x)
-            return np.array(image)
-        else:
-            for j in interesting_points:
-                for k in range(n[i + 1]):
-                    for l in range(n[i + 1]):
-                        x = (j[0] + (k - (n[i + 1] - 1) / 2) * resolution,
-                             j[1] + (l - (n[i + 1] - 1) / 2) * resolution)
-                        y = source(x, m1, d)
-                        s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-                        if np.sqrt(s2) < precision[i + 1]:
-                            image.append(x)
-            interesting_points = image
-    return np.array(image)
-
-
-def cluster(image, R):
-    """Split the image points up into a number of clusters
-    
-    At first there are 10 clusters
-            1. The centre of each cluster are set to be equally
-                spaced out in angle, at a radius of 1
-            2. Each point is looped through and assigned to the
-                cluster with the closest centre
-            3. The centre of the clusters is set to be the mean
-                position of all the points in the cluster.
-                If a cluster has no points, then it's centre is set
-                to (100,100), effectively deleting the cluster
-            4. Each point is then reassigned to the nearest cluster
-    
-    Parameters
-    ----------
-    image:
-        a list of points, all of which are inside some image of the star
-    R:
-        radius of the star
-
-    """
-    no_of_clusters = 10
-    centres = []
-    clusters = []
-    cluster1 = []
-    cluster2 = []
-    cluster3 = []
-    cluster4 = []
-    cluster5 = []
-    cluster6 = []
-    cluster7 = []
-    cluster8 = []
-    cluster9 = []
-    cluster10 = []
-    for i in range(no_of_clusters):
-        centres.append((np.cos(i * 2 * np.pi / no_of_clusters),
-                        np.sin(i * 2 * np.pi / no_of_clusters)))
-    loops = 0
-    total = 0
-    while loops < 2:
-        changed = False
-        for point in image:
-            shortestsqdistance = 10000000
-            shortestindex = 0
-            for j in range(len(centres)):
-                distance = (point[0] - centres[j][0]) ** 2 + (
-                        point[1] - centres[j][1]) ** 2
-                if distance < shortestsqdistance:
-                    shortestsqdistance = distance
-                    shortestindex = j
-            if shortestindex == 0:
-                cluster1.append(point)
-            elif shortestindex == 1:
-                cluster2.append(point)
-            elif shortestindex == 2:
-                cluster3.append(point)
-            elif shortestindex == 3:
-                cluster4.append(point)
-            elif shortestindex == 4:
-                cluster5.append(point)
-            elif shortestindex == 5:
-                cluster6.append(point)
-            elif shortestindex == 6:
-                cluster7.append(point)
-            elif shortestindex == 7:
-                cluster8.append(point)
-            elif shortestindex == 8:
-                cluster9.append(point)
-            elif shortestindex == 9:
-                cluster10.append(point)
-        cluster1 = np.array(cluster1)
-        cluster2 = np.array(cluster2)
-        cluster3 = np.array(cluster3)
-        cluster4 = np.array(cluster4)
-        cluster5 = np.array(cluster5)
-        cluster6 = np.array(cluster6)
-        cluster7 = np.array(cluster7)
-        cluster8 = np.array(cluster8)
-        cluster9 = np.array(cluster9)
-        cluster10 = np.array(cluster10)
-        clusters = []
-        clusters.append(cluster1)
-        clusters.append(cluster2)
-        clusters.append(cluster3)
-        clusters.append(cluster4)
-        clusters.append(cluster5)
-        clusters.append(cluster6)
-        clusters.append(cluster7)
-        clusters.append(cluster8)
-        clusters.append(cluster9)
-        clusters.append(cluster10)
-        centres = []
-        for k in range(no_of_clusters):
-            if len(clusters[k]) != 0:
-                centres.append((sum(clusters[k][:, 0]) / len(clusters[k]),
-                                sum(clusters[k][:, 1]) / len(clusters[k])))
-            else:
-                centres.append((100, 100))
-        if loops < 1:
-            cluster1 = []
-            cluster2 = []
-            cluster3 = []
-            cluster4 = []
-            cluster5 = []
-            cluster6 = []
-            cluster7 = []
-            cluster8 = []
-            cluster9 = []
-            cluster10 = []
-            loops += 1
-        else:
-            if changed == False and total < 10:
-                """Now if the maximum distance from a point in a cluster to the centre of the cluster is either greater than 3
-                standard deviations, or 25 R, then it creates a new cluster centre on the further point, and goes back through
-                the loop again.
-                """
-                for k in range(no_of_clusters):
-                    maxdistance = 0
-                    maxindex = 0
-                    totalsqdistance = 0
-                    std = 0
-                    if len(clusters[k]) > 1:
-                        for i in range(len(clusters[k])):
-                            distance = (centres[k][0] - clusters[k][i][
-                                0]) ** 2 + (centres[k][1] - clusters[k][i][
-                                1]) ** 2
-                            totalsqdistance += distance
-                            if np.sqrt(distance) > maxdistance:
-                                maxdistance = np.sqrt(distance)
-                                maxindex = i
-                        std = np.sqrt(totalsqdistance / (len(clusters[k]) - 1))
-                        if maxdistance > 3 * std:
-                            done = False
-                            for j in range(5):
-                                if centres[j][0] == 100 and done == False:
-                                    centres[j] = clusters[k][maxindex]
-                                    done = True
-                                    cluster1 = []
-                                    cluster2 = []
-                                    cluster3 = []
-                                    cluster4 = []
-                                    cluster5 = []
-                                    cluster6 = []
-                                    cluster7 = []
-                                    cluster8 = []
-                                    cluster9 = []
-                                    cluster10 = []
-                                    loops -= 1
-                                    changed = True
-
-            if changed == False and total < 8:
-                """Now if 2 clusters are too close together, it makes them one cluster assuming this to be 1 image,
-                    and goes through the loop again
-                        However, if an infinite loop is found where at cluster is continually broken up then merged
-                        together (c.f paper), the total < 8 here, when compared with the total < 10 on the previous step
-                        ensure that the algorithm errs on the side of splitting them up.
-                """
-                for k in range(no_of_clusters):
-                    for j in range(no_of_clusters - k - 1):
-                        if np.sqrt((centres[k][0] - centres[j + k + 1][
-                            0]) ** 2 + (centres[k][1] - centres[j + k + 1][
-                            1]) ** 2) < 0.4 and (
-                                centres[k][0] and centres[j + k + 1][
-                            0]) != 100:
-                            centres[k] = (100, 100)
-                            cluster1 = []
-                            cluster2 = []
-                            cluster3 = []
-                            cluster4 = []
-                            cluster5 = []
-                            cluster6 = []
-                            cluster7 = []
-                            cluster8 = []
-                            cluster9 = []
-                            cluster10 = []
-                            loops -= 1
-                            changed = True
-
-            loops += 1
-            total += 1
-    return (np.array(clusters), np.array(centres))
-
-# ###############################################
-# ### FINITE SOURCE BINARY LENS (FSBL) MODELS ###
-# ###############################################
-#
-# class FSBL(ABC):
-#     """
-#     INPUTS:
-#     ###############################################################################
-#     lens_mass1, lens_mass2: Masses of the lenses (Msun)
-#     t0: Time of photometric peak, as seen from Earth (MJD.DDD)
-#     xS0: vector [RA, Dec] Source position on sky at t = t0 (arcsec) in an
-#     arbitrary ref. frame.
-#     beta: Angular distance between the source and the geometric center of the lens
-#         on the plane of the sky (mas). Can
-#          positive (u0_amp > 0 when u0_hat[0] < 0) or 
-#          negative (u0_amp < 0 when u0_hat[0] > 0).
-#     muL: vector [RA, Dec] Lens system proper motion (mas/yr)
-#     muS: vector [RA, Dec] Source proper motion (mas/yr)
-#     dL: Distance from the observer to the lens system (pc)
-#     dS: Distance from the observer to the source (pc)
-#     Radius: Radius of star in solar radii
-#     separation: Angular separation of the two lenses in units (mas)
-#     angle: Angle between binary axis (m2 -> m1) and negative RA axis.
-#     utilde: Limb darkening coeff, value chosen from [0, 1], 0 corresponds to
-#     uniformly bright source
-#     mag_src: Source magnitude in a single filter.
-#     b_sff: The ratio of the source flux to the total (source + neighbors + lens)
-#     b_sff = f_S / (f_S + f_L + f_N)
-#     ###############################################################################
-#     """
-#
-#     # CYL : Maybe we should put in the units using astropy.
-#     """
-#     """
-#
-#     def __init__(self, lens_mass1, lens_mass2, t0, xS0,
-#                  beta, muL, muS, dL, dS, radius,
-#                  separation, angle, utilde, mag_src, b_sff):
-#         self.M = lens_mass1 + lens_mass2
-#         self.m1 = lens_mass1 / self.M  # m1 is NOT lens mass 1!
-#         self.t0 = t0
-#         self.xS0 = np.array(xS0)
-#         self.beta = beta
-#         self.muL = np.array(muL)
-#         self.muS = np.array(muS)
-#         self.dL = dL
-#         self.dS = dS
-#         self.separation = separation
-#         self.utilde = utilde
-#         self.angle = angle / 180 * np.pi  # angle in radians
-#         self.radius = (
-#                                   radius * meter_per_Rsun / meter_per_AU) / dS  # Radius of star in arcsec
-#         self.b_sff = b_sff
-#         self.mag_src = mag_src
-#
-#         # Calculate the relative proper motion vector.
-#         # Note that this will be in the direction of theta_hat
-#         self.muRel = self.muS - self.muL  # mas/yr
-#
-#         # Calculate the Einstein radius (using the effective lens mass)
-#         self.thetaEhat = get_unit_vector(
-#             self.muRel)  # unit vector in direction of thetaE
-#         self.thetaEamp = get_angular_einstein_radius(self.M, self.dL,
-#                                                      self.dS)  # mas
-#         self.thetaE = self.thetaEamp * self.thetaEhat  # vector version of the einstein radius
-#
-#         # Defined from the other quantities
-#         self.u0 = get_u0(self.thetaEhat, self.beta,
-#                          self.thetaEamp)  # closest approach vector
-#
-#         # Angular separation vector between source and lens (vector from lens to source)
-#         self.thetaS0 = self.u0 * self.thetaEamp
-#
-#         # Position of the lens on sky at time t0
-#         self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
-#
-#         self.tE = get_einstein_time(self.thetaEamp, self.muRel,
-#                                     days_per_year)  # Einstein crossing time
-#
-#         # Angular separation between lenses in units of thetaE
-#         self.d = (self.separation / (self.thetaEamp * 1e-3))
-#
-#     def srce(self, x):
-#         """
-#         Lens equation, centered on the COM of the lens objects.
-#         Equation (15) in Dominik 1999, but with m1 instead of q.
-#         Note conversion between q and m1 given in Equation (10).
-#         """
-#         y1 = x[0]
-#         y1 -= self.m1 * (x[0] - (1 - self.m1) * self.d) / (
-#                     (x[0] - (1 - self.m1) * self.d) ** 2 + x[1] ** 2)
-#         y1 -= (1 - self.m1) * (x[0] + self.m1 * self.d) / (
-#                     (x[0] + self.m1 * self.d) ** 2 + x[1] ** 2)
-#         y2 = x[1]
-#         y2 -= self.m1 * (x[1]) / (
-#                     (x[0] - (1 - self.m1) * self.d) ** 2 + x[1] ** 2)
-#         y2 -= (1 - self.m1) * (x[1]) / (
-#                     (x[0] + self.m1 * self.d) ** 2 + x[1] ** 2)
-#
-#         return np.array([y1, y2])
-#
-#     def get_lens_astrometry(self, t):
-#         """
-#         Given a list of times, this returns the positions of both
-#         the lenses
-#         """
-#         t_yrs = (t - self.t0) / days_per_year
-#         xl = (
-#             self.xL0 if self.xL0.ndim == 1 else self.xL0[filt_idx]
-#         ) + np.outer(t_yrs, self.muL) * 1e-3
-#         return (xl, (xl + (1 - self.m1) * self.separation * np.array(
-#             [-np.cos(self.angle), np.sin(self.angle)]),
-#                      xl - self.m1 * self.separation * np.array(
-#                          [-np.cos(self.angle), np.sin(self.angle)])))
-#
-#     def get_astrometry_unlensed(self, t):
-#         """ Given a list of times, this returns the position of
-#         the centre of the source
-#         """
-#         dt_in_years = (t - self.t0) / days_per_year
-#         return (
-#             self.xS0 if self.xS0.ndim == 1 else self.xS0[filt_idx]
-#         ) + np.outer(dt_in_years, self.muS * 1e-3)
-#
-#     def get_caustic(self, t):
-#         """ This functions finds the position of the caustics at a list of times """
-#
-#         n = (51, 9,
-#              9)  # number of points in the grid for each step of the iteration (c.f paper)
-#         precision = (0.7, 0.3,
-#                      0.01)  # Max abs value of det to be considered a point on the caustic at each iteration
-#
-#         def source(x, m1, d):
-#             """ The inverse lens equation """
-#             y1 = x[0] - m1 * (x[0] - (1 - m1) * d) / (
-#                         (x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (1 - m1) * (
-#                              x[0] + m1 * d) / (
-#                              (x[0] + m1 * d) ** 2 + x[1] ** 2)
-#             y2 = x[1] - m1 * (x[1]) / (
-#                         (x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (1 - m1) * (
-#                  x[1]) / ((x[0] + m1 * d) ** 2 + x[1] ** 2)
-#             return np.array([y1, y2])
-#
-#         def caust(x, m1, d):
-#             """ This returns the value of the determinant given a point x """
-#             J11 = 1 - m1 / ((x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) + (
-#                         2 * m1 * (x[0] - (1 - m1) * d) ** 2) / (((x[0] - (
-#                         1 - m1) * d) ** 2 + x[1] ** 2) ** 2) - (1 - m1) / (
-#                               (x[0] + m1 * d) ** 2 + x[1] ** 2) + (
-#                               2 * (1 - m1) * (x[0] + m1 * d) ** 2) / (
-#                               ((x[0] + m1 * d) ** 2 + x[1] ** 2) ** 2)
-#             J22 = 1 - m1 / (
-#                         (x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) + 2 * m1 * (
-#                   x[1]) ** 2 / (((x[0] - (1 - m1) * d) ** 2 + x[
-#                 1] ** 2) ** 2) - (1 - m1) / (
-#                               (x[0] + m1 * d) ** 2 + x[1] ** 2) + 2 * (
-#                               1 - m1) * (x[1]) ** 2 / (
-#                               ((x[0] + m1 * d) ** 2 + x[1] ** 2) ** 2)
-#             J12 = 2 * m1 * x[1] * (x[0] - (1 - m1) * d) / (
-#                         ((x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) ** 2) + 2 * (
-#                               1 - m1) * x[1] * (x[0] + m1 * d) / (
-#                               ((x[0] + m1 * d) ** 2 + x[1] ** 2) ** 2)
-#             J = [[J11, J12], [J12, J22]]
-#             return np.linalg.det(J)
-#
-#         """ The first step of the iteration:
-#                 1. A grid of size 51x51 is created in the image plane
-#                 2. At each point on the grid the determinant is calculated
-#                 3. If the determinant is less than 0.7 that point is saved
-#         """
-#         interesting = []
-#         for i in range(n[0]):
-#             for j in range(n[0]):
-#                 x = (-2 + i / (n[0]) * 4, -2 + j / (n[0]) * 4)
-#                 det = caust(x, self.m1, self.d)
-#                 if det < precision[0] and det > -precision[0]:
-#                     interesting.append(x)
-#
-#         """The next steps in the iteration
-#                 1. A grid of size 9x9 is created in the image plane around each point that was saved in the previous step
-#                 2. At each point the determinant is calculated
-#                 3. If it has a determinant lower than the precision at this step, then it is saved.
-#         """
-#         image = []
-#         factor = 4 / ((n[0] - 1))
-#         for c in range(len(precision) - 1):
-#             image = []
-#             factor = factor / (n[c + 1] - 1)
-#             for i in range(len(interesting)):
-#                 for j in range(n[c + 1]):
-#                     for k in range(n[c + 1]):
-#                         x = (
-#                         interesting[i][0] + (j - (n[c + 1] - 1) / 2) * factor,
-#                         interesting[i][1] + (k - (n[c + 1] - 1) / 2) * factor)
-#                         det = caust(x, self.m1, self.d)
-#                         if det < precision[c + 1] and det > - precision[c + 1]:
-#                             image.append(x)
-#             interesting = image
-#         image = []
-#
-#         for j in interesting:
-#             # Each point is now converted from the image plane into the lens place
-#             image.append(source(j, self.m1, self.d))
-#
-#         """Converts from angular einstein coordinates into arcseconds, including rotating in line with the
-#             angle of the lens relative to the x-axis """
-#         caustic = self.thetaEamp * 1e-3 * np.array(image)
-#         lens = self.get_lens_astrometry(t)[0]
-#         rot = np.matrix([[-np.cos(self.angle), np.sin(self.angle)],
-#                          [np.sin(self.angle), np.cos(self.angle)]])
-#         caustic = np.array(caustic.dot(rot))
-#         caustics = []
-#         for i in range(len(t)):
-#             caustics.append(lens[i] + caustic)
-#         return np.array(caustics)
-#
-#     def get_resolved_astrometry(self, t):
-#         """ This function returns the position of the images for a list of times """
-#
-#         """This block sets up the parameters to be fed into the various functions:
-#             1. rot is the rotation/reflection matrix to convert to and from the centre of mass frame
-#                with the lenses along the x-axis, the frame in which the lens equation is calculated,
-#                to right ascension and declination
-#             2. COnverts the list of the times in the right units, and gets a list with the positions
-#                of the centre of the source and the centre of mass of the lens at each point in time
-#         """
-#         rot = np.matrix([[-np.cos(self.angle), np.sin(self.angle)],
-#                          [np.sin(self.angle), np.cos(self.angle)]])
-#         t_yrs = (t - self.t0) / 365.25
-#         source = self.get_astrometry_unlensed(t)
-#         lens = self.get_lens_astrometry(t)[0]
-#
-#         images = []
-#         for i in range(len(t_yrs)):
-#             """This block finds the positions of the images for a given time
-#                 1. Gets the position of the centre of the source in the centre of mass frame
-#                    in angular einstein units.
-#                 2. Finds the position of the images (c.f get_image())
-#                 3. Converts it back into arcseconds
-#             """
-#             source_pos = ((source[i] - lens[i]) / (self.thetaEamp * 1e-3))
-#             rot_source = np.array(source_pos.dot(rot))[0]
-#             positions = get_image(rot_source, self.m1, self.d,
-#                                   self.radius / (self.thetaEamp * 1e-3))
-#             image = (self.thetaEamp * 1e-3 * positions)
-#             image = np.array(image.dot(rot))
-#             images.append(lens[i] + image)
-#         return np.array(images)
-#
-#     def get_single_amplification(self, rot, R, args):
-#         """This functions find the amplification of the source at a given point,
-#             and is needed for multiprocessing to work
-#                 rot = rotation matrix
-#                 R = radius of the source in angular einstein units
-#                 args = (source, lens):
-#                     source = position of the centre of the source
-#                     lens = position of the centre of mass of the lens
-#         """
-#
-#         def F(y):
-#             """ This function gives the intensity of a point on the star, relative to the maximum intensity """
-#             r = np.sqrt(y[0] ** 2 + y[1] ** 2) / R
-#             if r > 1:
-#                 return 0
-#             else:
-#                 return 1 / (1 - self.utilde / 3) * (
-#                             1 - self.utilde + self.utilde * np.sqrt(
-#                         1 - r ** 2))
-#
-#         # Converts the source position into the right units/CoM frame, and
-#         # creates a variable for storing the flux_weighted area.
-#         source_pos = ((args[0] - args[1]) / (self.thetaEamp * 1e-3))
-#         rot_source = np.array(source_pos.dot(rot))[0]
-#         flux_weighted_area = 0
-#
-#         """ Calculates the amplification:
-#             1. Finds the images (c.f get_image())
-#             2. Splits the list of image points up into several clusters (c.f cluster())
-#             3. Creates a grid and integrates over each cluster (c.f twod_int()) to find the
-#                flux weighted area
-#             4. Returns the amplification by dividing by pi R^2
-#         """
-#         positions = get_image(rot_source, self.m1, self.d, R)
-#         points = cluster(positions, R)
-#         clusters = points[0]
-#         centres = points[1]
-#         for j in range(len(clusters)):
-#             if len(clusters[j]) != 0:
-#                 middle = centres[j]
-#                 x = clusters[j][:, 0]
-#                 xmin = min(x)
-#                 xmax = max(x)
-#                 y = clusters[j][:, 1]
-#                 ymin = min(y)
-#                 ymax = max(y)
-#                 flux_weighted_area += twod_int(rot_source, F, self.srce, xmax,
-#                                                xmin, ymax, ymin, 50, 50,
-#                                                middle, centres)
-#         return flux_weighted_area / (np.pi * R ** 2)
-#
-#     def get_amplification(self, t, filt_idx=0):
-#         """ Given a list of times, returns the amplifications at each point in time """
-#
-#         """ Sets up a bunch of needed parameters
-#                 R = radius of the source in angular einstein units
-#                 invrot and rot = the rotations matrices to convert to and from the frame
-#                     in which the lens equation was calculated
-#                 t_yrs = the times in the right units
-#                 source, lens = position of the source, lens at the list of times
-#                 arguments = an array of arguments that will be passed into get_single_amplification
-#         """
-#         R = self.radius / (self.thetaEamp * 1e-3)
-#         rot = np.matrix([[-np.cos(self.angle), np.sin(self.angle)],
-#                          [np.sin(self.angle), np.cos(self.angle)]])
-#         t_yrs = (t - self.t0) / 365.25
-#         source = self.get_astrometry_unlensed(t)
-#         lens = self.get_lens_astrometry(t)[0]
-#         arguments = []
-#
-#         for i in range(len(t_yrs)):
-#             arguments.append((source[i], lens[i]))
-#
-#         """ Calculates the amplifications
-#                 1. Partial takes a function and creates a new function with fewer parameters:
-#                         So this takes get_single_amplification and creates a new function in which rot, and R
-#                         are set and arguments is the only parameter that needs to be entered
-#                 2. Pool creates 4 separate processes, i.e my laptop has 4 cpu cores, so it will calculate 4 amplifications
-#                         at the same time, 1 in each core. To check how many cores you have, call cpu_count()
-#                 3. p.map will pass the list of arguments into the function f and put the results in the variable result,
-#                         calculating 4 points at a time
-#         """
-#         f = partial(self.get_single_amplification, rot, R)
-#         p = Pool(processes=4)
-#         result = p.map(f, arguments)
-#         return np.array(result)
-#
-#     def get_photometry(self, t):
-#         mag_zp = 30.0  # arbitrary but allows for negative blend fractions.
-#         flux_zp = 1.0
-#
-#         points = self.get_animation_points(t)
-#
-#         amplifications = points[0]
-#         finitesource = points[1]
-#         images = points[2]
-#         centroids = points[3]
-#
-#         flux_src = flux_zp * 10 ** ((self.mag_src - mag_zp) / -2.5)
-#         flux_model = flux_src * amplifications
-#         # CYL : FIXME-- check whether this is right.
-#         # I THINK you just sum up all the amplifications b/c surface brightness is conserved.
-#         # ALSO: Do we need a way to distinguish the possiblities that the different lenses
-#         # can have different fluxes?
-#
-#         # Account for blending, if necessary.
-#         try:
-#             # Adding flux of neighbors and lenses
-#             # b_sff = fS / (fS + fN + fL)
-#             flux_model += flux_src * (1.0 - self.b_sff) / self.b_sff
-#         except AttributeError:
-#             pass
-#
-#         # Catch the edge case where we exceed the zeropoint.
-#         bad = np.where(flux_model <= 0)[0]
-#         if len(bad) > 0:
-#             print('Warning: get_photometry: bad flux encountered.')
-#             flux_model[bad] = np.nan
-#
-#         mag_model = -2.5 * np.log10(flux_model / flux_zp) + mag_zp
-#
-#         return mag_model
-#
-#     # CYL : FIXME-- I HAVE NO IDEA IF THIS WILL WORK
-#     def get_astrometry(self, t):
-#         '''
-#         Position of the observed source position in (arcsec???)
-#         '''
-#         points = self.get_animation_points(t)
-#
-#         amplifications = points[0]
-#         finitesource = points[1]
-#         images = points[2]
-#         centroids = points[3]
-#
-#         srce_pos_model = (
-#             self.xS0 if self.xS0.ndim == 1 else self.xS0[filt_idx]
-#         ) + np.outer((t - self.t0) / days_per_year,
-#                                              self.muS) * 1e-3
-#         pos_model = srce_pos_model + centroids
-#
-#         return pos_model
-#
-#     def log_likely_photometry(self, t, mag_obs, mag_err_obs):
-#         mag_model = self.get_photometry(t)
-#
-#         lnL_term1 = -0.5 * ((mag_obs - mag_model) / mag_err_obs) ** 2
-#         lnL_term2 = -0.5 * np.log(2.0 * math.pi * mag_err_obs ** 2)
-#         lnL = lnL_term1 + lnL_term2
-#
-#         return lnL
-#
-#     def log_likely_astrometry(self, t, x_obs, y_obs, x_err_obs, y_err_obs):
-#         pos_model = self.get_astrometry(t)
-#
-#         lnL_x_t1 = -0.5 * ((x_obs - pos_model[:, 0]) / x_err_obs) ** 2
-#         lnL_x_t2 = -0.5 * np.log(2.0 * math.pi * x_err_obs ** 2)
-#         lnL_y_t1 = -0.5 * ((y_obs - pos_model[:, 1]) / y_err_obs) ** 2
-#         lnL_y_t2 = -0.5 * np.log(2.0 * math.pi * y_err_obs ** 2)
-#
-#         lnL = lnL_x_t1 + lnL_x_t2 + lnL_y_t1 + lnL_y_t2
-#
-#         return lnL
-#
-#     def get_animation_point(self, rot, R, args):
-#         """This functions find the amplification, position of images, and centroid at
-#         a given point and is needed for multiprocessing to work
-#             rot = rotation matrix
-#             invrot = inverse rotation matric
-#             R = radius of the source in angular einstein units
-#             args = (source, lens):
-#                 source = position of the centre of the source
-#                 lens = position of the centre of mass of the lens
-#         """
-#
-#         def F(y):
-#             """ This function gives the intensity of a point on the star, relative to the maximum intensity """
-#             r = np.sqrt(y[0] ** 2 + y[1] ** 2) / R
-#             if r > 1:
-#                 return 0
-#             else:
-#                 return 1 / (1 - self.utilde / 3) * (
-#                             1 - self.utilde + self.utilde * np.sqrt(
-#                         1 - r ** 2))
-#
-#         """
-#         Converts the source position into the right units/CoM frame, and
-#         creates a variable for storing the flux_weighted area, and the flux weighted area
-#         multiplied by x and y to calculate the position of the centre of the light
-#         """
-#         source_pos = ((args[0] - args[1]) / (self.thetaEamp * 1e-3))
-#         rot_source = np.array(source_pos.dot(rot))[0]
-#         area = 0
-#         x_int = 0
-#         y_int = 0
-#
-#         """ Calculates the relevant quantities:
-#             1. Finds the images (c.f get_image())
-#             2. Splits the list of image points up into several clusters (c.f cluster())
-#             3. Creates a grid and integrates over each cluster (c.f twod_int()) to find the
-#                flux weighted area, as well as the centroid integrals
-#             4. Returns the amplification by dividing by pi R^2, the images, and the centroid position
-#         """
-#         positions = get_image(rot_source, self.m1, self.d, R)
-#         image = (self.thetaEamp * 1e-3 * positions)
-#         image = np.array(image.dot(rot))
-#         image = args[1] + image
-#         points = cluster(positions, R)
-#         clusters = points[0]
-#         centres = points[1]
-#         for j in range(len(clusters)):
-#             if len(clusters[j]) != 0:
-#                 middle = centres[j]
-#                 x = clusters[j][:, 0]
-#                 xmin = min(x)
-#                 xmax = max(x)
-#                 y = clusters[j][:, 1]
-#                 ymin = min(y)
-#                 ymax = max(y)
-#                 area += twod_int(rot_source, F, self.srce, xmax, xmin, ymax,
-#                                  ymin, 50, 50, middle, centres)
-#                 x_int += twod_cent_x_int(rot_source, F, self.srce, xmax, xmin,
-#                                          ymax, ymin, 50, 50, middle, centres)
-#                 y_int += twod_cent_y_int(rot_source, F, self.srce, xmax, xmin,
-#                                          ymax, ymin, 50, 50, middle, centres)
-#         centroid = np.array([x_int / area, y_int / area])
-#         centroid = np.array(centroid.dot(rot))[0]
-#         centroid = args[1] + centroid * self.thetaEamp * 1e-3
-#
-#         return (area / (np.pi * R ** 2), image, centroid)
-#
-#     def get_animation_points(self, t):
-#         """ Calculates the amplifications, image positions, and centroid positions"""
-#         """ Sets up a bunch of needed parameters
-#                 R = radius of the source in angular einstein units
-#                 invrot and rot = the rotations matrices to convert to and from the frame
-#                     in which the lens equation was calculated
-#                 t_yrs = the times in the right units
-#                 source, lens = position of the source, lens at the list of times
-#                 arguments = an array of arguments that will be passed into get_single_amplification
-#                 amplifications, images, centroids = arrays to store the results
-#         """
-#         R = self.radius / (self.thetaEamp * 1e-3)
-#         rot = np.matrix([[-np.cos(self.angle), np.sin(self.angle)],
-#                          [np.sin(self.angle), np.cos(self.angle)]])
-#         t_yrs = (t - self.t0) / 365.25
-#         source = self.get_astrometry_unlensed(t)
-#         lens = self.get_lens_astrometry(t)[0]
-#         amplifications = []
-#         images = []
-#         centroids = []
-#         arguments = []
-#
-#         for i in range(len(t_yrs)):
-#             arguments.append((source[i], lens[i]))
-#
-#         """ Calculates the relevant quantities:
-#                 1. Partial takes a function and creates a new function with fewer parameters:
-#                         So this takes get_single_amplification and creates a new function in which rot, invrot, and R
-#                         are set and arguments is the only parameter that needs to be entered
-#                 2. Pool creates 4 separate processes, i.e my laptop has 4 cpu cores, so it will calculate 4 amplifications
-#                         at the same time, 1 in each core. To check how many cores you have, call cpu_count()
-#                 3. p.map will pass the list of arguments into the function f and put the results in the variable result,
-#                         calculating 4 points at a time
-#         """
-#         f = partial(self.get_animation_point, rot, R)
-#         p = Pool(processes=4)
-#         result = p.map(f, arguments)
-#
-#         for i in range(len(t_yrs)):
-#             amplifications.append(result[i][0])
-#             images.append(result[i][1])
-#             centroids.append(result[i][2])
-#         return (
-#         np.array(amplifications), np.array(images), np.array(centroids))
-#
-#     def animate(self, crossings, time_steps, frame_time, name, size, zoom):
-#         """Creates an mp4 animation of the event:
-#                 crossings = The number of einstein crossing times to animate
-#                 time_steps = The number of time_steps either side of the peak
-#                 frame_time = The time in ms for each frame
-#                 name = the save name of the file
-#                 size = [horizontal, vertical] cm's
-#                 zoom = # of einstein radii plotted in vertical direction
-#         """
-#         times = np.array(range(-time_steps, time_steps + 1, 1))
-#         tau = crossings * times / (-times[0])
-#         t = (tau * self.tE) + self.t0
-#         points = self.get_animation_points(t)
-#         caustic = self.get_caustic(t)
-#         rl = self.get_lens_astrometry(t)[1]
-#         rs = self.get_astrometry_unlensed(t)
-#         lens1 = rl[0]
-#         lens2 = rl[1]
-#         image = points[1]
-#         A = points[0]
-#         centroids = points[2]
-#         xcentroids = centroids[:, 0]
-#         ycentroids = centroids[:, 1]
-#         lens = self.get_lens_astrometry(t)[0]
-#         fig = plt.figure(figsize=[size[0], size[1]])
-#         matplotlib.rc('xtick', labelsize=25)
-#         matplotlib.rc('ytick', labelsize=25)
-#         ax1 = fig.add_subplot(2, 1, 1)
-#         ax2 = fig.add_subplot(2, 1, 2)
-#         patch = plt.Circle(rs[0], self.radius, color='green')
-#         line1, = ax1.plot([], 'b.', markersize=20, label="Lens")
-#         line2, = ax1.plot([], 'g.', markersize=1, label="Source")
-#         line3, = ax1.plot([], 'r.', markersize=5, label="Image")
-#         line4, = ax1.plot([], 'y.', markersize=5, label="Caustic")
-#         line5, = ax1.plot([], 'b.', markersize=20)
-#         line6, = ax1.plot(xcentroids, ycentroids, 'm', linewidth=3,
-#                           label="Image Centroid")
-#         line7, = ax2.plot(t, A, linewidth=4)
-#         ax1.set_xlabel("RA (arcsec)", fontsize=40)
-#         ax1.set_ylabel("Dec (arcsec)", fontsize=40)
-#         ax1.add_patch(patch)
-#         ax1.set_xlim(
-#             (lens[0][0] + lens[-1][0]) / 2 - zoom * self.thetaEamp * 1e-3 * 2 *
-#             size[0] / size[1],
-#             (lens[0][0] + lens[-1][0]) / 2 + zoom * self.thetaEamp * 1e-3 * 2 *
-#             size[0] / size[1])
-#         ax1.set_ylim(
-#             (lens[0][1] + lens[-1][1]) / 2 - zoom * self.thetaEamp * 1e-3,
-#             (lens[0][1] + lens[-1][1]) / 2 + zoom * self.thetaEamp * 1e-3)
-#         ax1.legend(fontsize=25, markerscale=3)
-#         ax1.invert_xaxis()
-#         ax2.set_xlabel("Time(days)", fontsize=40)
-#         ax2.set_ylabel("Amplification", fontsize=40)
-#         line = [line1, line2, line3, line4, line5, line6, line7]
-#
-#         # this function is called at every frame, with i being the number of the frame that it's currently on
-#         def update(i, rs, lens1, line, image, caustic, lens2, tau,
-#                    magnification, xcents, ycents):
-#             line[0].set_data(lens1[i, 0], lens1[i, 1])
-#             line[1].set_data(rs[i][0], rs[i][1])
-#             line[2].set_data(image[i][:, 0], image[i][:, 1])
-#             line[3].set_data(caustic[i][:, 0], caustic[i][:, 1])
-#             line[4].set_data(lens2[i, 0], lens2[i, 1])
-#             line[5].set_data(xcents[:i], ycents[:i])
-#             line[6].set_data(tau[:i], magnification[:i])
-#             patch.center = rs[i]
-#             return line
-#             """
-#             FuncAnimation takes in arguments:
-#             fig = background figure
-#             update = function that is called every frame
-#             len(tau) = the number of frames, so now the first argument passed into update (i) will be (0,1,2...len(tau))
-#             fargs specifies the other arguments to pass into update
-#             blit being true means that each frame, if there are elements of it that don't change from the last frame,
-#             it won't replot them, so this makes it faster
-#             interval = number of milliseconds between each frame
-#             alternatively you can specify fps in save after the file name
-#             """
-#
-#         ani = animation.FuncAnimation(fig, update, len(tau),
-#                                       fargs=[rs, lens1, line, image, caustic,
-#                                              lens2, t, A, xcentroids,
-#                                              ycentroids], blit=True,
-#                                       interval=frame_time)
-#         ani.save("%s.mp4" % name, writer="ffmpeg")
-#         return
-#
-#
-# class FSBL_parallax(FSBL):
-#     """
-#     DESCRIPTION:
-#     Finite Source (Static) Binary Lens model for microlensing. This model includes
-#     proper motions of both the lens and source AND parallax (both the
-#     microlensing parallax effects on the photometry and astrometry.
-#     """
-#
-#     def __init__(self, raL, decL, lens_mass1, lens_mass2, t0, xS0,
-#                  beta, muL, muS, dL, dS, radius,
-#                  separation, angle, utilde, mag_src, b_sff):
-#         """
-#         INPUTS:
-#         ###############################################################################
-#         raL: Right ascension of the lens in decimal degrees.
-#         decL: Declination of the lens in decimal degrees.
-#         Rest same as FSBL.
-#         ###############################################################################
-#         """
-#         self.raL = raL
-#         self.decL = decL
-#         self.piS = 1.0 / dS
-#         self.piL = 1.0 / dL
-#         super(FSBL_parallax, self).__init__(lens_mass1, lens_mass2, t0, xS0,
-#                                             beta, muL, muS, dL, dS, radius,
-#                                             separation, angle, utilde, mag_src,
-#                                             b_sff)
-#
-#         # parallax0 = parallax.parallax_in_direction(self.raL, self.decL, np.array([self.t0]))
-#         # self.xL0 = self.xL0 - (self.piL - self.piS) * parallax0
-#         # This function needs to be fixed
-#         # self.calc_piE_ecliptic()
-#
-#         return
-#
-#     def get_centroid_shift(self, t):
-#         """
-#         Needs to be changed from the PSPL_parallax
-#         """
-#         tau = (t - self.t0) / self.tE
-#
-#         # Lens-induced astrometric shift of the sum of all source images (in mas)
-#         numer = (np.outer(tau, self.thetaE_hat) + self.u0) * self.thetaE_amp
-#         denom = (tau ** 2.0 + self.u0_amp ** 2.0 + 2.0).reshape(numer.shape[0],
-#                                                                 1)
-#         shift = numer / denom
-#
-#         return shift
-#
-#     def get_astrometry_unlensed(self, t):
-#         """ Given a list of times, this returns the position of the centre of the source """
-#         parallax_vec = parallax.parallax_in_direction(self.raL, self.decL, t)
-#         dt_in_years = (t - self.t0) / days_per_year
-#
-#         xS = (
-#             self.xS0 if self.xS0.ndim == 1 else self.xS0[filt_idx]
-#         ) + np.outer(dt_in_years, self.muS * 1e-3) + (
-#                     self.piS * parallax_vec)
-#
-#         return xS
-#
-#     def get_lens_astrometry(self, t):
-#         """
-#         Given a list of times, this returns the positions of both the lenses
-#         """
-#         parallax_vec = class PSBL_PhotAstromParam6(PSPL_Param):
-#     """
-#     Point source binary lens.
-#     It has 3 more parameters than PSPL (additional mass term, separation,
-#     and angle of approach). Note that this is a STATIC binary lens, i.e.
-#     there is no orbital motion.
-#
-#     Attributes
-#     ----------
-#     t0_prim : float
-#         Time of projected closest approach between the source and the geometric center of the
-#         lens system (before parallax is applied and in the SSB frame).
-#     u0_amp_prim : float
-#         Angular distance between the source and the PRIMARY lens
-#         on the plane of the sky at closest approach in units of thetaE. Can be
-#           * positive (u0_amp > 0 when u0_hat[0] > 0) or
-#           * negative (u0_amp < 0 when u0_hat[0] < 0).
-#     tE : float
-#         Einstein crossing time (days).
-#     thetaE : float
-#         The size of the Einstein radius in (mas).
-#     piS : float
-#         Amplitude of the parallax (1AU/dS) of the source. (mas)
-#     piE_E : float
-#         The microlensing parallax in the East direction in units of thetaE
-#     piE_N : float
-#         The microlensing parallax in the North direction in units of thetaE
-#     xS0_E : float
-#         R.A. of source position on sky at t = t0 (arcsec) in an
-#         arbitrary ref. frame.
-#     xS0_N : float
-#         Dec. of source position on sky at t = t0 (arcsec) in an
-#         arbitrary ref. frame.
-#     muS_E : float
-#         RA Source proper motion (mas/yr)
-#     muS_N : float
-#         Dec Source proper motion (mas/yr)
-#     beta : float
-#         Angular distance between the source and the GEOMETRIC center
-#         of the lenses on the plane of the sky (mas).
-#     q : float
-#         Mass ratio (M2 / M1)
-#     sep : float
-#         Angular separation of the two lenses (mas)
-#     alpha : float
-#         Angle made between the binary axis and North;
-#         measured in degrees East of North.
-#     b_sff : numpy array or list
-#         The ratio of the source flux to the total (source + neighbors + lenses). One
-#         for each filter.
-#     mag_src : numpy array or list
-#         Source magnitude, unlensed. One in each filter.
-#     root_tol : float
-#         Tolerance in comparing the polynomial roots to the physical solutions. Default = 1e-8
-#     """
-#     fitter_param_names = ['t0', 'u0_amp', 'tE', 'thetaE', 'piS',
-#                           'piE_E', 'piE_N', 'xS0_E', 'xS0_N', 'muS_E', 'muS_N',
-#                           'q', 'sep', 'alpha']
-#     additional_param_names = ['mL', 'piL', 'piRel',
-#                               'muL_E', 'muL_N',
-#                               'muRel_E', 'muRel_N']
-#
-#     paramAstromFlag = True
-#     paramPhotFlag = True
-#     orbitFlag = False
-#
-#     def __init__(self, t0_prim, u0_amp_prim, tE, thetaE, piS,
-#                  piE_E, piE_N, xS0_E, xS0_N, muS_E, muS_N,
-#                  q, sep, alpha,
-#                  b_sff, mag_src,
-#                  raL=None, decL=None, root_tol=1e-8):
-#         self.t0_prim = t0_prim
-#         self.u0_amp_prim = u0_amp_prim
-#         self.tE = tE
-#         self.piE = np.array([piE_E, piE_N])
-#         self.thetaE_amp = thetaE
-#         self.xS0 = np.array([xS0_E, xS0_N])
-#         self.muS = np.array([muS_E, muS_N])
-#         self.piS = piS
-#         self.q = q
-#         self.sep = sep
-#         self.alpha = alpha
-#         self.alpha_rad = self.alpha * np.pi / 180.0
-#         self.b_sff = b_sff
-#         self.mag_src = mag_src
-#         self.raL = raL
-#         self.decL = decL
-#         self.root_tol = root_tol
-#
-#         # Check variable formatting.
-#         super().__init__()
-#
-#         # Derived quantities
-#         self.phi_rad = self.alpha_rad - np.arctan2(piE_E, piE_N)
-#         self.t0 = self.t0_prim - 0.5 * self.tE * self.sep * np.cos(self.phi_rad) / self.thetaE_amp
-#         self.u0_amp = self.u0_amp_prim - 0.5 * self.sep * np.sin(self.phi_rad) / self.thetaE_amp
-#
-#         self.beta = self.u0_amp * self.thetaE_amp
-#         self.piE_amp = np.linalg.norm(self.piE)
-#         self.piRel = self.piE_amp * self.thetaE_amp
-#         self.muRel_amp = self.thetaE_amp / (self.tE / days_per_year)
-#         self.piL = self.piRel + self.piS
-#
-#         kappa_tmp = 4.0 * const.G / (const.c ** 2 * units.AU)
-#         kappa = kappa_tmp.to(units.mas / units.Msun,
-#                              equivalencies=units.dimensionless_angles()).value
-#         self.mL = self.thetaE_amp ** 2 / (self.piRel * kappa)
-#         self.mLp = self.mL / (1.0 + self.q)
-#         self.mLs = self.mLp * self.q
-#
-#         # Calculate the distance to source and lens.
-#         dL = (self.piL * units.mas).to(units.parsec,
-#                                        equivalencies=units.parallax())
-#         dS = (self.piS * units.mas).to(units.parsec,
-#                                        equivalencies=units.parallax())
-#         self.dL = dL.to('pc').value
-#         self.dS = dS.to('pc').value
-#
-#         # Get the directional vectors.
-#         self.thetaE_hat = self.piE / self.piE_amp
-#         self.muRel_hat = self.thetaE_hat
-#         self.thetaE = self.thetaE_amp * self.thetaE_hat
-#
-#         # Calculate the relative velocity vector. Note that this will be in the
-#         # direction of theta_hat
-#         self.muRel = self.muRel_amp * self.thetaE_hat
-#         self.muRel_E, self.muRel_N = self.muRel
-#         self.muL = self.muS - self.muRel
-#         self.muL_E, self.muL_N = self.muL
-#
-#         # Calculate m1 and m2 (see PSBL writeup) -- note these are the individual Einstein radii**2
-#         inv_dist_diff = (1.0 / dL) - (1.0 / dS)
-#         m1 = units.rad ** 2 * (4 * const.G * self.mLp * units.Msun / const.c ** 2) * inv_dist_diff
-#         m2 = units.rad ** 2 * (4 * const.G * self.mLs * units.Msun / const.c ** 2) * inv_dist_diff
-#         self.m1 = m1.to(units.arcsec ** 2).value  # arcsec^2
-#         self.m2 = m2.to(units.arcsec ** 2).value
-#
-#         # Comment on sign conventions:
-#         # thetaS0 = xS0 - xL0
-#         # (difference in positions on sky, Solar System barycentric, at t0)
-#         # u0 = thetaS0 / thetaE -- so u0 is source - lens position vector
-#         # if u0_E > 0 then the Source is to the East of the lens
-#         # if u0_E < 0 then the source is to the West of the lens
-#         # We adopt the following sign convention (same as Gould:2004):
-#         #    u0_amp > 0 means u0_E > 0
-#         #    u0_amp < 0 means u0_E < 0
-#         # Note that we assume beta = u0_amp (with same signs).
-#
-#         # Calculate the closest approach vector. Define beta sign convention
-#         # same as of Andy Gould does with beta > 0 means u0_E > 0
-#         # (lens passes to the right of the source as seen from Earth or Sun).
-#         # The function u0_hat_from_thetaE_hat is programmed to use thetaE_hat and beta, but
-#         # the sign of beta is always the same as the sign of u0_amp. Therefore this
-#         # usage of the function with u0_amp works exactly the same.
-#         self.u0_hat = u0_hat_from_thetaE_hat(self.thetaE_hat, self.beta)
-#         self.u0 = np.abs(self.u0_amp) * self.u0_hat
-#
-#         # Angular separation vector between source and lens (vector from lens to source)
-#         self.thetaS0 = self.u0 * self.thetaE_amp  # mas
-#
-#         # Calculate the position of the lens on the sky at time, t0
-#         self.xL0 = self.xS0 - (self.thetaS0 * 1e-3)
-#
-#         return parallax.parallax_in_direction(self.raL, self.decL, t)
-#         t_yrs = (t - self.t0) / days_per_year
-#
-#         xL_sys = (
-#             self.xL0 if self.xL0.ndim == 1 else self.xL0[filt_idx]
-#         ) + np.outer(t_yrs, self.muL * 1e-3) + (
-#                     self.piL * parallax_vec)
-#
-#         cosa = np.cos(self.angle)
-#         sina = np.sin(self.angle)
-#
-#         xL1 = xL_sys + (1 - self.m1) * self.separation * np.array(
-#             [-cosa, sina])
-#         xL2 = xL_sys - self.m1 * self.separation * np.array([-cosa, sina])
-#         return (xL_sys, (xL1, xL2))
-#
-#     def get_astrometry(self, t):
-#         """
-#         Must be changed form PSPL_Parallax
-#         """
-#         # Things we will need.
-#         dt_in_years = (t - self.t0) / days_per_year
-#
-#         # Get the parallax vector for each date.
-#         parallax_vec = parallax.parallax_in_direction(self.raL, self.decL, t)
-#
-#         # Equation of motion for just the background source.
-#         xS_unlensed = (
-#             self.xS0 if self.xS0.ndim == 1 else self.xS0[filt_idx]
-#         ) + np.outer(dt_in_years, self.muS) * 1e-3
-#         xS_unlensed += (self.piS * parallax_vec) * 1e-3  # arcsec
-#
-#         # Equation of motion for the relative angular separation between the background source and lens.
-#         thetaS = self.thetaS0 + np.outer(dt_in_years, self.muRel)  # mas
-#         thetaS -= (self.piRel * parallax_vec)  # mas
-#         u_vec = thetaS / self.thetaE_amp
-#         u_amp = np.linalg.norm(u_vec, axis=1)
-#
-#         denom = u_amp ** 2 + 2.0
-#
-#         shift = thetaS / denom.reshape((len(u_amp), 1))  # mas
-#
-#         xS = xS_unlensed + (shift * 1e-3)  # arcsec
-#
-#         return xS
-#
-#     def get_resolved_amplification(self, t):
-#         """
-#         Must be changed from PSPL_Parallax
-#         """
-#         """Get the photometric amplification term at a set of times, t for both the
-#         plus and minus images.
-#
-#         Inputs
-#         ----------
-#         t: Array of times in MJD.DDD
-#         """
-#         # Get the parallax vector for each date.
-#         parallax_vec = parallax.parallax_in_direction(self.raL, self.decL, t)
-#
-#         # Equation of relative motion (angular on sky) Eq. 16 from Hog+ 1995
-#         dt_in_years = (t - self.t0) / days_per_year
-#         thetaS = self.thetaS0 + np.outer(dt_in_years, self.muRel) - (
-#                     self.piRel * parallax_vec)  # mas
-#         u = thetaS / self.thetaE_amp
-#         u_amp = np.linalg.norm(u, axis=1)
-#
-#         A_plus = 0.5 * (
-#                     (u_amp ** 2 + 2) / (u_amp * np.sqrt(u_amp ** 2 + 4)) + 1)
-#         A_minus = 0.5 * (
-#                     (u_amp ** 2 + 2) / (u_amp * np.sqrt(u_amp ** 2 + 4)) - 1)
-#
-#         return (A_plus, A_minus)
-#
-#     def calc_piE_ecliptic(self):
-#         """
-#         Must be changed from PSPL_parallax
-#         """
-#         # Project the microlensing parallax into parallel and perpendicular
-#         # w.r.t. the ecliptic... useful quantities.
-#         parallax_vec_at_t0 = \
-#         parallax.parallax_in_direction(self.raL, self.decL, np.array([self.t0]))[0]
-#
-#         # Unit vector parallel to the ecliptic
-#         par_hat = parallax_vec_at_t0 / np.linalg.norm(parallax_vec_at_t0)
-#
-#         # Unit vector perpendicular to the ecliptic
-#         # Cross product with -z vector (where z increases along the line of sight) in order
-#         # to define the perpindicular to the ecliptic. Ideally, this would point to the North
-#         # Galactic pole; but I am not sure if it does.
-#         perp_hat = np.cross(np.append(par_hat, [0]), np.array([0, 0, -1]))[0:2]
-#
-#         # Project piE_EN onto piE_parallel_perpendicular
-#         proj_piE_eclipt = np.dot(self.piE, par_hat)
-#         proj_piE_eclipt_ortho = np.dot(self.piE, perp_hat)
-#
-#         # Save into a new vector
-#         self.piE_eclipt = np.array([proj_piE_eclipt, proj_piE_eclipt_ortho])
-#
-#         return
-#
-#
-#
-#
-# class FSBL_orbital_parallax(FSBL_parallax):
-#     def __init__(self, a, e, i, Omega, arg_peri, P, t_peri, alpha, raL, decL,
-#                  lens_mass1, lens_mass2, t0, xS0,
-#                  beta, muL, muS, dL, dS, radius,
-#                  utilde, mag_src, b_sff):
-#         """
-#         INPUTS:
-#         ###############################################################################
-#         a = semi-major axis (AU)
-#         e = eccentricity
-#         i = inclination (deg)
-#         Omega = ascending node (deg)
-#         arg_peri = argument of periapsis (deg)
-#         P = Orbital period (yrs)
-#         t_peri = time of periapsis (MJD)
-#         alpha = angle between lens-source trajectory and x-axis
-#         Rest same as FSBL_parallax.
-#         ###############################################################################
-#         """
-#         separation = 0
-#         angle = 0
-#         super(FSBL_orbital_parallax, self).__init__(raL, decL, lens_mass1,
-#                                                     lens_mass2, t0, xS0,
-#                                                     beta, muL, muS, dL, dS,
-#                                                     radius, separation, angle,
-#                                                     utilde, mag_src, b_sff)
-#
-#         self.a = a / dL  # Converts a from AU to arcsec
-#         self.e = e
-#         self.i = i / 180 * np.pi  # Converts the Euler angles into radians
-#         self.Omega = Omega / 180 * np.pi
-#         self.arg_peri = arg_peri / 180 * np.pi
-#         self.P = P * 365.25
-#         self.t_peri = t_peri
-#         self.alpha = alpha
-#         return
-#
-#     def get_lens_astrometry(self, t):
-#         """Gets the positions of the lenses at various points in times"""
-#
-#         def get_orbit(a, e, tperi, P, m1, m2, CoMs, times, i, O, w, alpha, v):
-#             # Function WIP, need to add the angle parameters.
-#             def get_CoM_orbit(a, e, tperi, P, times, i, O, w):
-#                 """ This function takes in kepler coordinates and a list of times:
-#                         a = semi-major axis
-#                         e = eccentricity
-#                         t0 = time of closest approach
-#                         P = orbital period
-#                         times = numpy array of times
-#                         i = inclination
-#                         O = Ascending node
-#                         w = argument of periapsis
-#                     """
-#
-#                 def get_kep_orbit(a, e, zi, i, O, w):
-#                     """ Given kepler times gives orbit in CoM frame """
-#                     xzi = a * (np.cos(zi) - e)
-#                     yzi = a * np.sqrt(1 - e ** 2) * np.sin(zi)
-#
-#                     xproj = - xzi * (
-#                                 np.cos(O) * np.cos(w) - np.sin(O) * np.cos(
-#                             i) * np.sin(w)) + yzi * (
-#                                         np.cos(O) * np.sin(w) + np.sin(
-#                                     O) * np.cos(i) * np.cos(w))
-#                     yproj = xzi * (np.sin(O) * np.cos(w) + np.cos(O) * np.cos(
-#                         i) * np.sin(w)) - yzi * (
-#                                         np.sin(O) * np.sin(w) - np.cos(
-#                                     O) * np.cos(i) * np.cos(w))
-#
-#                     if v[0] > 0:
-#                         phi = alpha - (np.pi + np.arctan(v[1] / v[0]))
-#                     else:
-#                         phi = alpha - (2 * np.pi + np.arctan(v[1] / v[0]))
-#
-#                     xsky = xproj * np.cos(phi) + yproj * np.sin(phi)
-#                     ysky = -xproj * np.sin(phi) + yproj * np.cos(phi)
-#
-#                     return (xsky, ysky)
-#
-#                 def get_zi(a, e, t, tperi):
-#                     """Uses Newton-raphson method to convert time into kepler time"""
-#                     zi = 0
-#
-#                     def f(x):
-#                         return 2 * np.pi * ((t - tperi) / P - math.floor(
-#                             (t - tperi) / P)) - (x - e * np.sin(x))
-#
-#                     def f1(x):
-#                         return - (1 - e * np.cos(x))
-#
-#                     for i in range(5):
-#                         zi = zi - f(zi) / f1(zi)
-#                     return zi
-#
-#                 """Creates the list kepler times"""
-#                 zis = []
-#                 for j in times:
-#                     zis.append(get_zi(a, e, j, tperi))
-#                 zis = np.array(zis)
-#
-#                 return get_kep_orbit(a, e, zis, i, O, w)
-#
-#             positions = get_CoM_orbit(a, e, tperi, P, times, i, O, w)
-#             x1 = CoMs[:, 0] + m2 / (m1 + m2) * positions[0]
-#             y1 = CoMs[:, 1] + m2 / (m1 + m2) * positions[1]
-#             x2 = CoMs[:, 0] - m1 / (m1 + m2) * positions[0]
-#             y2 = CoMs[:, 1] - m1 / (m1 + m2) * positions[1]
-#
-#             return (x1, y1, x2, y2)
-#
-#         parallax_vec = parallax.parallax_in_direction(self.raL, self.decL, t)
-#         t_yrs = (t - self.t0) / 365.25
-#         xl = (
-#             self.xL0 if self.xL0.ndim == 1 else self.xL0[filt_idx]
-#         ) + np.outer(t_yrs, self.muL) * 1e-3
-#         xl += self.piL * parallax_vec
-#         return get_orbit(self.a, self.e, self.t_peri, self.P, self.m1,
-#                          1 - self.m1, xl, t, self.i, self.Omega, self.arg_peri,
-#                          self.alpha, self.muL - self.muS)
-#
-#     def get_image(self, y0, m1, d, R):
-#         """ Function to find the images of the star given the input parameters:
-#                 y0 = position of the cente of the source star, in units of anguler Einstein radius
-#                 m1 = Mass of rightmost lens divided by the total mass
-#                 d = separation of the lenses in angular Einstein radii
-#                 R = angular radius of the source in angular Einstein radii
-#         """
-#         # print("y0 = (%f, %f), m1 = %f, d = %f\n" %(y0[0],y0[1],m1,d))
-#
-#         """ These 2 arrays give make up of the contour grid at each step of the iteration
-#                 n = the number of grid points (n x n) centred on each previously saved point at a given step of the iteration
-#                 precision = the radius of star whos images may be found with the resolution of grid at this step
-#         """
-#         n = (76, 5, 5, 5, 5, 5, 5, 5, 5, 5)
-#         precision = (
-#         0.9, 0.4, 0.04, 0.009, 0.0015, 0.0004, 0.00008, 0.00005, 0.00001)
-#
-#         def source(x, m1, d):
-#             # Given an image point, this function tells you where the source is
-#             y1 = x[0] - m1 * (x[0] - (1 - m1) * d) / (
-#                         (x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (1 - m1) * (
-#                              x[0] + m1 * d) / (
-#                              (x[0] + m1 * d) ** 2 + x[1] ** 2)
-#             y2 = x[1] - m1 * (x[1]) / (
-#                         (x[0] - (1 - m1) * d) ** 2 + x[1] ** 2) - (1 - m1) * (
-#                  x[1]) / ((x[0] + m1 * d) ** 2 + x[1] ** 2)
-#             return np.array([y1, y2])
-#
-#         """ This block creates an n[0] x n[0] grid from -3 to 3 in both coordinates, and saves all the image points that correspond to
-#         source locations closer than precision[0] to the centre of the source
-#         """
-#         interesting_points = []
-#         for i in range(n[0]):
-#             for j in range(n[0]):
-#                 x = (-3 + i / (n[0] - 1) * 6, -3 + j / (n[0] - 1) * 6)
-#                 y = source(x, m1, d)
-#                 s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-#                 if np.sqrt(s2) < precision[0]:
-#                     interesting_points.append(x)
-#         # Note that after this step, the distance between points on the contour grid is 6/(n[0]-1)
-#         if 1.2 * R > precision[0]:
-#             return np.array(interesting_points)
-#
-#         resolution = 6 / (n[0] - 1)
-#         for i in range(len(precision) - 1):
-#             image = []
-#             resolution = resolution * 1 / (n[i + 1])
-#             if 1.2 * R > precision[i + 1]:
-#                 for j in interesting_points:
-#                     for k in range(n[i + 1]):
-#                         for l in range(n[i + 1]):
-#                             x = (j[0] + (k - (n[i + 1] - 1) / 2) * resolution,
-#                                  j[1] + (l - (n[i + 1] - 1) / 2) * resolution)
-#                             y = source(x, m1, d)
-#                             s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-#                             if np.sqrt(s2) < 1.1 * R:
-#                                 image.append(x)
-#                 return np.array(image)
-#             else:
-#                 for j in interesting_points:
-#                     for k in range(n[i + 1]):
-#                         for l in range(n[i + 1]):
-#                             x = (j[0] + (k - (n[i + 1] - 1) / 2) * resolution,
-#                                  j[1] + (l - (n[i + 1] - 1) / 2) * resolution)
-#                             y = source(x, m1, d)
-#                             s2 = (y0[0] - y[0]) ** 2 + (y0[1] - y[1]) ** 2
-#                             if np.sqrt(s2) < precision[i + 1]:
-#                                 image.append(x)
-#                 interesting_points = image
-#         return np.array(image)
-#
-#     def get_animation_point(self, R, args):
-#         """This functions find the amplification, position of images, and centroid at
-#         a given point and is needed for multiprocessing to work
-#             rot = rotation matrix
-#             invrot = inverse rotation matric
-#             R = radius of the source in angular einstein units
-#             args = (source, lens, d, angle):
-#                 source = position of the centre of the source
-#                 lens = position of the centre of mass of the lens
-#                 d = normalised saparation
-#                 angle = angle in radians
-#         """
-#
-#         def srce(x):
-#             """
-#             Lens equation, centered on the COM of the lens objects.
-#             Equation (15) in Dominik 1999, but with m1 instead of q.
-#             Note conversion between q and m1 given in Equation (10).
-#             """
-#             y1 = x[0] - self.m1 * (x[0] - (1 - self.m1) * args[2]) / (
-#                         (x[0] - (1 - self.m1) * args[2]) ** 2 + x[1] ** 2) - (
-#                              1 - self.m1) * (x[0] + self.m1 * args[2]) / (
-#                              (x[0] + self.m1 * args[2]) ** 2 + x[1] ** 2)
-#             y2 = x[1] - self.m1 * (x[1]) / (
-#                         (x[0] - (1 - self.m1) * args[2]) ** 2 + x[1] ** 2) - (
-#                              1 - self.m1) * (x[1]) / (
-#                              (x[0] + self.m1 * args[2]) ** 2 + x[1] ** 2)
-#             return np.array([y1, y2])
-#
-#         def F(y):
-#             """ This function gives the intensity of a point on the star, relative to the maximum intensity """
-#             r = np.sqrt(y[0] ** 2 + y[1] ** 2) / R
-#             if r > 1:
-#                 return 0
-#             else:
-#                 return 1 / (1 - self.utilde / 3) * (
-#                             1 - self.utilde + self.utilde * np.sqrt(
-#                         1 - r ** 2))
-#
-#         """
-#         Converts the source position into the right units/CoM frame, and
-#         creates a variable for storing the flux_weighted area, and the flux weighted area
-#         multiplied by x and y to calculate the position of the centre of the light
-#         """
-#         rot = np.matrix([[-np.cos(args[3]), np.sin(args[3])],
-#                          [np.sin(args[3]), np.cos(args[3])]])
-#         source_pos = ((args[0] - args[1]) / (self.thetaEamp * 1e-3))
-#         source_pos = source_pos
-#         rot_source = np.array(source_pos.dot(rot))[0]
-#         area = 0
-#         x_int = 0
-#         y_int = 0
-#
-#         """ Calculates the relevant quantities:
-#             1. Finds the images (c.f get_image())
-#             2. Splits the list of image points up into several clusters (c.f cluster())
-#             3. Creates a grid and integrates over each cluster (c.f twod_int()) to find the
-#                flux weighted area, as well as the centroid integrals
-#             4. Returns the amplification by dividing by pi R^2, the images, and the centroid position
-#         """
-#         positions = self.get_image(rot_source, self.m1, args[2], R)
-#         points = cluster(positions, R)
-#         image = (self.thetaEamp * 1e-3 * positions)
-#         image = np.array(image.dot(rot))
-#         image = args[1] + image
-#         clusters = points[0]
-#         centres = points[1]
-#         for j in range(len(clusters)):
-#             if len(clusters[j]) != 0:
-#                 middle = centres[j]
-#                 x = clusters[j][:, 0]
-#                 xmin = min(x)
-#                 xmax = max(x)
-#                 y = clusters[j][:, 1]
-#                 ymin = min(y)
-#                 ymax = max(y)
-#                 area += twod_int(rot_source, F, srce, xmax, xmin, ymax, ymin,
-#                                  50, 50, middle, centres)
-#                 x_int += twod_cent_x_int(rot_source, F, srce, xmax, xmin, ymax,
-#                                          ymin, 50, 50, middle, centres)
-#                 y_int += twod_cent_y_int(rot_source, F, srce, xmax, xmin, ymax,
-#                                          ymin, 50, 50, middle, centres)
-#         centroid = np.array([x_int / area, y_int / area])
-#         centroid = np.array(centroid.dot(rot))[0]
-#         centroid = args[1] + centroid * self.thetaEamp * 1e-3
-#
-#         return (area / (np.pi * R ** 2), image, centroid)
-#
-#     def get_animation_points(self, t):
-#         """ Calculates the amplifications, image positions, and centroid positions"""
-#         """ Sets up a bunch of needed parameters
-#                 R = radius of the source in angular einstein units
-#                 invrot and rot = the rotations matrices to convert to and from the frame
-#                     in which the lens equation was calculated
-#                 t_yrs = the times in the right units
-#                 source, lens = position of the source, lens at the list of times
-#                 arguments = an array of arguments that will be passed into get_single_amplification
-#                 amplifications, images, centroids = arrays to store the results
-#         """
-#         R = self.radius / (self.thetaEamp * 1e-3)
-#         t_yrs = (t - self.t0) / 365.25
-#         source = self.get_astrometry_unlensed(t)
-#         lens = self.get_lens_astrometry(t)
-#         parallax_vec = parallax.parallax_in_direction(self.raL, self.decL, t)
-#         xl = (
-#             self.xL0 if self.xL0.ndim == 1 else self.xL0[filt_idx]
-#         ) + np.outer(t_yrs, self.muL) * 1e-3
-#         xl += self.piL * parallax_vec
-#         amplifications = []
-#         images = []
-#         centroids = []
-#         arguments = []
-#
-#         for i in range(len(t_yrs)):
-#             d = np.sqrt((lens[3][i] - lens[1][i]) ** 2 + (
-#                         lens[2][i] - lens[0][i]) ** 2) / (
-#                             self.thetaEamp * 1e-3)
-#
-#             if lens[0][i] - lens[2][i] < 0:
-#                 angle = np.arctan(
-#                     (lens[1][i] - lens[3][i]) / (lens[2][i] - lens[0][i]))
-#             else:
-#                 angle = np.pi + np.arctan(
-#                     (lens[1][i] - lens[3][i]) / (lens[2][i] - lens[0][i]))
-#             arguments.append((source[i], xl[i], d, angle))
-#
-#         """ Calculates the relevant quantities:
-#                 1. Partial takes a function and creates a new function with fewer parameters:
-#                         So this takes get_single_amplification and creates a new function in which rot, invrot, and R
-#                         are set and arguments is the only parameter that needs to be entered
-#                 2. Pool creates 4 separate processes, i.e my laptop has 4 cpu cores, so it will calculate 4 amplifications
-#                         at the same time, 1 in each core. To check how many cores you have, call cpu_count()
-#                 3. p.map will pass the list of arguments into the function f and put the results in the variable result,
-#                         calculating 4 points at a time
-#         """
-#         f = partial(self.get_animation_point, R)
-#         p = Pool(processes=4)
-#         result = p.map(f, arguments)
-#
-#         for i in range(len(t_yrs)):
-#             amplifications.append(result[i][0])
-#             images.append(result[i][1])
-#             centroids.append(result[i][2])
-#         return (
-#         np.array(amplifications), np.array(images), np.array(centroids))
-#
-#     def animate(self, crossings, time_steps, frame_time, name, size, zoom):
-#         """Creates an mp4 animation of the event:
-#                 crossings = The number of einstein crossing times to animate
-#                 time_steps = The number of time_steps either side of the peak
-#                 frame_time = The time in ms for each frame
-#                 name = the save name of the file
-#                 size = [horizontal, vertical] cm's
-#                 zoom = # of einstein radii plotted in vertical direction
-#         """
-#         times = np.array(range(2 * time_steps + 1)) / (2 * time_steps)
-#         tau = (crossings[1] - crossings[0]) * (times) + crossings[0]
-#         t = (tau * self.tE) + self.t0
-#         points = self.get_animation_points(t)
-#         rl = self.get_lens_astrometry(t)
-#         rs = self.get_astrometry_unlensed(t)
-#         image = points[1]
-#         A = points[0]
-#         centroids = points[2]
-#         xcentroids = centroids[:, 0]
-#         ycentroids = centroids[:, 1]
-#         t_yrs = (t - self.t0) / 365.25
-#         parallax_vec = parallax.parallax_in_direction(self.raL, self.decL, t)
-#         lens = (
-#             self.xL0 if self.xL0.ndim == 1 else self.xL0[filt_idx]
-#         ) + np.outer(t_yrs, self.muL) * 1e-3
-#         lens += self.piL * parallax_vec
-#         fig = plt.figure(figsize=[size[0], size[1]])
-#         matplotlib.rc('xtick', labelsize=25)
-#         matplotlib.rc('ytick', labelsize=25)
-#         ax1 = fig.add_subplot(2, 1, 1)
-#         ax2 = fig.add_subplot(2, 1, 2)
-#         patch = plt.Circle(rs[0], self.radius, color='green')
-#         line1, = ax1.plot([], 'y.', markersize=15, label="Lens1")
-#         line2, = ax1.plot([], 'g.', markersize=1, label="Source")
-#         line3, = ax1.plot([], 'r.', markersize=5, label="Image")
-#         line4, = ax1.plot([], 'b.', markersize=15, label="Lens2")
-#         line5, = ax1.plot([], 'm', linewidth=3, label="Image Centroid")
-#         line6, = ax2.plot(t, A, linewidth=4)
-#         ax1.set_xlabel("RA (arcsec)", fontsize=40)
-#         ax1.set_ylabel("Dec (arcsec)", fontsize=40)
-#         ax1.add_patch(patch)
-#         ax1.axis("equal")
-#         ax1.set_ylim(
-#             (lens[0][1] + lens[-1][1]) / 2 - zoom * self.thetaEamp * 1e-3,
-#             (lens[0][1] + lens[-1][1]) / 2 + zoom * self.thetaEamp * 1e-3)
-#         ax1.legend(fontsize=25, markerscale=3)
-#         ax1.invert_xaxis()
-#         ax2.set_xlabel("Time(MJD)", fontsize=40)
-#         ax2.set_ylabel("Amplification", fontsize=40)
-#         line = [line1, line2, line3, line4, line5, line6]
-#         plt.tight_layout()
-#
-#         # this function is called at every frame, with i being the number of the frame that it's currently on
-#         def update(i, rs, rl, line, image, tau, magnification, xcents, ycents):
-#             line[0].set_data(rl[0][i], rl[1][i])
-#             line[1].set_data(rs[i][0], rs[i][1])
-#             line[2].set_data(image[i][:, 0], image[i][:, 1])
-#             line[3].set_data(rl[2][i], rl[3][i])
-#             line[4].set_data(xcents[:i], ycents[:i])
-#             line[5].set_data(tau[:i], magnification[:i])
-#             patch.center = rs[i]
-#             return line
-#             """
-#             FuncAnimation takes in arguments:
-#             fig = background figure
-#             update = function that is called every frame
-#             len(tau) = the number of frames, so now the first argument passed into update (i) will be (0,1,2...len(tau))
-#             fargs specifies the other arguments to pass into update
-#             blit being true means that each frame, if there are elements of it that don't change from the last frame,
-#             it won't replot them, so this makes it faster
-#             interval = number of milliseconds between each frame
-#             alternatively you can specify fps in save after the file name
-#             """
-#
-#         ani = animation.FuncAnimation(fig, update, len(tau),
-#                                       fargs=[rs, rl, line, image, t, A,
-#                                              xcentroids, ycentroids],
-#                                       blit=True, interval=frame_time)
-#         ani.save("%s.mp4" % name, writer="ffmpeg")
-#         return

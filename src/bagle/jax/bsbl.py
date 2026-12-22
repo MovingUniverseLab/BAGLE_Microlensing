@@ -542,7 +542,7 @@ def bsbl_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
 
 def bsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
                                mag_src, dmag_Lp_Ls=20.0,
-                               parallax_vectors=None):
+                               parallax_vectors=None, scan_angle=None):
     """
     BSBL astrometric log-likelihood.
 
@@ -560,6 +560,10 @@ def bsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
         Primary minus secondary lens magnitude.
     parallax_vectors : array_like, optional
         Parallax table.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -584,7 +588,7 @@ def bsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
              + fL1 + fL2)
     pos = numer / denom[:, None]
     lnL = gaussian_astrometry_log_likelihood_sum(
-        pos, x_obs, y_obs, x_err, y_err)
+        pos, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle)
 
     return lnL
 
@@ -628,7 +632,7 @@ class _BSBLLnL:
     @classmethod
     def jax_log_likely_astrometry(cls, vec, t, x_obs, y_obs, x_err, y_err,
                                   b_sff, mag_src, dmag_Lp_Ls=20.0,
-                                  parallax_vectors=None):
+                                  parallax_vectors=None, scan_angle=None):
         """
         Traced BSBL astrometric log-likelihood.
 
@@ -646,6 +650,10 @@ class _BSBLLnL:
             Primary minus secondary lens magnitude.
         parallax_vectors : array_like, optional
             Parallax table.
+        scan_angle : array_like or None, optional
+            Gaia scan angle per epoch (degrees) for along-scan-only data
+            (``y_obs`` and ``y_err`` None); see
+            :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -657,6 +665,7 @@ class _BSBLLnL:
             dmag_Lp_Ls = p['dmag_Lp_Ls']
         lnL = bsbl_log_likely_astrometry(
             p, t, x_obs, y_obs, x_err, y_err, b_sff, mag_src,
-            dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors)
+            dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
+            scan_angle=scan_angle)
 
         return lnL

@@ -16,6 +16,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
+# JAX is an optional dependency (pip install "bagle[jax]"); say so
+# clearly if it is missing.
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.jax_physics')
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -314,6 +319,10 @@ def precompute_parallax_vectors(raL: float, decL: float, t,
     """
     from bagle import parallax
 
+    # joblib cannot hash astropy Masked arrays, so pass plain float times.
+    t = getattr(t, 'unmasked', t)
+    t = np.asarray(np.ma.getdata(t), dtype=np.float64)
+
     # Calculate parallax vectors for each epoch: shape (N_times, 2) = [East, North] in AU.
     parallax_vectors = np.asarray(
         parallax.parallax_in_direction(raL, decL, t, obsLocation=obs_location),
@@ -511,7 +520,45 @@ def u0_hat_from_thetaE_hat_jax(thetaE_hat, beta):
     return u0_hat
 
 
-def derive_pspl_static_geometry(u0_amp, piE_E, piE_N):
+def u0_hat_perp_from_thetaE_hat_jax(thetaE_hat, beta):
+    """
+    JAX version of :func:`bagle.model.u0_hat_perp_from_thetaE_hat`.
+
+    The sign of ``beta`` is defined relative to the trajectory rather
+    than relative to East (Gould 2004). The returned direction is
+    ``thetaE_hat`` rotated by -90 degrees in the (E, N) plane, times
+    ``sign(beta)``:
+
+        u0_hat = sign(beta) * (thetaE_hat_N, -thetaE_hat_E)
+
+    Parameters
+    ----------
+    thetaE_hat : array_like
+        Unit vector along the relative proper motion in (E, N),
+        shape ``(2,)``.
+    beta : float
+        Signed impact parameter (mas or Einstein radii). Only the sign
+        is used; ``beta == 0`` maps to the negative side, as in
+        ``model.py``.
+
+    Returns
+    -------
+    u0_hat : jnp.ndarray, shape ``(2,)``
+        Unit vector perpendicular to ``thetaE_hat``.
+    """
+    thetaE_hat = jnp.asarray(thetaE_hat, dtype=jnp.float64).reshape(2)
+    beta = jnp.asarray(beta, dtype=jnp.float64)
+
+    # Same tie-break as model.py: beta > 0 is +1, otherwise -1.
+    sign = jnp.where(beta > 0, 1.0, -1.0)
+
+    # thetaE_hat rotated by -90 deg: (E, N) -> (N, -E).
+    u0_hat = sign * jnp.stack([thetaE_hat[1], -thetaE_hat[0]])
+
+    return u0_hat
+
+
+def derive_pspl_static_geometry(u0_amp, piE_E, piE_N, u0_perp=False):
     """
     Derive static PSPL geometry from fitter parameters.
 
@@ -523,11 +570,20 @@ def derive_pspl_static_geometry(u0_amp, piE_E, piE_N):
         Microlensing parallax East component (Einstein radii).
     piE_N : float or None
         Microlensing parallax North component (Einstein radii).
+    u0_perp : bool, optional
+        Static flag for the ``u0_amp`` sign convention. ``False``
+        (default) is Gould 2004 (``u0_amp > 0`` means ``u0_E > 0``).
+        ``True`` defines the sign relative to the trajectory (see
+        :func:`u0_hat_perp_from_thetaE_hat_jax`).
 
     Returns
     -------
-    geometry
-        See summary above.
+    u0 : jnp.ndarray, shape ``(2,)``
+        Closest-approach vector in Einstein radii.
+    thetaE_hat : jnp.ndarray, shape ``(2,)``
+        Unit vector along muRel (and piE).
+    piE_amp : float
+        Microlensing parallax amplitude.
     """
     # Microlensing parallax vector and its amplitude.
     piE = jnp.stack([piE_E, piE_N])
@@ -536,8 +592,13 @@ def derive_pspl_static_geometry(u0_amp, piE_E, piE_N):
     # Relative proper-motion direction (same as piE direction for PSPL).
     thetaE_hat = piE / piE_amp
 
+    # Closest-approach direction under the requested sign convention.
+    if u0_perp:
+        u0_hat = u0_hat_perp_from_thetaE_hat_jax(thetaE_hat, u0_amp)
+    else:
+        u0_hat = u0_hat_from_thetaE_hat_jax(thetaE_hat, u0_amp)
+
     # Closest-approach vector in the Einstein ring.
-    u0_hat = u0_hat_from_thetaE_hat_jax(thetaE_hat, u0_amp)
     u0 = jnp.abs(u0_amp) * u0_hat
 
     return u0, thetaE_hat, piE_amp
@@ -1538,42 +1599,88 @@ def gaussian_log_likelihood_photometry_each(mag_model, mag_obs, mag_err):
     return lnL
 
 
-def gaussian_chi2_astrometry(pos_model, x_obs, y_obs, x_err, y_err):
+def astrometry_in_data_frame(pos_model, y_obs=None, scan_angle=None):
     """
-    Per-point joint x/y astrometric chi^2.
+    Model astrometry in the frame of the astrometric data (traced).
+
+    Two-dimensional data (``y_obs`` given) are East / North offsets. Gaia
+    one-dimensional data (``y_obs`` None) are along-scan positions, so the
+    model is rotated into the scan frame,
+    ``w = x sin(theta) + y cos(theta)``, ``z = -x cos(theta) + y sin(theta)``
+    (:func:`bagle.frame_convert.convert_astrometry_to_scan_frame`).
+
+    Parameters
+    ----------
+    pos_model : jnp.ndarray, shape (N_times, 2)
+        Model East / North positions (arcsec).
+    y_obs : array_like or None, optional
+        Observed North positions; None for along-scan-only data.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees).
+
+    Returns
+    -------
+    x_mod, y_mod : jnp.ndarray, shape (N_times,)
+        Model positions to compare with ``x_obs`` and ``y_obs``.
+    """
+    # East / North data, or 1-D data without a scan angle.
+    if y_obs is not None or scan_angle is None:
+        return pos_model[:, 0], pos_model[:, 1]
+
+    # Along-scan (w) and across-scan (z) model positions.
+    theta = jnp.deg2rad(jnp.asarray(scan_angle, dtype=jnp.float64))
+    sin_t, cos_t = jnp.sin(theta), jnp.cos(theta)
+    w = pos_model[:, 0] * sin_t + pos_model[:, 1] * cos_t
+    z = -pos_model[:, 0] * cos_t + pos_model[:, 1] * sin_t
+
+    return w, z
+
+
+def gaussian_chi2_astrometry(pos_model, x_obs, y_obs, x_err, y_err,
+                             scan_angle=None):
+    """
+    Per-point astrometric chi^2 (East / North, or Gaia along-scan).
 
     Parameters
     ----------
     pos_model : array_like
         Model sky positions, shape ``(N_times, 2)``.
     x_obs : array_like
-        Observed RA positions (arcsec).
-    y_obs : array_like
-        Observed Dec positions (arcsec).
+        Observed RA positions, or along-scan positions for Gaia 1-D data
+        (arcsec).
+    y_obs : array_like or None
+        Observed Dec positions (arcsec); None for along-scan-only data.
     x_err : array_like
-        RA uncertainties (arcsec).
-    y_err : array_like
-        Dec uncertainties (arcsec).
+        Uncertainties of ``x_obs`` (arcsec).
+    y_err : array_like or None
+        Uncertainties of ``y_obs`` (arcsec).
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees), used when ``y_obs`` is None.
 
     Returns
     -------
-    chi2
-        See summary above.
+    chi2 : jnp.ndarray, shape (N_times,)
+        Per-point chi^2.
     """
     pos_model = jnp.asarray(pos_model, dtype=jnp.float64)
     x_obs = jnp.asarray(x_obs, dtype=jnp.float64)
-    y_obs = jnp.asarray(y_obs, dtype=jnp.float64)
     x_err = jnp.asarray(x_err, dtype=jnp.float64)
-    y_err = jnp.asarray(y_err, dtype=jnp.float64)
 
-    # Separate East / North chi^2 contributions.
-    chi2_x = ((x_obs - pos_model[:, 0]) / x_err) ** 2
-    chi2_y = ((y_obs - pos_model[:, 1]) / y_err) ** 2
-    chi2 = chi2_x + chi2_y
+    # Model in the data frame (along-scan for Gaia 1-D data).
+    x_mod, y_mod = astrometry_in_data_frame(pos_model, y_obs, scan_angle)
+
+    # x (East or along-scan) term, then the y term when there are y data.
+    chi2 = ((x_obs - x_mod) / x_err) ** 2
+    if y_obs is not None:
+        y_obs = jnp.asarray(y_obs, dtype=jnp.float64)
+        y_err = jnp.asarray(y_err, dtype=jnp.float64)
+        chi2 = chi2 + ((y_obs - y_mod) / y_err) ** 2
+
     return chi2
 
 
-def gaussian_log_likelihood_astrometry_each(pos_model, x_obs, y_obs, x_err, y_err):
+def gaussian_log_likelihood_astrometry_each(pos_model, x_obs, y_obs, x_err,
+                                            y_err, scan_angle=None):
     """
     Per-point astrometric ln(likelihood) including normalization.
 
@@ -1581,26 +1688,25 @@ def gaussian_log_likelihood_astrometry_each(pos_model, x_obs, y_obs, x_err, y_er
     ----------
     pos_model : array_like
         Model sky positions, shape ``(N_times, 2)``.
-    x_obs : array_like
-        Observed RA positions (arcsec).
-    y_obs : array_like
-        Observed Dec positions (arcsec).
-    x_err : array_like
-        RA uncertainties (arcsec).
-    y_err : array_like
-        Dec uncertainties (arcsec).
+    x_obs, y_obs, x_err, y_err, scan_angle :
+        See :func:`gaussian_chi2_astrometry` (``y_obs`` and ``y_err`` None
+        for Gaia along-scan-only data).
 
     Returns
     -------
-    lnL
-        See summary above.
+    lnL : jnp.ndarray, shape (N_times,)
+        Per-point ln(likelihood).
     """
-    chi2 = gaussian_chi2_astrometry(pos_model, x_obs, y_obs, x_err, y_err)
+    chi2 = gaussian_chi2_astrometry(pos_model, x_obs, y_obs, x_err, y_err,
+                                    scan_angle=scan_angle)
 
-    # Separate East / North Gaussian normalization terms.
-    lnL_const_x = -0.5 * jnp.log(2.0 * jnp.pi * x_err**2)
-    lnL_const_y = -0.5 * jnp.log(2.0 * jnp.pi * y_err**2)
-    lnL = (-0.5 * chi2) + lnL_const_x + lnL_const_y
+    # Gaussian normalization for each measured coordinate.
+    x_err = jnp.asarray(x_err, dtype=jnp.float64)
+    lnL = (-0.5 * chi2) - 0.5 * jnp.log(2.0 * jnp.pi * x_err ** 2)
+    if y_obs is not None:
+        y_err = jnp.asarray(y_err, dtype=jnp.float64)
+        lnL = lnL - 0.5 * jnp.log(2.0 * jnp.pi * y_err ** 2)
+
     return lnL
 
 
@@ -1838,9 +1944,254 @@ _vmap_quintic_roots = jax.vmap(
 )
 
 
+def stable_frame(z1, z2, m1, m2):
+    """
+    Frame of the cancellation-free binary-lens quintic.
+
+    Wang, Wang & Dong (2025, ApJS 276, 40, Eq. 6) write the quintic with the
+    origin at the centre of mass, the lens axis along the real axis, lengths
+    in the Einstein radius of the total mass, the heavier lens ``a`` at
+    ``-s f_b`` and the lighter lens ``b`` at ``+s f_a``. In that frame no
+    coefficient cancels terms of order unity down to order ``q``, so the
+    roots stay accurate for small mass ratios.
+
+    Parameters
+    ----------
+    z1, z2 : complex or array_like, complex
+        Lens positions (any frame and length unit).
+    m1, m2 : float or array_like
+        Lens masses (fractions or any common unit).
+
+    Returns
+    -------
+    cm : complex or jnp.ndarray
+        Centre of mass in the input frame.
+    e_hat : complex or jnp.ndarray
+        Unit vector from the heavier to the lighter lens.
+    s : float or jnp.ndarray
+        Lens separation in units of ``L``.
+    f_a, f_b : float or jnp.ndarray
+        Heavier and lighter mass fractions (``f_a + f_b = 1``).
+    L : float or jnp.ndarray
+        Length unit of the frame, ``sqrt(m1 + m2)`` in input units (1 for
+        mass fractions).
+    """
+    # Label the lighter lens 'b' (it sits at the polynomial origin).
+    light2 = m2 <= m1
+    z_a = jnp.where(light2, z1, z2)
+    z_b = jnp.where(light2, z2, z1)
+    m_a = jnp.where(light2, m1, m2)
+    m_b = jnp.where(light2, m2, m1)
+
+    # Mass fractions and the Einstein radius of the total mass.
+    m_tot = m_a + m_b
+    f_a = m_a / m_tot
+    f_b = m_b / m_tot
+    L = jnp.sqrt(m_tot)
+
+    # Separation (in units of L), axis direction and centre of mass.
+    sep = z_b - z_a
+    s = jnp.abs(sep) / L
+    e_hat = sep / jnp.abs(sep)
+    cm = f_a * z_a + f_b * z_b
+
+    return cm, e_hat, s, f_a, f_b, L
+
+
+def stable_quintic_coeffs(zeta, s, f_a, f_b):
+    """
+    Cancellation-free binary-lens quintic coefficients (high degree first).
+
+    Wang, Wang & Dong (2025, Eq. 6), as implemented in Twinkle
+    (``yield_lens_coef``). The polynomial is in ``eta = z - s f_a``, the
+    image position relative to the lighter lens in the frame of
+    :func:`stable_frame`.
+
+    Parameters
+    ----------
+    zeta : jnp.ndarray, complex
+        Source positions in the stable frame.
+    s : float
+        Lens separation (frame units).
+    f_a, f_b : float
+        Heavier and lighter mass fractions.
+
+    Returns
+    -------
+    coeffs : jnp.ndarray, complex, shape zeta.shape + (6,)
+        ``[c5, c4, c3, c2, c1, c0]``.
+    """
+    # Source relative to the lighter lens; v_c = conj(y) + s, v_p = 1 + s conj(y).
+    y = zeta - s * f_a
+    y_bar = jnp.conj(y)
+    y_re = y.real
+    y_im = y.imag
+    y_abs2 = y_re * y_re + y_im * y_im
+    t0 = f_b * s
+    v_c = jnp.conj(zeta) + t0
+    v_p = (1.0 - s * s) + s * v_c
+
+    # Coefficients high degree first; every term in c2 is O(q).
+    c5 = -y_bar * v_c
+    c4 = (y_abs2 - 1.0 - 2.0 * s * y_bar) * v_c + t0
+    c3 = ((2.0 * y - s) * (v_p * v_c + 2j * y_im - t0)
+          + (t0 - y) * 4j * y_im)
+    c2 = (v_p.real * (v_p.real * v_c.real + 1j * y_im * (1.0 - s * y_re))
+          + s * y_im * y_im * (2.0 + s * v_c)
+          + t0 * (2.0 * y_abs2 + s * (-y_re + 3j * y_im) - 1.0))
+    c1 = t0 * ((s + 2.0 * y) * v_p + s * (2j * s * y_im - f_b))
+    c0 = t0 * t0 * y
+
+    return jnp.stack([c5, c4, c3, c2, c1, c0], axis=-1)
+
+
+def poly_newton(coeffs, roots, n_iter):
+    """
+    Newton polish of quintic roots on the polynomial itself.
+
+    Keeps each root's identity: a Newton step on the lens equation can pull
+    a ghost root onto a nearby real image, which is then counted twice.
+
+    Parameters
+    ----------
+    coeffs : jnp.ndarray, complex, shape (N, 6)
+        Coefficients, high degree first.
+    roots : jnp.ndarray, complex, shape (N, 5)
+        Roots to polish.
+    n_iter : int
+        Number of Newton steps (static).
+
+    Returns
+    -------
+    roots : jnp.ndarray, complex, shape (N, 5)
+        Polished roots.
+    """
+    # Derivative coefficients 5 c5, 4 c4, ..., c1, broadcast over roots.
+    c = coeffs[:, None, :]
+    dc = c[:, :, :-1] * jnp.arange(5, 0, -1)
+
+    for _ in range(int(n_iter)):
+        # Horner evaluation of p and p'; shape (N, 5).
+        p = jnp.zeros_like(roots)
+        for k in range(6):
+            p = p * roots + c[:, :, k]
+        dp = jnp.zeros_like(roots)
+        for k in range(5):
+            dp = dp * roots + dc[:, :, k]
+
+        # Newton step, skipped where p' vanishes.
+        nonzero = dp != 0
+        roots = roots - jnp.where(nonzero, p / jnp.where(nonzero, dp, 1.0), 0.0)
+
+    return roots
+
+
+def stable_quintic_roots(w, z1, z2, m1, m2, n_polish=2):
+    """
+    All five roots of the binary-lens quintic in the input frame.
+
+    Builds the cancellation-free quintic of :func:`stable_quintic_coeffs`,
+    solves it with companion-matrix eigenvalues, polishes the roots on the
+    polynomial and maps them back to the input frame and units.
+
+    Parameters
+    ----------
+    w : jnp.ndarray, complex, shape (N,)
+        Source positions.
+    z1, z2 : jnp.ndarray, complex, shape (N,) or scalar
+        Lens positions.
+    m1, m2 : float
+        Lens masses (fractions or any common unit).
+    n_polish : int, optional
+        Newton steps on the polynomial (static).
+
+    Returns
+    -------
+    roots : jnp.ndarray, complex, shape (N, 5)
+        Roots in the input frame: physical images and ghost roots.
+    """
+    # Source in the stable frame (rotated, centred, in units of L).
+    cm, e_hat, s, f_a, f_b, L = stable_frame(z1, z2, m1, m2)
+    zeta_frame = jnp.conj(e_hat) * (w - cm) / L
+    coeffs = stable_quintic_coeffs(zeta_frame, s, f_a, f_b)
+
+    # Companion-matrix roots per epoch, then polish on the polynomial.
+    eta = jnp.asarray(_vmap_quintic_roots(*[coeffs[:, k] for k in range(6)]))
+    eta = poly_newton(coeffs, eta, n_polish)
+
+    # eta = z - s f_a in the frame; back to the input frame and units.
+    cm_col = jnp.reshape(cm, (-1, 1))
+    e_col = jnp.reshape(e_hat, (-1, 1))
+    L_col = jnp.reshape(L, (-1, 1))
+    s_col = jnp.reshape(s * f_a, (-1, 1))
+
+    return cm_col + e_col * L_col * (eta + s_col)
+
+
+def physical_root_mask(z, w, z1, z2, m1, m2, tol):
+    """
+    Which of the five quintic roots are physical binary-lens images.
+
+    Each root gets the length of the Newton step that would move it onto
+    the lens equation, ``|dz|`` with ``dz = (delta - conj(kappa)
+    conj(delta)) / J``. This is a position error, so it stays meaningful
+    for an image very close to a low-mass lens, where the source-plane
+    residual ``|delta|`` is hugely amplified. The roots are then ranked
+    (as in VBMicrolensing): a binary lens always has at least three images,
+    so the three best roots are physical, and the remaining two are
+    physical only together, when both pass ``tol``. The count is therefore
+    always 3 or 5.
+
+    Parameters
+    ----------
+    z : jnp.ndarray, complex, shape (N, 5)
+        Candidate roots.
+    w : jnp.ndarray, complex, shape (N,)
+        Source positions.
+    z1, z2 : complex or jnp.ndarray, complex, shape (N,)
+        Lens positions.
+    m1, m2 : float or jnp.ndarray, shape (N,)
+        Lens masses.
+    tol : float or jnp.ndarray, shape (N,)
+        Tolerance on the Newton step length (relative to ``max(1, |z|)``).
+
+    Returns
+    -------
+    good : jnp.ndarray, bool, shape (N, 5)
+        True for physical images.
+    """
+    # Broadcast lens parameters over the five roots.
+    z1 = jnp.reshape(z1, (-1, 1))
+    z2 = jnp.reshape(z2, (-1, 1))
+    m1 = jnp.reshape(m1, (-1, 1))
+    m2 = jnp.reshape(m2, (-1, 1))
+    tol = jnp.reshape(tol, (-1, 1))
+
+    # Source-plane residual delta and the lens-map derivative kappa.
+    d1 = z - z1
+    d2 = z - z2
+    delta = w[:, None] - (z - m1 / jnp.conj(d1) - m2 / jnp.conj(d2))
+    kappa = m1 / (d1 * d1) + m2 / (d2 * d2)
+    jac = 1.0 - (kappa.real ** 2 + kappa.imag ** 2)
+    jac = jnp.where(jnp.abs(jac) < 1e-300, 1e-300, jac)
+
+    # Newton step length onto the lens equation, relative to max(1, |z|).
+    step = jnp.abs((delta - jnp.conj(kappa) * jnp.conj(delta)) / jac)
+    step = step / jnp.maximum(1.0, jnp.abs(z))
+    step = jnp.where(jnp.isfinite(step), step, jnp.inf)
+
+    # Rank the roots: three best always physical, the last two as a pair.
+    order = jnp.argsort(step, axis=1)
+    rank = jnp.argsort(order, axis=1)
+    worst = jnp.take_along_axis(step, order[:, 4:5], axis=1)
+    pair_ok = worst <= tol
+
+    return (rank < 3) | pair_ok
+
+
 def _psbl_invalid_root_mask(z_arr, w, z1, z2, m1, m2, root_tol):
     """
-    Boolean mask of Witt roots that fail the complex lens equation.
+    Boolean mask of quintic roots that are not physical images.
 
     Parameters
     ----------
@@ -1862,23 +2213,14 @@ def _psbl_invalid_root_mask(z_arr, w, z1, z2, m1, m2, root_tol):
     Returns
     -------
     bad : jnp.ndarray, dtype=bool, shape (N_times, N_images)
-        True where the lens-equation residual exceeds ``root_tol``.
+        True for non-physical (ghost) roots, as decided by
+        :func:`physical_root_mask` with ``root_tol`` on the Newton step.
     """
-    n = w.shape[0]
+    # Physical images by Newton step length and root ranking (always 3 or
+    # 5); see physical_root_mask.
+    good = physical_root_mask(z_arr, w, z1, z2, m1, m2, root_tol)
 
-    # Broadcast scalar masses / tolerance to per-epoch arrays when needed.
-    m1_arr = m1 if jnp.ndim(m1) else jnp.full((n,), m1)
-    m2_arr = m2 if jnp.ndim(m2) else jnp.full((n,), m2)
-    tol = root_tol if jnp.ndim(root_tol) else jnp.full((n,), root_tol)
-
-    # Residual of the complex binary lens equation at each candidate root.
-    diff = w[:, jnp.newaxis] - (
-        z_arr
-        - m1_arr[:, jnp.newaxis] / jnp.conj(z_arr - z1[:, jnp.newaxis])
-        - m2_arr[:, jnp.newaxis] / jnp.conj(z_arr - z2[:, jnp.newaxis])
-    )
-
-    return jnp.abs(diff) > tol[:, jnp.newaxis]
+    return ~good
 
 
 def _mask_psbl_roots(z_arr, w, z1, z2, m1, m2, root_tol):
@@ -1914,7 +2256,10 @@ def _zero_nonfinite_jvp(primals, tangents):
 
 def psbl_image_positions(w, z1, z2, m1, m2, root_tol, check_sols: bool):
     """
-    Binary-lens image positions from the Witt quintic (companion-matrix roots).
+    Binary-lens image positions from the cancellation-free quintic.
+
+    Roots come from :func:`stable_quintic_roots` (Wang, Wang & Dong 2025,
+    Eq. 6), which stays accurate for small mass ratios.
 
     Parameters
     ----------
@@ -1925,10 +2270,12 @@ def psbl_image_positions(w, z1, z2, m1, m2, root_tol, check_sols: bool):
         Autodiff-safe callers should prefer ``check_sols=False`` here and
         zero invalid amplifications in :func:`psbl_all_arrays`.
     """
-    a5, a4, a3, a2, a1, a0 = quintic_coefficients(w, z1, z2, m1, m2)
-
-    # Solve one quintic per epoch (vmap over companion-matrix eigvals).
-    z_arr = jnp.asarray(_vmap_quintic_roots(a5, a4, a3, a2, a1, a0))
+    # Roots of the cancellation-free quintic (Wang, Wang & Dong 2025),
+    # accurate for small mass ratios, mapped back to the input frame.
+    w = jnp.asarray(w, dtype=jnp.complex128).reshape(-1)
+    z1 = jnp.asarray(z1, dtype=jnp.complex128).reshape(-1)
+    z2 = jnp.asarray(z2, dtype=jnp.complex128).reshape(-1)
+    z_arr = stable_quintic_roots(w, z1, z2, m1, m2)
 
     def _mask(z_arr):
         images = _mask_psbl_roots(z_arr, w, z1, z2, m1, m2, root_tol)
@@ -2756,49 +3103,34 @@ def supports_jax_phot_loglik(fitter) -> str | None:
     return family
 
 
-def gaussian_astrometry_log_likelihood_sum(pos_model, x_obs, y_obs, x_err, y_err):
+def gaussian_astrometry_log_likelihood_sum(pos_model, x_obs, y_obs, x_err,
+                                           y_err, scan_angle=None):
     """
-    Joint x/y Gaussian astrometry log-likelihood (matches PSPL astrometry term).
+    Gaussian astrometry log-likelihood summed over epochs.
+
+    Matches the PSPL astrometry term; Gaia along-scan-only data (``y_obs``
+    None) are compared with the model rotated into the scan frame.
 
     Parameters
     ----------
     pos_model : array_like
         Model sky positions, shape ``(N_times, 2)``.
-    x_obs : array_like
-        Observed RA positions (arcsec).
-    y_obs : array_like
-        Observed Dec positions (arcsec).
-    x_err : array_like
-        RA uncertainties (arcsec).
-    y_err : array_like
-        Dec uncertainties (arcsec).
+    x_obs, y_obs, x_err, y_err, scan_angle :
+        See :func:`gaussian_chi2_astrometry`.
 
     Returns
     -------
-    lnL
-        See summary above.
+    lnL : jnp.ndarray, shape ()
+        Summed ln(likelihood).
     """
-    pos_model = jnp.asarray(pos_model, dtype=jnp.float64)
-    x_obs = jnp.asarray(x_obs, dtype=jnp.float64)
-    y_obs = jnp.asarray(y_obs, dtype=jnp.float64)
-    x_err = jnp.asarray(x_err, dtype=jnp.float64)
-    y_err = jnp.asarray(y_err, dtype=jnp.float64)
-
-    # Separate East / North chi^2 contributions.
-    chi2_x = ((x_obs - pos_model[:, 0]) / x_err) ** 2
-    chi2_y = ((y_obs - pos_model[:, 1]) / y_err) ** 2
-
-    # Gaussian normalization for each coordinate, then sum over epochs.
-    lnL_const_x = -0.5 * jnp.log(2.0 * jnp.pi * x_err**2)
-    lnL_const_y = -0.5 * jnp.log(2.0 * jnp.pi * y_err**2)
-    lnL = jnp.sum((-0.5 * (chi2_x + chi2_y)) + lnL_const_x + lnL_const_y)
-    return lnL
+    return jnp.sum(gaussian_log_likelihood_astrometry_each(
+        pos_model, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle))
 
 
 def pspl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
                                b_sff, x_obs, y_obs, x_err, y_err,
                                parallax_vectors=None, piS=None, piL=None,
-                               pi_ref=None):
+                               pi_ref=None, scan_angle=None):
     """Evaluate a PSPL absolute-astrometry Gaussian log-likelihood.
 
     Parameters
@@ -2823,6 +3155,10 @@ def pspl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         Source and lens parallax (mas).
     pi_ref : float or None
         Reference-frame parallax for this filter (mas).
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -2840,7 +3176,7 @@ def pspl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         pi_ref=pi_ref,
     )
     lnL = gaussian_astrometry_log_likelihood_sum(
-        pos_model, x_obs, y_obs, x_err, y_err
+        pos_model, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle
     )
     return lnL
 
@@ -3149,7 +3485,7 @@ def psbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
                                xL1_over_theta, xL2_over_theta, m1, m2,
                                mag_src, b_sff, x_obs, y_obs, x_err, y_err,
                                dmag_Lp_Ls=20.0, parallax_vectors=None,
-                               piS=None, piL=None, root_tol=1e-8):
+                               piS=None, piL=None, root_tol=1e-8, scan_angle=None):
     """Evaluate a static PSBL absolute-astrometry Gaussian log-likelihood.
 
     Parameters
@@ -3182,6 +3518,10 @@ def psbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         Source and lens parallax (mas).
     root_tol : float, optional
         Witt quintic root tolerance.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -3201,7 +3541,7 @@ def psbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
         root_tol=root_tol
     )
     lnL = gaussian_astrometry_log_likelihood_sum(
-        pos_model, x_obs, y_obs, x_err, y_err
+        pos_model, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle
     )
     return lnL
 
@@ -3675,6 +4015,12 @@ def build_jax_joint_likelihood_context(fitter) -> JaxJointLikelihoodContext | No
         ast_filt = i + 1
         phot_idx = map_phot[i] if len(map_phot) > i else i
         phot_filt = phot_idx + 1
+
+        # This joint context assumes East / North astrometry; Gaia
+        # along-scan data (no ypos, or a scan angle) use the per-class path.
+        if (fitter.data.get(f"ypos{ast_filt}") is None
+                or fitter.data.get(f"scan_angle{ast_filt}") is not None):
+            return None
 
         # Astrometry observations and optional parallax table.
         t_ast = np.asarray(fitter.data[f"t_ast{ast_filt}"], dtype=np.float64)

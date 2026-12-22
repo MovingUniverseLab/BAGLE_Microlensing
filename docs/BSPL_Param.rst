@@ -26,6 +26,11 @@ Parameterization Class Family
     :inherited-members:
     :show-inheritance:
 
+.. autoclass:: model.BSPL_PhotAstromParam8
+    :members:
+    :inherited-members:
+    :show-inheritance:
+
 
 .. autoclass:: model.BSPL_PhotAstrom_LinOrbs_Param1 
     :members:

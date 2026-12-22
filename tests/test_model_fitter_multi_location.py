@@ -89,6 +89,113 @@ def _solver(data, cls):
     )
 
 
+def test_extended_plot_times_clip_limited_observers(monkeypatch):
+    monkeypatch.setitem(model_fitter.t_lim_obsLocation, 'Gaia', (56648.0, 57000.0))
+    t_mod = np.arange(56700.0, 56710.0)
+
+    gaia_times = model_fitter._observer_limited_plot_times(
+        t_mod, 1000, 'Gaia')
+    assert gaia_times[0] == 56651.0
+    assert gaia_times[-1] == 56996.0
+
+    earth_times = model_fitter._observer_limited_plot_times(
+        t_mod, 1000, 'earth')
+    assert earth_times[0] == 55700.0
+    assert earth_times[-1] == 57708.0
+
+    phot_times = model_fitter._observer_limited_plot_times(
+        t_mod, 1000, 'Gaia', step=0.1)
+    assert phot_times[0] == 56651.0
+    assert phot_times[-1] < 56997.0
+    assert np.isclose(np.diff(phot_times).mean(), 0.1)
+
+
+def test_photometry_plot_clips_dense_model_times(monkeypatch):
+    monkeypatch.setitem(model_fitter.t_lim_obsLocation, 'Gaia', (56648.0, 56700.0))
+    requested_times = []
+
+    def get_photometry(times, filt_index):
+        times = np.asarray(times, dtype=float)
+        requested_times.append(times.copy())
+        return np.full(times.shape, 18.0)
+
+    fake_model = SimpleNamespace(
+        obsLocation=['Gaia'],
+        get_photometry=get_photometry,
+    )
+    data = {
+        't_phot1': np.array([56655.0, 56660.0, 56665.0]),
+        'mag1': np.array([18.1, 18.0, 17.9]),
+        'mag_err1': np.full(3, 0.01),
+    }
+
+    fig = model_fitter.plot_photometry(data, fake_model)
+    assert requested_times[0][0] == 56651.0
+    assert requested_times[0][-1] < 56697.0
+    assert np.isclose(np.diff(requested_times[0]).mean(), 0.1)
+    model_fitter.plt.close(fig)
+
+
+@pytest.mark.parametrize('ac_data', [None, [0.002, np.nan, 0.004]],
+             ids=['missing-ac', 'partial-ac'])
+def test_gaia_on_sky_plot_uses_model_ac_only_without_measurements(
+    monkeypatch, ac_data):
+    monkeypatch.setitem(model_fitter.t_lim_obsLocation, 'Gaia', (56648.0, 57000.0))
+
+    class _Model:
+        obsLocation = ['Gaia']
+
+        @staticmethod
+        def get_astrometry(times, filt_idx=0):
+            times = np.atleast_1d(np.asarray(times, dtype=float))
+            offset = times - 56700.0
+            return np.column_stack((0.001 + offset * 1e-5,
+                                    0.002 + offset * 2e-5))
+
+        @staticmethod
+        def get_astrometry_unlensed(times, filt_idx=0):
+            times = np.atleast_1d(np.asarray(times, dtype=float))
+            offset = times - 56700.0
+            return np.column_stack((0.0005 + offset * 1e-5,
+                                    0.001 + offset * 2e-5))
+
+        get_astrometry_unlensed_noparallax = get_astrometry_unlensed
+        get_astrometry_pm_removed = get_astrometry_unlensed
+
+    times = np.array([56700.0, 56710.0, 56720.0])
+    data = {
+        't_ast1': times,
+        'xpos1': np.array([0.001, 0.0011, 0.0012]),
+        'xpos_err1': np.full(times.size, 0.0001),
+        'ypos1': None if ac_data is None else np.asarray(ac_data),
+        'ypos_err1': None if ac_data is None else np.full(times.size, 0.0001),
+        'scan_angle1': np.array([10.0, 45.0, 80.0]),
+    }
+
+    fig_list = model_fitter.plot_astrometry(
+        data, _Model(), dense_time=False, n_phot_sets=0, N_traces=0)
+    sky_points = np.column_stack((
+        fig_list[0].axes[0].lines[0].get_xdata(),
+        fig_list[0].axes[0].lines[0].get_ydata(),
+    ))
+    pm_removed_points = np.ma.filled(
+        fig_list[5].axes[0].collections[0].get_offsets(), np.nan)
+
+    n_finite_sky_points = np.isfinite(sky_points).all(axis=1).sum()
+    n_finite_pm_removed_points = np.isfinite(pm_removed_points).all(axis=1).sum()
+    if ac_data is None:
+        assert n_finite_sky_points == times.size
+        assert n_finite_pm_removed_points == times.size
+        assert fig_list[0].axes[0].lines[0].get_label() == 'Data (model AC)'
+    else:
+        assert n_finite_sky_points == 2
+        assert n_finite_pm_removed_points == 2
+        assert fig_list[0].axes[0].lines[0].get_label() == 'Data'
+    for fig in fig_list:
+        if fig is not None:
+            model_fitter.plt.close(fig)
+
+
 def test_n1_cube_matches_old_order_after_xs0_rename():
     """One joint filter is the historical cube with xS0 renamed."""
     data = make_data(['ogle'], ['ogle'])
@@ -962,4 +1069,81 @@ def test_auto_observer_names():
     assert _auto_observer('HST_F814W') == 'earth'
     assert _auto_observer('MOA') == 'earth'
     assert _auto_observer('KMT_DIA') == 'earth'
+    return None
+
+
+def test_observer_ranges_are_lazy_and_cached(monkeypatch):
+    """
+    Horizons is queried on first use only, once per observer, and an
+    unreachable Horizons falls back to the unclipped times with one warning.
+    """
+    calls = []
+
+    def fail(observer):
+        # Stand-in for an offline JPL Horizons query.
+        calls.append(observer)
+        raise ConnectionError('offline')
+
+    monkeypatch.setattr(model_fitter, 'get_horizons_mjd_range', fail)
+    monkeypatch.setattr(model_fitter, 't_lim_obsLocation', {})
+    t_mod = np.arange(56700.0, 56710.0)
+
+    # Earth needs no ephemeris range: no query at all.
+    earth = model_fitter._observer_limited_plot_times(t_mod, 10, 'earth')
+    assert calls == []
+    assert earth[0] == 56690.0
+
+    # First JWST use queries once, warns, and keeps the data times.
+    with pytest.warns(RuntimeWarning, match='JWST ephemeris date range'):
+        jwst = model_fitter._observer_limited_plot_times(t_mod, 10, 'jwst')
+    np.testing.assert_array_equal(jwst, t_mod)
+
+    # The failure is cached: no second query.
+    model_fitter._observer_limited_plot_times(t_mod, 10, 'JWST')
+    assert calls == ['JWST']
+
+    return None
+
+
+def test_gaia_1d_chi2_and_residuals_use_scan_frame():
+    """
+    Along-scan (1-D) astrometry made from the model has zero chi^2 and zero
+    residuals in calc_chi2_manual, get_residual and the likelihood.
+    """
+    from bagle import frame_convert
+
+    cls = model.PSPL_PhotAstrom_noPar_Param1
+    data = make_data(['ogle'], ['ogle'])
+    fitter = _solver(data, cls)
+
+    # Parameters at the prior medians, and the model they define.
+    names = fitter.fitter_param_names
+    params = {n: fitter.priors[n].ppf(0.5) for n in names}
+    params['t0'] = 57000.0
+    mod = fitter.get_model(params)
+
+    # Noise-free along-scan positions; no across-scan (ypos) data.
+    t_ast = data['t_ast1']
+    scan = np.linspace(10.0, 170.0, t_ast.size)
+    pos = mod.get_astrometry(t_ast, filt_idx=0)
+    w, _z = frame_convert.convert_astrometry_to_scan_frame(pos[:, 0],
+                                                           pos[:, 1], scan)
+    data_1d = dict(data)
+    data_1d['xpos1'] = w
+    data_1d['scan_angle1'] = scan
+    data_1d.pop('ypos1')
+    data_1d.pop('ypos_err1')
+    fitter_1d = _solver(data_1d, cls)
+
+    # Astrometric chi^2 and residuals vanish only in the scan frame: the
+    # total chi^2 is the photometric part alone.
+    mag = mod.get_photometry(data['t_phot1'], 0)
+    chi2_phot = np.sum(((data['mag1'] - mag) / data['mag_err1']) ** 2)
+    chi2 = fitter_1d.calc_chi2_manual(params)
+    assert np.isclose(chi2, chi2_phot, rtol=1e-10)
+
+    chi_x, chi_y, _chi_m = fitter_1d.get_residual(params)
+    np.testing.assert_allclose(chi_x[0], 0.0, atol=1e-9)
+    assert chi_y[0] is None
+
     return None

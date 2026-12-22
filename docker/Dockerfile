@@ -58,6 +58,19 @@ COPY . /opt/BAGLE_Microlensing
 
 COPY docker/test_imports.py /opt/test_imports.py
 
+# Runnable from a read-only image (Apptainer, CVMFS) by any user: BAGLE's
+# parallax cache and matplotlib's config go to /tmp, and astropy's download
+# cache lives in the image. The smoke test fills that cache with the DE440s
+# ephemeris, so runs do not each download it; astropy writes cache entries
+# owner-only, so they are opened up to every user.
+ENV PARALLAX_CACHE_DIR=/tmp/bagle_parallax_cache \
+    MPLCONFIGDIR=/tmp/matplotlib \
+    XDG_CACHE_HOME=/opt/cache
+RUN mkdir -p "$XDG_CACHE_HOME/astropy" \
+    && python /opt/test_imports.py \
+    && chmod -R a+rX "$XDG_CACHE_HOME" \
+    && rm -rf "$PARALLAX_CACHE_DIR" "$MPLCONFIGDIR"
+
 WORKDIR /data
 
 EXPOSE 8888

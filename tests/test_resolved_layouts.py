@@ -40,14 +40,19 @@ FAMILIES = {
     'BSBL_PhotAstrom_noPar_Param1': (2, 5, 2),
     'FSPL_Phot_noPar_Param1': (1, 2, None),
     'FSPL_PhotAstrom_noPar_Param1': (1, 2, None),
-    'FSBL_Phot_noPar_Param1': (1, 1, 2),
-    'FSBL_PhotAstrom_noPar_Param1': (1, 1, 2),
+    'FSBL_Phot_noPar_Param1': (1, 5, 2),
+    'FSBL_PhotAstrom_noPar_Param1': (1, 5, 2),
     'BFSPL_Phot_noPar_Param1': (2, 2, None),
     'BFSPL_PhotAstrom_noPar_Param1': (2, 2, None),
     'BFSBL_Phot_noPar_Param1': (2, 1, 2),
     'BFSBL_PhotAstrom_noPar_Param1': (2, 1, 2),
     'PSTL_Phot_noPar_Param1': (1, 10, 3),
 }
+
+# Families whose get_all_arrays returns one combined image per source (the
+# fitting path) while the resolved methods return the per-image branch
+# split, which sums to that combined image.
+COMBINED_ALL_ARRAYS = {'FSBL_Phot_noPar_Param1', 'FSBL_PhotAstrom_noPar_Param1'}
 
 # Family prefixes not converted yet (xfail until their layout lands).
 PENDING = set()
@@ -136,8 +141,9 @@ def test_get_all_arrays_layout(mod, name):
     images, amps = (np.asarray(a) for a in out)
 
     assert np.iscomplexobj(images)
-    assert images.shape == (t.size, S, I)
-    assert amps.shape == (t.size, S, I)
+    I_all = 1 if name in COMBINED_ALL_ARRAYS else I
+    assert images.shape == (t.size, S, I_all)
+    assert amps.shape == (t.size, S, I_all)
 
     # A missing image is missing in both arrays.
     np.testing.assert_array_equal(np.isfinite(images), np.isfinite(amps))
@@ -157,7 +163,12 @@ def test_amplification_layout(mod, name):
 
     A_res = np.asarray(inst.get_resolved_amplification(t), dtype=float)
     assert A_res.shape == (t.size, S, I)
-    np.testing.assert_allclose(A_res, amps, rtol=1e-10, equal_nan=True)
+    if name in COMBINED_ALL_ARRAYS:
+        # Per-image values sum to the combined image.
+        np.testing.assert_allclose(np.nansum(A_res, axis=2), amps[:, :, 0],
+                                   rtol=1e-8)
+    else:
+        np.testing.assert_allclose(A_res, amps, rtol=1e-10, equal_nan=True)
 
     # Total: sum over images, flux-weighted over sources.
     f_src = _source_fluxes(inst)
@@ -180,6 +191,9 @@ def test_resolved_photometry_layout(mod, name):
     inst, t = _build(mod, name)
     _img, amps = inst.get_all_arrays(t)
     amps = np.asarray(amps, dtype=float)
+    if name in COMBINED_ALL_ARRAYS:
+        # Resolved photometry is per image; use the per-image amps.
+        amps = np.asarray(inst.get_resolved_amplification(t), dtype=float)
 
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
@@ -213,6 +227,18 @@ def test_resolved_astrometry_layout(mod, name):
 
     x_res = np.asarray(inst.get_resolved_astrometry(t), dtype=float)
     assert x_res.shape == (t.size, S, I, 2)
+
+    if name in COMBINED_ALL_ARRAYS:
+        # The light-weighted mean of the per-image positions is the
+        # combined image.
+        a_res = np.nan_to_num(np.asarray(inst.get_resolved_amplification(t)))
+        w = a_res[..., None]
+        mean = np.sum(w * np.nan_to_num(x_res), axis=2) / np.sum(w, axis=2)
+        images = np.asarray(images)[:, :, 0]
+        np.testing.assert_allclose(mean[..., 0], images.real, rtol=0, atol=1e-9)
+        np.testing.assert_allclose(mean[..., 1], images.imag, rtol=0, atol=1e-9)
+        return None
+
     np.testing.assert_array_equal(np.isfinite(x_res[..., 0]),
                                   np.isfinite(np.asarray(images)))
 

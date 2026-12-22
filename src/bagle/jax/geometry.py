@@ -18,6 +18,7 @@ from bagle.jax_physics import (
     derive_pspl_static_geometry,
     derive_psbl_static_geometry,
     u0_hat_from_thetaE_hat_jax,
+    u0_hat_perp_from_thetaE_hat_jax,
 )
 
 # kappa = 4 G / (c^2 AU) in mas / Msun, so thetaE^2 = kappa * mL * piRel.
@@ -54,8 +55,31 @@ def derive_pspl_photastrom_reduced(
     xS0_N,
     muS_E,
     muS_N,
+    u0_perp=False,
 ):
-    """Geometry for PSPL PhotAstrom Param2 / Astrom Param4 style parameters."""
+    """
+    Geometry for PSPL PhotAstrom Param2 / Astrom Param4 style parameters.
+
+    Parameters
+    ----------
+    t0, u0_amp, tE, thetaE_amp, piS, piE_E, piE_N : float
+        Reduced PSPL parameters (``thetaE_amp`` and ``piS`` in mas).
+    xS0_E, xS0_N : float
+        Source position at ``t0`` (arcsec).
+    muS_E, muS_N : float
+        Source proper motion (mas/yr).
+    u0_perp : bool, optional
+        Static flag. ``False`` (default) uses the Gould 2004 ``u0_amp``
+        sign; ``True`` uses the trajectory-relative sign of
+        :func:`bagle.jax_physics.u0_hat_perp_from_thetaE_hat_jax`
+        (PSPL / BSPL PhotAstrom Param8).
+
+    Returns
+    -------
+    tuple
+        ``(u0, thetaE_hat, tE, piE_E, piE_N, xS0, xL0, muS, muL,
+        thetaE_amp, piS, piL)``.
+    """
     piE = jnp.stack([piE_E, piE_N])
     piE_amp = jnp.linalg.norm(piE)
     piRel = piE_amp * thetaE_amp
@@ -68,8 +92,14 @@ def derive_pspl_photastrom_reduced(
     muRel = muRel_amp * thetaE_hat
     muS = jnp.stack([muS_E, muS_N])
     muL = muS - muRel
-    u0_hat = u0_hat_from_thetaE_hat_jax(thetaE_hat, u0_amp)
+
+    # Closest-approach direction under the requested u0_amp sign convention.
+    if u0_perp:
+        u0_hat = u0_hat_perp_from_thetaE_hat_jax(thetaE_hat, u0_amp)
+    else:
+        u0_hat = u0_hat_from_thetaE_hat_jax(thetaE_hat, u0_amp)
     u0 = jnp.abs(u0_amp) * u0_hat
+
     xS0 = jnp.stack([xS0_E, xS0_N])
     thetaS0 = u0 * thetaE_amp
     xL0 = xS0 - thetaS0 * 1e-3

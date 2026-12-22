@@ -1237,6 +1237,162 @@ def test_pspl_photastrom_param7_matches_param3():
                                rtol=1e-12)
 
 
+def test_pspl_photastrom_param8_matches_param7():
+    """Param8 matches Param7 after u0_amp8 = u0_amp7 * sign(cos(phi))."""
+    raL = 17.5 * 15.0
+    decL = -30.0
+    t0 = 57650.0
+    tE = 80.0
+    log10_thetaE = np.log10(1.5)
+    piS = 0.125
+    log10_piE = np.log10(0.1)
+    xS0_E, xS0_N = 0.0, 0.0
+    muS_E, muS_N = -4.0, -4.0
+    b_sff = [0.9]
+    mag_base = [19.0]
+    t = np.linspace(t0 - 400, t0 + 400, 200)
+
+    for phi_muRel in [30.0, 120.0, 200.0, 269.5, 270.5, 330.0]:
+        for u0_amp7 in [0.2, -0.2]:
+            u0_amp8 = u0_amp7 * np.sign(np.cos(np.deg2rad(phi_muRel)))
+
+            p7 = model.PSPL_PhotAstrom_Par_Param7(
+                t0, u0_amp7, tE, log10_thetaE, piS, log10_piE, phi_muRel,
+                xS0_E, xS0_N, muS_E, muS_N, b_sff, mag_base,
+                raL=raL, decL=decL)
+            p8 = model.PSPL_PhotAstrom_Par_Param8(
+                t0, u0_amp8, tE, log10_thetaE, piS, log10_piE, phi_muRel,
+                xS0_E, xS0_N, muS_E, muS_N, b_sff, mag_base,
+                raL=raL, decL=decL)
+
+            np.testing.assert_allclose(p8.u0, p7.u0, atol=1e-14)
+            np.testing.assert_allclose(p8.xL0, p7.xL0, atol=1e-14)
+            np.testing.assert_allclose(p8.get_photometry(t),
+                                       p7.get_photometry(t), rtol=1e-12)
+            np.testing.assert_allclose(p8.get_astrometry(t),
+                                       p7.get_astrometry(t), atol=1e-12)
+
+
+def test_bspl_photastrom_param8_matches_param3():
+    """BSPL Param8 matches Param3 after u0_amp8 = u0_amp3 * sign(cos(phi))."""
+    raL = 17.5 * 15.0
+    decL = -30.0
+    t0 = 57650.0
+    tE = 80.0
+    log10_thetaE = np.log10(1.5)
+    piS = 0.125
+    piE_amp = 0.1
+    xS0_E, xS0_N = [0.0], [0.0]
+    muS_E, muS_N = -4.0, -4.0
+    sep, alpha = 2.0, 70.0
+    fratio_bin = [0.4]
+    mag_base = [19.0]
+    b_sff = [0.9]
+    t = np.linspace(t0 - 400, t0 + 400, 200)
+
+    for phi_muRel in [30.0, 120.0, 200.0, 269.5, 270.5, 330.0]:
+        phi_rad = np.deg2rad(phi_muRel)
+        piE_E = piE_amp * np.sin(phi_rad)
+        piE_N = piE_amp * np.cos(phi_rad)
+
+        for u0_amp3 in [0.2, -0.2]:
+            u0_amp8 = u0_amp3 * np.sign(np.cos(phi_rad))
+
+            for p3_cls, p8_cls, kw in [
+                (model.BSPL_PhotAstrom_Par_Param3,
+                 model.BSPL_PhotAstrom_Par_Param8,
+                 dict(raL=raL, decL=decL)),
+                (model.BSPL_PhotAstrom_noPar_Param3,
+                 model.BSPL_PhotAstrom_noPar_Param8,
+                 {}),
+            ]:
+                p3 = p3_cls(t0, u0_amp3, tE, log10_thetaE, piS,
+                            piE_E, piE_N, xS0_E, xS0_N, muS_E, muS_N,
+                            sep, alpha, fratio_bin, mag_base, b_sff, **kw)
+                p8 = p8_cls(t0, u0_amp8, tE, log10_thetaE, piS,
+                            np.log10(piE_amp), phi_muRel,
+                            xS0_E, xS0_N, muS_E, muS_N,
+                            sep, alpha, fratio_bin, mag_base, b_sff, **kw)
+
+                np.testing.assert_allclose(p8.piE, p3.piE, atol=1e-14)
+                np.testing.assert_allclose(p8.u0, p3.u0, atol=1e-14)
+                np.testing.assert_allclose(p8.xL0, p3.xL0, atol=1e-14)
+                np.testing.assert_allclose(p8.xS0_sec, p3.xS0_sec, atol=1e-14)
+                np.testing.assert_allclose(p8.mL, p3.mL, rtol=1e-12)
+                np.testing.assert_allclose(p8.get_photometry(t),
+                                           p3.get_photometry(t), rtol=1e-12)
+                np.testing.assert_allclose(p8.get_astrometry(t),
+                                           p3.get_astrometry(t), atol=1e-12)
+                np.testing.assert_allclose(
+                    p8.get_resolved_astrometry(t),
+                    p3.get_resolved_astrometry(t), atol=1e-12)
+
+
+def test_pspl_phot_param5_matches_param4():
+    """Param5 matches Param4 after u0_amp5 = u0_amp4 * sign(cos(phi))."""
+    raL = 17.5 * 15.0
+    decL = -30.0
+    t0 = 57650.0
+    tE = 80.0
+    log10_piE = np.log10(0.1)
+    b_sff = [0.9]
+    mag_base = [19.0]
+    t = np.linspace(t0 - 400, t0 + 400, 200)
+
+    for phi_muRel in [30.0, 120.0, 200.0, 269.5, 270.5, 330.0]:
+        for u0_amp4 in [0.2, -0.2]:
+            u0_amp5 = u0_amp4 * np.sign(np.cos(np.deg2rad(phi_muRel)))
+
+            p4 = model.PSPL_Phot_Par_Param4(
+                t0, u0_amp4, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                raL=raL, decL=decL)
+            p5 = model.PSPL_Phot_Par_Param5(
+                t0, u0_amp5, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                raL=raL, decL=decL)
+
+            np.testing.assert_allclose(p5.u0, p4.u0, atol=1e-14)
+            np.testing.assert_allclose(p5.piE, p4.piE, rtol=1e-12)
+            np.testing.assert_allclose(p5.get_photometry(t),
+                                       p4.get_photometry(t), rtol=1e-12)
+
+
+def test_pspl_phot_param5_u0_continuous_across_270():
+    """Param5 u0 is continuous across phi = 270 deg; Param4 u0 is not."""
+    args = (57650.0, -0.03, 100.0, np.log10(0.05))
+    kw = dict(b_sff=[1.0], mag_base=[19.0], raL=17.5 * 15.0, decL=-30.0)
+
+    p5_lo = model.PSPL_Phot_Par_Param5(*args, 269.9, **kw)
+    p5_hi = model.PSPL_Phot_Par_Param5(*args, 270.1, **kw)
+    p4_lo = model.PSPL_Phot_Par_Param4(*args, 269.9, **kw)
+    p4_hi = model.PSPL_Phot_Par_Param4(*args, 270.1, **kw)
+
+    # Small step in phi gives a small step in u0 for Param5 ...
+    assert np.linalg.norm(p5_hi.u0 - p5_lo.u0) < 1e-3
+    # ... but Param4 jumps to the other side of the trajectory.
+    assert np.linalg.norm(p4_hi.u0 - p4_lo.u0) > 0.05
+
+    # u0 is always perpendicular to the trajectory.
+    for p in [p5_lo, p5_hi]:
+        np.testing.assert_allclose(np.dot(p.u0_hat, p.thetaE_hat), 0.0,
+                                   atol=1e-14)
+
+
+def test_pspl_phot_nopar_param5_runs():
+    """noPar Param5 builds and gives the same photometry as noPar Param4."""
+    phi_muRel = 250.0
+    u0_amp4 = 0.15
+    u0_amp5 = u0_amp4 * np.sign(np.cos(np.deg2rad(phi_muRel)))
+    t = np.linspace(57000.0, 58000.0, 100)
+
+    p4 = model.PSPL_Phot_noPar_Param4(57500.0, u0_amp4, 60.0, np.log10(0.1),
+                                      phi_muRel, [1.0], [18.0])
+    p5 = model.PSPL_Phot_noPar_Param5(57500.0, u0_amp5, 60.0, np.log10(0.1),
+                                      phi_muRel, [1.0], [18.0])
+
+    np.testing.assert_allclose(p5.get_photometry(t), p4.get_photometry(t),
+                               rtol=1e-12)
+
+
 def compare_lumlens_parallax_bulge():
     raL_in = 17.30 * 15.  # Bulge R.A.
     decL_in = -29.0
@@ -2432,6 +2588,53 @@ def test_PSBL_Phot_Par_Param1(plot=False, verbose=False):
     # print(z1[t0dx - 5:t0dx + 5])
     # print('z2: ')
     # print(z2[t0dx - 5:t0dx + 5])
+
+    return
+
+
+def test_PSBL_Phot_Par_Param2():
+    """
+    PSBL_Phot_Par_Param2 (alpha, mag_base) matches the equivalent
+    PSBL_Phot_Par_Param1 (phi, mag_src) model.
+    """
+    raL = 259.5
+    decL = -29.0
+    t0 = 57000
+    u0 = 0.3  # in units of Einstein radii
+    tE = 200.0
+    piE_E = 0.01
+    piE_N = -0.01
+    b_sff = np.array([0.8])
+    mag_base = np.array([18.0])
+    q = 0.8  # M2 / M1
+    sep = 1.0  # in Einstein radii
+    alpha = 135.0  # PA of binary on the sky (East of North)
+
+    # Equivalent Param1 inputs.
+    phi = alpha - np.degrees(np.arctan2(piE_E, piE_N))
+    mag_src = mag_base - 2.5 * np.log10(b_sff)
+
+    psbl_2 = model.PSBL_Phot_Par_Param2(t0, u0, tE, piE_E, piE_N,
+                                        q, sep, alpha, b_sff, mag_base,
+                                        raL=raL, decL=decL, root_tol=1e-4)
+    psbl_1 = model.PSBL_Phot_Par_Param1(t0, u0, tE, piE_E, piE_N,
+                                        q, sep, phi, b_sff, mag_src,
+                                        raL=raL, decL=decL, root_tol=1e-4)
+
+    np.testing.assert_allclose(psbl_2.phi, phi)
+    np.testing.assert_allclose(psbl_2.mag_src, mag_src)
+    np.testing.assert_allclose(psbl_2.xL1_over_theta, psbl_1.xL1_over_theta,
+                               atol=1e-12)
+    np.testing.assert_allclose(psbl_2.xL2_over_theta, psbl_1.xL2_over_theta,
+                               atol=1e-12)
+
+    t_obs = np.arange(56000.0, 58000.0, 3)
+    phot2 = psbl_2.get_photometry(t_obs)
+    phot1 = psbl_1.get_photometry(t_obs)
+    np.testing.assert_allclose(phot2, phot1, rtol=1e-10)
+
+    # Caustic crossing -> some strong magnification.
+    assert phot2.min() < 16.5
 
     return
 
@@ -3755,78 +3958,55 @@ def test_FSPL_boundary(plot=False):
     
 
 
-def test_FSPL_host_amg_mixed_u_dispatch():
+def test_FSPL_host_single_kernel_all_epochs():
     """
-    Mixed-|u| host dispatch: far epochs use CI, close epochs use AMG.
+    Every epoch, near or far from the lens, uses the same limb-integral kernel.
 
-    Plan rows A-04 / A-05 (host self-consistency). The
-    ``tests/data/jax_dex_finite_source/`` fixtures from ``e1bc6ec`` are not
-    in this tree yet, so compare the mixed path to pure AMG / pure CI on
-    the same epochs instead of an external light-curve fixture.
+    ``get_all_arrays`` must equal ``get_all_arrays_CI`` (the NumPy kernel) on
+    a light curve that passes inside the source and far from it.
     """
     mL = 10.0
     t0 = 57000.0
-    beta = 0.5
+    beta = 0.05  # mas; small enough that the track passes inside the source
     dL = 4000.0
     dS = 8000.0
-    xS0_E = 0.0
-    xS0_N = 0.0
-    muL_E = 0.0
-    muL_N = 0.0
-    muS_E = 3.0
-    muS_N = 0.0
     radiusS = 0.0004  # arcsec
-    b_sff = 1.0
-    mag_src = 18.0
-    n_outline = 100
-    raL = 259.0
-    decL = -29.0
+    n_outline = 50
 
     fspl = model.FSPL_PhotAstrom_noPar_Param1(
         mL, t0, beta, dL, dL / dS,
-        xS0_E, xS0_N, muL_E, muL_N, muS_E, muS_N,
-        radiusS, b_sff, mag_src, n_outline, raL=raL, decL=decL,
+        0.0, 0.0, 0.0, 0.0, 3.0, 0.0,
+        radiusS, 1.0, 18.0, n_outline, raL=259.0, decL=-29.0,
     )
 
-    # Span well outside and inside 2*rho around peak.
+    # Span inside the source and well outside 2 rho around the peak.
     t = np.linspace(t0 - 2.0 * fspl.tE, t0 + 2.0 * fspl.tE, 81)
     u_amp = np.linalg.norm(fspl.get_u(t), axis=1)
     rho = fspl.source_radius_thetaE_units()
-    close = u_amp < (2.0 * rho)
-    far = ~close
-    assert np.any(close) and np.any(far)
+    assert np.any(u_amp < rho) and np.any(u_amp > 2.0 * rho)
 
     images, amps = fspl.get_all_arrays(t)
     assert images.shape == (len(t), 1, 2)
     assert amps.shape == (len(t), 1, 2)
 
-    # Drop the source axis; the CI / AMG helpers return real [E, N] images.
+    # Drop the source axis; get_all_arrays_CI returns real [E, N] images.
     images = images[:, 0]
     amps = amps[:, 0]
-
-    # Far epochs match uniform CI; close epochs match AMG.
-    img_ci, amp_ci = fspl.get_all_arrays_CI(t[far])
-    img_amg, amp_amg = fspl.get_all_arrays_amg(t[close])
+    img_ci, amp_ci = fspl.get_all_arrays_CI(t)
     img_ci = img_ci[..., 0] + 1j * img_ci[..., 1]
-    img_amg = img_amg[..., 0] + 1j * img_amg[..., 1]
-    np.testing.assert_allclose(images[far], img_ci, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(amps[far], amp_ci, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(images[close], img_amg, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(amps[close], amp_amg, rtol=1e-10, atol=1e-12)
-
-    # Total magnification stays physical.
-    amp_tot = np.sum(amps, axis=1)
-    assert np.min(amp_tot) >= 0.99
+    np.testing.assert_allclose(images, img_ci, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(amps, amp_ci, rtol=1e-10, atol=1e-12)
 
     return None
 
 
-def test_FSPL_host_amg_vectorized_matches_boundary():
+def test_FSPL_host_branch_split_through_limb():
     """
-    Vectorized AMG keeps amplifications >= 1 when the limb crosses the lens.
+    Branch-split magnifications stay physical while the limb crosses the lens.
 
-    Complements ``test_FSPL_boundary`` with an explicit
-    ``get_all_arrays_amg`` call (plan A-04 host path).
+    The plus and minus images are the light outside and inside the Einstein
+    ring: both non-negative, differing by exactly 1, and summing to a total
+    of at least 1.
     """
     mL = 10.0
     t0 = 57755.0
@@ -3835,7 +4015,7 @@ def test_FSPL_host_amg_vectorized_matches_boundary():
     radiusS = 0.0004
     b_sff = np.array([1.0])
     mag_src = np.array([18.0])
-    n_outline = 200
+    n_outline = 50
     beta = 0.38
 
     fspl = model.FSPL_PhotAstrom_noPar_Param1(
@@ -3844,48 +4024,14 @@ def test_FSPL_host_amg_vectorized_matches_boundary():
         radiusS, b_sff, mag_src, n_outline, raL=259.0, decL=30.0,
     )
     t = np.arange(fspl.t0 - fspl.tE, fspl.t0 + fspl.tE)
-    images, amps = fspl.get_all_arrays_amg(t)
-    amp_tot = np.sum(amps, axis=1)
-    np.testing.assert_equal(np.min(amp_tot) >= 1.0, True)
-    assert images.shape[0] == len(t)
+    images, amps = fspl.get_all_arrays_CI(t)
+
+    assert images.shape == (len(t), 2, 2)
+    assert np.min(np.sum(amps, axis=1)) >= 1.0
+    assert np.min(amps) >= 0.0
+    np.testing.assert_allclose(amps[:, 0] - amps[:, 1], 1.0, atol=1e-10)
+
     return None
-
-
-def test_FSPL_host_amg_speedup_smoke():
-    """
-    Record host AMG wall time on a PhotAstrom setup (plan S-05).
-
-    Does not fail on wall time; prints a one-line timing note.
-    """
-    mL = 10.0
-    t0 = 57000.0
-    beta = 0.2
-    dL = 4000.0
-    dS = 8000.0
-    radiusS = 0.0002
-    n_outline = 100
-    fspl = model.FSPL_PhotAstrom_noPar_Param1(
-        mL, t0, beta, dL, dL / dS,
-        0.0, 0.0, 0.0, 0.0, 3.0, 0.0,
-        radiusS, 1.0, 18.0, n_outline, raL=259.0, decL=-29.0,
-    )
-    t = np.linspace(t0 - fspl.tE, t0 + fspl.tE, 200)
-
-    t0_wall = time.time()
-    _ = fspl.get_all_arrays_amg(t)
-    dt_amg = time.time() - t0_wall
-
-    t0_wall = time.time()
-    _ = fspl.get_all_arrays(t)
-    dt_dispatch = time.time() - t0_wall
-
-    print(
-        f"FSPL host AMG: {dt_amg:.4f}s; mixed dispatch: {dt_dispatch:.4f}s "
-        f"(n_t={len(t)}, n_outline={n_outline})"
-    )
-    assert dt_amg > 0.0 and dt_dispatch > 0.0
-    return None
-
 
 
 def test_FSPL_PhotAstrom_lens_astrometry(plot=False):
@@ -4019,6 +4165,7 @@ def test_FSPL_PhotAstrom_lens_astrometry_origin(plot=False):
         fig.show()
 
         
+@pytest.mark.slow
 def test_FSPL_PhotAstrom_methods(plot=False):
     """
     Test FSPL astrometry with a really really small source.
@@ -4127,6 +4274,7 @@ def test_FSPL_PhotAstrom_methods(plot=False):
 
     return
 
+@pytest.mark.slow
 def test_FSPL_Phot_methods(plot=False):
     """
     Make sure can instantiate.
@@ -5972,7 +6120,11 @@ def test_jwst_parallax_bulge1(plot=False, verbose=False):
     run_test_pspl_satellite_parallax(raL, decL, obsLocation,
                                      mL, t0, xS0, beta, muS, muL, dL, dS,
                                      b_sff, imag, outdir=f'{TEST_OUTPUT_DIR}/test_pspl_par_jwst_bulge1/',
-                                     plot=plot, verbose=verbose)
+                                     plot=plot, verbose=verbose,
+                                     # JWST orbits L2, only ~0.01 AU from Earth, so
+                                     # the Earth-JWST difference is small: max |dA|
+                                     # ~3e-4 and max |dx| ~1.3e-6 arcsec here.
+                                     min_dA=1e-4, min_dx=5e-7)
 
     return
 
@@ -6002,7 +6154,8 @@ def test_spitzer_parallax_bulge1(plot=False, verbose=False):
 def run_test_pspl_satellite_parallax(raL, decL, obsLocation,
                                      mL, t0, xS0, beta, muS, muL, dL, dS,
                                      b_sff, mag_src, outdir='',
-                                     plot=False, verbose=False):
+                                     plot=False, verbose=False,
+                                     min_dA=1e-3, min_dx=1e-6):
     if (outdir != '') and (outdir != None):
         os.makedirs(outdir, exist_ok=True)
 
@@ -6150,8 +6303,10 @@ def run_test_pspl_satellite_parallax(raL, decL, obsLocation,
         print('Einstein crossing time: ', pspl_e.tE, pspl_e.tE)
 
     # make sure the two light curves and trajectories are different.
-    assert np.abs(A_e - A_s).max() > 1e-3  # mag
-    assert np.abs(xS_e - xS_s_lensed).max() > 1e-6  # arcsec
+    # The satellite must change the light curve and astrometry by at
+    # least min_dA (amplification) and min_dx (arcsec).
+    assert np.abs(A_e - A_s).max() > min_dA
+    assert np.abs(xS_e - xS_s_lensed).max() > min_dx  # arcsec
 
     return
 

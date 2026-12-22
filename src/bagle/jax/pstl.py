@@ -666,7 +666,7 @@ def pstl_log_likely_astrometry(
         t, t0, xS0, xL0, muS, muL, thetaE_amp, xL1, xL2, xL3, m1, m2, m3,
         mag_src, b_sff, x_obs, y_obs, x_err, y_err, dmag_Lp_Ls=20.0,
         dmag_Lp_Lt=-20.0, parallax_vectors=None, piS=None, piL=None,
-        root_tol=1e-8):
+        root_tol=1e-8, scan_angle=None):
     """Gaussian astrometric log-likelihood for static PSTL.
 
     Parameters
@@ -675,6 +675,10 @@ def pstl_log_likely_astrometry(
         Observed East/North positions and uncertainties (arcsec).
     Remaining parameters
         Same as :func:`pstl_astrometry`.
+    scan_angle : array_like or None, optional
+        Gaia scan angle per epoch (degrees) for along-scan-only data
+        (``y_obs`` and ``y_err`` None); see
+        :func:`bagle.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -686,4 +690,4 @@ def pstl_log_likely_astrometry(
         dmag_Lp_Lt=dmag_Lp_Lt, parallax_vectors=parallax_vectors,
         piS=piS, piL=piL, root_tol=root_tol)
     return gaussian_astrometry_log_likelihood_sum(
-        pos, x_obs, y_obs, x_err, y_err)
+        pos, x_obs, y_obs, x_err, y_err, scan_angle=scan_angle)

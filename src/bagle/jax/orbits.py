@@ -3,15 +3,139 @@ from __future__ import annotations
 
 import math
 
+import jax
 import jax.numpy as jnp
 
+# Fixed iteration count for the traced Kepler solver. With the bracketed
+# starter below, 15 iterations reach ~1e-14 rad for all e < 1 tested
+# (up to 1 - 1.6e-6); 20 leaves margin for epochs that need bisection.
+_KEPLER_N_ITER = 20
 
-def eccen_anomaly(M, e):
-    """Solve Kepler equation M = E - e sin(E) (Newton)."""
-    E = M
-    for _ in range(30):
-        E = E - (E - e * jnp.sin(E) - M) / (1.0 - e * jnp.cos(E))
+
+def _solve_kepler(M, e):
+    """
+    Safeguarded Newton solve of Kepler's equation (no custom gradient).
+
+    Parameters
+    ----------
+    M : jax array
+        Mean anomalies in radians. Any shape.
+    e : float or jax array
+        Eccentricity, 0 <= e < 1, broadcastable against M.
+
+    Returns
+    -------
+    E : jax array, same shape as M
+        Eccentric anomalies in radians, with the same winding as M
+        (E - M is in [-e, e]).
+
+    Notes
+    -----
+    Kepler's equation f(E) = E - e sin(E) - M is monotonic. With M reduced
+    to [-pi, pi), the root lies in [M, min(M + e, pi)] for M >= 0 (mirrored
+    for M < 0). Each iteration shrinks the bracket and takes the Newton step
+    only if it is finite and stays inside it; otherwise it bisects. Plain
+    Newton from E = M fails for e >~ 0.99 because f'(E) = 1 - e cos(E) is
+    ~1 - e near E = 0.
+    """
+
+    # Range reduction of M to [-pi, pi).
+    mx = (M + jnp.pi) % (2.0 * jnp.pi) - jnp.pi
+
+    # Bracket the root: E - M = e sin(E) has the sign of M, |E - M| <= e.
+    lo = jnp.where(mx >= 0, mx, jnp.maximum(mx - e, -jnp.pi))
+    hi = jnp.where(mx >= 0, jnp.minimum(mx + e, jnp.pi), mx)
+
+    # Danby starting guess, E0 = M + 0.85 e sign(M), clipped to the bracket.
+    sgn = jnp.where(mx >= 0, 1.0, -1.0)
+    E = jnp.clip(mx + 0.85 * e * sgn, lo, hi)
+
+    # Fixed number of safeguarded Newton iterations (unrolled for XLA).
+    for _ in range(_KEPLER_N_ITER):
+        f = E - e * jnp.sin(E) - mx
+
+        # Shrink the bracket using the sign of f at the current E.
+        lo = jnp.where(f < 0, E, lo)
+        hi = jnp.where(f > 0, E, hi)
+
+        # Newton step, kept only if finite and inside the bracket. The
+        # comparison is inclusive: a converged E sits on a bracket edge.
+        E_new = E - f / (1.0 - e * jnp.cos(E))
+        ok = jnp.isfinite(E_new) & (E_new >= lo) & (E_new <= hi)
+        E = jnp.where(ok, E_new, 0.5 * (lo + hi))
+
+    # Restore the winding of the input M so E is continuous in t.
+    E = E + (M - mx)
+
     return E
+
+
+@jax.custom_jvp
+def eccen_anomaly(M, e):
+    """
+    Solve Kepler's equation M = E - e sin(E) for the eccentric anomaly.
+
+    Parameters
+    ----------
+    M : jax array
+        Mean anomalies in radians. Any shape.
+    e : float or jax array
+        Eccentricity, 0 <= e < 1, broadcastable against M.
+
+    Returns
+    -------
+    E : jax array, same shape as M
+        Eccentric anomalies in radians, with the same winding as M.
+
+    Notes
+    -----
+    Values come from :func:`_solve_kepler`. Derivatives use the implicit
+    function theorem on E - e sin(E) = M instead of differentiating through
+    the iterations:
+
+        dE = (dM + sin(E) de) / (1 - e cos(E))
+
+    This is exact at the converged root and about 2x cheaper to
+    reverse-differentiate than the unrolled loop.
+    """
+
+    E = _solve_kepler(M, e)
+
+    return E
+
+
+@eccen_anomaly.defjvp
+def _eccen_anomaly_jvp(primals, tangents):
+    """
+    Forward-mode derivative of :func:`eccen_anomaly` (implicit function).
+
+    Parameters
+    ----------
+    primals : tuple
+        (M, e) as passed to :func:`eccen_anomaly`.
+    tangents : tuple
+        (dM, de) tangents of M and e.
+
+    Returns
+    -------
+    E : jax array
+        Eccentric anomalies.
+    dE : jax array, same shape as E
+        Tangent of E.
+    """
+
+    M, e = primals
+    dM, de = tangents
+
+    E = _solve_kepler(M, e)
+
+    # Differentiate E - e sin(E) = M: (1 - e cos E) dE = dM + sin(E) de.
+    dE = (dM + jnp.sin(E) * de) / (1.0 - e * jnp.cos(E))
+
+    # Match E's shape when e is a scalar and only de is nonzero.
+    dE = jnp.broadcast_to(dE, jnp.shape(E))
+
+    return E, dE
 
 
 def oal2xy(t, w, o, i, e, p, tp, aleph, aleph2, accel=False, ax=0.0, ay=0.0):

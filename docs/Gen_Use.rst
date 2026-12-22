@@ -12,18 +12,3 @@ Shared Functions
 .. autofunction:: get_unit_vector
 .. autofunction:: get_u0
 .. autofunction:: get_uhat
-
-.. autofunction:: get_einstein_time
-.. autofunction:: get_thetas
-.. autofunction:: get_amplitudes
-.. autofunction:: get_unit_vectors
-.. autofunction:: get_plus
-.. autofunction:: get_minus
-.. autofunction:: oned_int
-.. autofunction:: twod_int
-.. autofunction:: twod_cent_x_int
-.. autofunction:: oned_x_int
-.. autofunction:: twod_cent_y_int
-.. autofunction:: oned_y_int
-.. autofunction:: get_image
-.. autofunction:: def cluster

@@ -2394,6 +2394,53 @@ def test_PSBL_Phot_Par_Param1(plot=False, verbose=False):
     return
 
 
+def test_PSBL_Phot_Par_Param2():
+    """
+    PSBL_Phot_Par_Param2 (alpha, mag_base) matches the equivalent
+    PSBL_Phot_Par_Param1 (phi, mag_src) model.
+    """
+    raL = 259.5
+    decL = -29.0
+    t0 = 57000
+    u0 = 0.3  # in units of Einstein radii
+    tE = 200.0
+    piE_E = 0.01
+    piE_N = -0.01
+    b_sff = np.array([0.8])
+    mag_base = np.array([18.0])
+    q = 0.8  # M2 / M1
+    sep = 1.0  # in Einstein radii
+    alpha = 135.0  # PA of binary on the sky (East of North)
+
+    # Equivalent Param1 inputs.
+    phi = alpha - np.degrees(np.arctan2(piE_E, piE_N))
+    mag_src = mag_base - 2.5 * np.log10(b_sff)
+
+    psbl_2 = model.PSBL_Phot_Par_Param2(t0, u0, tE, piE_E, piE_N,
+                                        q, sep, alpha, b_sff, mag_base,
+                                        raL=raL, decL=decL, root_tol=1e-4)
+    psbl_1 = model.PSBL_Phot_Par_Param1(t0, u0, tE, piE_E, piE_N,
+                                        q, sep, phi, b_sff, mag_src,
+                                        raL=raL, decL=decL, root_tol=1e-4)
+
+    np.testing.assert_allclose(psbl_2.phi, phi)
+    np.testing.assert_allclose(psbl_2.mag_src, mag_src)
+    np.testing.assert_allclose(psbl_2.xL1_over_theta, psbl_1.xL1_over_theta,
+                               atol=1e-12)
+    np.testing.assert_allclose(psbl_2.xL2_over_theta, psbl_1.xL2_over_theta,
+                               atol=1e-12)
+
+    t_obs = np.arange(56000.0, 58000.0, 3)
+    phot2 = np.asarray(psbl_2.get_photometry(t_obs))
+    phot1 = np.asarray(psbl_1.get_photometry(t_obs))
+    np.testing.assert_allclose(phot2, phot1, rtol=1e-10)
+
+    # Caustic crossing -> some strong magnification.
+    assert phot2.min() < 16.5
+
+    return
+
+
 def test_PSBL_phot_vs_pyLIMA(plot=False):
     pytest.importorskip('pyLIMA')
 
@@ -3716,78 +3763,55 @@ def test_FSPL_boundary(plot=False):
     
 
 
-def test_FSPL_host_amg_mixed_u_dispatch():
+def test_FSPL_host_single_kernel_all_epochs():
     """
-    Mixed-|u| host dispatch: far epochs use CI, close epochs use AMG.
+    Every epoch, near or far from the lens, uses the same limb-integral kernel.
 
-    Plan rows A-04 / A-05 (host self-consistency). The
-    ``tests/data/jax_dex_finite_source/`` fixtures from ``e1bc6ec`` are not
-    in this tree yet, so compare the mixed path to pure AMG / pure CI on
-    the same epochs instead of an external light-curve fixture.
+    ``get_all_arrays`` must equal ``get_all_arrays_CI`` (the NumPy kernel) on
+    a light curve that passes inside the source and far from it.
     """
     mL = 10.0
     t0 = 57000.0
-    beta = 0.5
+    beta = 0.05  # mas; small enough that the track passes inside the source
     dL = 4000.0
     dS = 8000.0
-    xS0_E = 0.0
-    xS0_N = 0.0
-    muL_E = 0.0
-    muL_N = 0.0
-    muS_E = 3.0
-    muS_N = 0.0
     radiusS = 0.0004  # arcsec
-    b_sff = 1.0
-    mag_src = 18.0
-    n_outline = 100
-    raL = 259.0
-    decL = -29.0
+    n_outline = 50
 
     fspl = model.FSPL_PhotAstrom_noPar_Param1(
         mL, t0, beta, dL, dL / dS,
-        xS0_E, xS0_N, muL_E, muL_N, muS_E, muS_N,
-        radiusS, b_sff, mag_src, n_outline, raL=raL, decL=decL,
+        0.0, 0.0, 0.0, 0.0, 3.0, 0.0,
+        radiusS, 1.0, 18.0, n_outline, raL=259.0, decL=-29.0,
     )
 
-    # Span well outside and inside 2*rho around peak.
+    # Span inside the source and well outside 2 rho around the peak.
     t = np.linspace(t0 - 2.0 * fspl.tE, t0 + 2.0 * fspl.tE, 81)
     u_amp = np.linalg.norm(fspl.get_u(t), axis=1)
     rho = fspl.source_radius_thetaE_units()
-    close = u_amp < (2.0 * rho)
-    far = ~close
-    assert np.any(close) and np.any(far)
+    assert np.any(u_amp < rho) and np.any(u_amp > 2.0 * rho)
 
     images, amps = fspl.get_all_arrays(t)
     assert images.shape == (len(t), 1, 2)
     assert amps.shape == (len(t), 1, 2)
 
-    # Drop the source axis; the CI / AMG helpers return real [E, N] images.
+    # Drop the source axis; get_all_arrays_CI returns real [E, N] images.
     images = images[:, 0]
     amps = amps[:, 0]
-
-    # Far epochs match uniform CI; close epochs match AMG.
-    img_ci, amp_ci = fspl.get_all_arrays_CI(t[far])
-    img_amg, amp_amg = fspl.get_all_arrays_amg(t[close])
+    img_ci, amp_ci = fspl.get_all_arrays_CI(t)
     img_ci = img_ci[..., 0] + 1j * img_ci[..., 1]
-    img_amg = img_amg[..., 0] + 1j * img_amg[..., 1]
-    np.testing.assert_allclose(images[far], img_ci, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(amps[far], amp_ci, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(images[close], img_amg, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(amps[close], amp_amg, rtol=1e-10, atol=1e-12)
-
-    # Total magnification stays physical.
-    amp_tot = np.sum(amps, axis=1)
-    assert np.min(amp_tot) >= 0.99
+    np.testing.assert_allclose(images, img_ci, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(amps, amp_ci, rtol=1e-10, atol=1e-12)
 
     return None
 
 
-def test_FSPL_host_amg_vectorized_matches_boundary():
+def test_FSPL_host_branch_split_through_limb():
     """
-    Vectorized AMG keeps amplifications >= 1 when the limb crosses the lens.
+    Branch-split magnifications stay physical while the limb crosses the lens.
 
-    Complements ``test_FSPL_boundary`` with an explicit
-    ``get_all_arrays_amg`` call (plan A-04 host path).
+    The plus and minus images are the light outside and inside the Einstein
+    ring: both non-negative, differing by exactly 1, and summing to a total
+    of at least 1.
     """
     mL = 10.0
     t0 = 57755.0
@@ -3796,7 +3820,7 @@ def test_FSPL_host_amg_vectorized_matches_boundary():
     radiusS = 0.0004
     b_sff = np.array([1.0])
     mag_src = np.array([18.0])
-    n_outline = 200
+    n_outline = 50
     beta = 0.38
 
     fspl = model.FSPL_PhotAstrom_noPar_Param1(
@@ -3805,48 +3829,14 @@ def test_FSPL_host_amg_vectorized_matches_boundary():
         radiusS, b_sff, mag_src, n_outline, raL=259.0, decL=30.0,
     )
     t = np.arange(fspl.t0 - fspl.tE, fspl.t0 + fspl.tE)
-    images, amps = fspl.get_all_arrays_amg(t)
-    amp_tot = np.sum(amps, axis=1)
-    np.testing.assert_equal(np.min(amp_tot) >= 1.0, True)
-    assert images.shape[0] == len(t)
+    images, amps = fspl.get_all_arrays_CI(t)
+
+    assert images.shape == (len(t), 2, 2)
+    assert np.min(np.sum(amps, axis=1)) >= 1.0
+    assert np.min(amps) >= 0.0
+    np.testing.assert_allclose(amps[:, 0] - amps[:, 1], 1.0, atol=1e-10)
+
     return None
-
-
-def test_FSPL_host_amg_speedup_smoke():
-    """
-    Record host AMG wall time on a PhotAstrom setup (plan S-05).
-
-    Does not fail on wall time; prints a one-line timing note.
-    """
-    mL = 10.0
-    t0 = 57000.0
-    beta = 0.2
-    dL = 4000.0
-    dS = 8000.0
-    radiusS = 0.0002
-    n_outline = 100
-    fspl = model.FSPL_PhotAstrom_noPar_Param1(
-        mL, t0, beta, dL, dL / dS,
-        0.0, 0.0, 0.0, 0.0, 3.0, 0.0,
-        radiusS, 1.0, 18.0, n_outline, raL=259.0, decL=-29.0,
-    )
-    t = np.linspace(t0 - fspl.tE, t0 + fspl.tE, 200)
-
-    t0_wall = time.time()
-    _ = fspl.get_all_arrays_amg(t)
-    dt_amg = time.time() - t0_wall
-
-    t0_wall = time.time()
-    _ = fspl.get_all_arrays(t)
-    dt_dispatch = time.time() - t0_wall
-
-    print(
-        f"FSPL host AMG: {dt_amg:.4f}s; mixed dispatch: {dt_dispatch:.4f}s "
-        f"(n_t={len(t)}, n_outline={n_outline})"
-    )
-    assert dt_amg > 0.0 and dt_dispatch > 0.0
-    return None
-
 
 
 def test_FSPL_PhotAstrom_lens_astrometry(plot=False):
@@ -3980,6 +3970,7 @@ def test_FSPL_PhotAstrom_lens_astrometry_origin(plot=False):
         fig.show()
 
         
+@pytest.mark.slow
 def test_FSPL_PhotAstrom_methods(plot=False):
     """
     Test FSPL astrometry with a really really small source.
@@ -4088,6 +4079,7 @@ def test_FSPL_PhotAstrom_methods(plot=False):
 
     return
 
+@pytest.mark.slow
 def test_FSPL_Phot_methods(plot=False):
     """
     Make sure can instantiate.
@@ -4102,7 +4094,7 @@ def test_FSPL_Phot_methods(plot=False):
     radiusS = 1e-3  # in units of thetaE
     b_sff = [0.9]
     mag_base = [19.0]
-    
+
     # Array of times we will sample on.
     time_arr = np.linspace(t0 - 1000, t0 + 1000, 1000)
 
@@ -5942,7 +5934,11 @@ def test_jwst_parallax_bulge1(plot=False, verbose=False):
     run_test_pspl_satellite_parallax(raL, decL, obsLocation,
                                      mL, t0, xS0, beta, muS, muL, dL, dS,
                                      b_sff, imag, outdir=f'{TEST_OUTPUT_DIR}/test_pspl_par_jwst_bulge1/',
-                                     plot=plot, verbose=verbose)
+                                     plot=plot, verbose=verbose,
+                                     # JWST orbits L2, only ~0.01 AU from Earth, so
+                                     # the Earth-JWST difference is small: max |dA|
+                                     # ~3e-4 and max |dx| ~1.3e-6 arcsec here.
+                                     min_dA=1e-4, min_dx=5e-7)
 
     return
 
@@ -5972,7 +5968,8 @@ def test_spitzer_parallax_bulge1(plot=False, verbose=False):
 def run_test_pspl_satellite_parallax(raL, decL, obsLocation,
                                      mL, t0, xS0, beta, muS, muL, dL, dS,
                                      b_sff, mag_src, outdir='',
-                                     plot=False, verbose=False):
+                                     plot=False, verbose=False,
+                                     min_dA=1e-3, min_dx=1e-6):
     if (outdir != '') and (outdir != None):
         os.makedirs(outdir, exist_ok=True)
 
@@ -6120,8 +6117,10 @@ def run_test_pspl_satellite_parallax(raL, decL, obsLocation,
         print('Einstein crossing time: ', pspl_e.tE, pspl_e.tE)
 
     # make sure the two light curves and trajectories are different.
-    assert np.abs(A_e - A_s).max() > 1e-3  # mag
-    assert np.abs(xS_e - xS_s_lensed).max() > 1e-6  # arcsec
+    # The satellite must change the light curve and astrometry by at
+    # least min_dA (amplification) and min_dx (arcsec).
+    assert np.abs(A_e - A_s).max() > min_dA
+    assert np.abs(xS_e - xS_s_lensed).max() > min_dx  # arcsec
 
     return
 

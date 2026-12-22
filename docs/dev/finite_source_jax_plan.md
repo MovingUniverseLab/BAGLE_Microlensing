@@ -1,5 +1,12 @@
 # Finite-source and triple-lens models on `jax_pymc`
 
+> **Superseded for finite sources (2026-12).** The FSPL and FSBL kernels
+> were redesigned and implemented following
+> [`finite_source_kernels.md`](finite_source_kernels.md). The legacy JAX
+> FSBL kernels described below (static limb "d1", adaptive "d2", LSA image
+> matching) have been removed. This note is kept for the triple-lens
+> sections and as history.
+
 Planning note for Jessica. No implementation is in this branch.
 
 Surveyed tree: `origin/jax_pymc` at `64cd87e2b15acfc32b69561a1a56897f7385cbf2`

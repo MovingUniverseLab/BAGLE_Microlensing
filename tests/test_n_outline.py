@@ -101,12 +101,15 @@ def test_n_outline_reaches_traced_lnl(tmp_path):
     direct_100 = float(cls.jax_log_likely_photometry(
         vec, data["t_phot1"], data["mag1"], data["mag_err1"],
         packed["b_sff"], packed["mag_src"], n_outline=100))
-    direct_50 = float(cls.jax_log_likely_photometry(
+    # The limb-integral kernel is converged at 50-100 nodes (both give the
+    # same lnL to ~1e-13), so a deliberately coarse limb shows that the
+    # count is actually used.
+    direct_coarse = float(cls.jax_log_likely_photometry(
         vec, data["t_phot1"], data["mag1"], data["mag_err1"],
-        packed["b_sff"], packed["mag_src"], n_outline=50))
+        packed["b_sff"], packed["mag_src"], n_outline=4))
 
-    assert abs(traced - direct_100) < 1e-6
-    assert abs(traced - direct_50) > 1e-6
+    assert abs(traced - direct_100) < 1e-10
+    assert abs(traced - direct_coarse) > 1e-10
 
     return None
 

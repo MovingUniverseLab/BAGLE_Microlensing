@@ -1,4 +1,5 @@
-import math
+import re
+from datetime import datetime
 
 import numpy as np
 import joblib
@@ -8,24 +9,95 @@ from astropy.coordinates import SkyCoord, get_body_barycentric, get_body_barycen
     CartesianRepresentation
 from astropy.time import Time
 
-# Use the JPL ephemerides.
-solar_system_ephemeris.set('jpl')
+# Use the JPL DE440s ephemeris (2020; covers 1849-2150, ~32 MB download on
+# first use). astropy's 'jpl' alias still means the older DE430.
+solar_system_ephemeris.set('de440s')
 
-# Setup a parallax cache
-try:
-    cache_dir = os.environ['PARALLAX_CACHE_DIR']
-except:
-    cache_dir = os.path.dirname(__file__) + '/parallax_cache/'
+import bagle
 
-# Setup cache with max size of 1 GB
-if joblib.__version__ < '1.5':
-    cache_memory = joblib.Memory(cache_dir, verbose=0, bytes_limit='1G')
-    cache_memory.reduce_size()
-else:
-    cache_memory = joblib.Memory(cache_dir, verbose=0)
-    cache_memory.reduce_size(bytes_limit='1G')
+# On-disk parallax cache. Built on the first cached call (not at import),
+# so with bagle.use_parallax_cache = False the cache directory is never
+# created or scanned.
+_cache_memory = None
 
-@cache_memory.cache()
+# joblib-cached versions of the functions below, keyed by the plain function.
+_memorized_funcs = {}
+
+
+def get_cache_memory():
+    """
+    Return the joblib disk cache used for parallax ephemerides.
+
+    The cache is created on the first call, in ``PARALLAX_CACHE_DIR`` if
+    that environment variable is set, otherwise in ``parallax_cache/``
+    next to this module. Old entries are trimmed so the cache stays under
+    1 GB.
+
+    Returns
+    -------
+    memory : joblib.Memory
+        The shared cache. Call ``memory.clear()`` to empty it.
+
+    Notes
+    -----
+    This creates the cache directory even when
+    ``bagle.use_parallax_cache`` is False; it does not check the flag.
+    """
+    global _cache_memory
+
+    # Build the cache only once per process.
+    if _cache_memory is None:
+        cache_dir = os.environ.get('PARALLAX_CACHE_DIR',
+                                   os.path.dirname(__file__) + '/parallax_cache/')
+
+        # Set up the cache with a max size of 1 GB (the size-limit argument
+        # moved from Memory to reduce_size in joblib 1.5).
+        if joblib.__version__ < '1.5':
+            _cache_memory = joblib.Memory(cache_dir, verbose=0, bytes_limit='1G')
+            _cache_memory.reduce_size()
+        else:
+            _cache_memory = joblib.Memory(cache_dir, verbose=0)
+            _cache_memory.reduce_size(bytes_limit='1G')
+
+    return _cache_memory
+
+
+def _call_with_cache(func, *args, **kwargs):
+    """
+    Call ``func``, through the disk cache if ``bagle.use_parallax_cache``.
+
+    Parameters
+    ----------
+    func : callable
+        Plain (uncached) function to call.
+    *args, **kwargs
+        Arguments passed on to ``func``.
+
+    Returns
+    -------
+    result
+        Whatever ``func`` returns.
+
+    Notes
+    -----
+    The flag is read on every call, so it can be changed after import.
+    """
+    # Cache off: call the plain function and never touch the disk.
+    if not bagle.use_parallax_cache:
+        result = func(*args, **kwargs)
+        return result
+
+    # Cache on: wrap func with joblib the first time it is needed.
+    memorized = _memorized_funcs.get(func)
+    if memorized is None:
+        memorized = get_cache_memory().cache(func)
+        _memorized_funcs[func] = memorized
+
+    result = memorized(*args, **kwargs)
+
+    return result
+
+
 def parallax_in_direction(RA, Dec, mjd, obsLocation='earth'):
     """
     Observer parallax vector in the ICRS East/North tangent plane.
@@ -52,8 +124,44 @@ def parallax_in_direction(RA, Dec, mjd, obsLocation='earth'):
         Parallax vector ``[E, N]`` in AU. Shape ``(2,)`` for a scalar time
         and ``(N_times, 2)`` for an array. Equations follow MulensModel,
         in the barycentric convention.
+
+    Notes
+    -----
+    Results are cached on disk (see :func:`get_cache_memory`) unless
+    ``bagle.use_parallax_cache`` is False. ``parallax_in_direction.func``
+    is the uncached computation.
     """
-    #print('parallax_in_direction: len(t) = ', len(mjd))
+    pvec = _call_with_cache(_parallax_in_direction_impl, RA, Dec, mjd,
+                            obsLocation=obsLocation)
+
+    return pvec
+
+
+def _parallax_in_direction_impl(RA, Dec, mjd, obsLocation='earth'):
+    """
+    Uncached computation behind :func:`parallax_in_direction`.
+
+    Parameters
+    ----------
+    RA : float
+        Right ascension in degrees, ICRS (J2000).
+    Dec : float
+        Declination in degrees, ICRS (J2000).
+    mjd : float or array_like
+        Time in TDB MJD.
+    obsLocation : str, optional
+        Observer body. ``'earth'`` or a JPL Horizons body name.
+
+    Returns
+    -------
+    pvec : numpy array
+        Parallax vector ``[E, N]`` in AU. Shape ``(2,)`` for a scalar time
+        and ``(N_times, 2)`` for an array.
+    """
+    # Ephemeris version 3: JPL DE440s for astropy bodies; Horizons observers
+    # are ICRF-equatorial and Hermite-interpolated on a fixed grid. joblib
+    # clears this function's disk cache when its source changes, so bump
+    # this version whenever get_observer_barycentric changes its output.
 
     # Munge inputs into astropy format.
     times = Time(mjd + 2400000.5, format='jd', scale='tdb')
@@ -83,6 +191,11 @@ def parallax_in_direction(RA, Dec, mjd, obsLocation='earth'):
     return pvec
 
 
+# Uncached entry point, named like joblib's MemorizedFunc.func (which this
+# function used to be) so existing callers of .func keep working.
+parallax_in_direction.func = _parallax_in_direction_impl
+
+
 def dparallax_dt_in_direction(RA, Dec, mjd, obsLocation='earth'):
     """
     Time derivative of the East/North parallax vector.
@@ -102,25 +215,25 @@ def dparallax_dt_in_direction(RA, Dec, mjd, obsLocation='earth'):
     -------
     dpvec_dt : numpy array
         ``d(E, N) / dt`` in AU/yr. Shape matches ``parallax_in_direction``.
-        Equations follow MulensModel.
+        Uses the same barycentric convention as ``parallax_in_direction``
+        (vector from the observer toward the Solar System barycenter), so
+        this is the exact time derivative of that function's output.
     """
-    # print('parallax_in_direction: len(t) = ', len(mjd))
     # Munge inputs into astropy format.
     times = Time(mjd + 2400000.5, format='jd', scale='tdb')
     coord = SkyCoord(RA, Dec, unit=(units.deg, units.deg))
 
     direction = coord.cartesian.xyz.value
-    import pdb
     north = np.array([0., 0., 1.])
     _east_projected = np.cross(north, direction) / np.linalg.norm(np.cross(north, direction))
     _north_projected = np.cross(direction, _east_projected) / np.linalg.norm(np.cross(direction, _east_projected))
 
-    obs_posvel = get_observer_barycentric(obsLocation, times, velocity=True)[1]
-    sun_posvel = get_body_barycentric_posvel('Sun', times)[1]
-    sun_obs_vel = sun_posvel - obs_posvel
-    #pdb.set_trace()
+    obs_vel = get_observer_barycentric(obsLocation, times, velocity=True)[1]
 
-    vel = sun_obs_vel.xyz.T.to(units.au / units.year)
+    # Barycentric convention, matching parallax_in_direction (pos = -obs_pos).
+    # The old heliocentric form (v_sun - v_obs) differed by the Sun's
+    # barycentric velocity (~10 m/s).
+    vel = (-obs_vel).xyz.T.to(units.au / units.year)
 
     e = np.dot(vel, _east_projected)
     n = np.dot(vel, _north_projected)
@@ -130,43 +243,39 @@ def dparallax_dt_in_direction(RA, Dec, mjd, obsLocation='earth'):
     return dpvec_dt
 
 
-def get_observer_barycentric(body, times, min_ephem_step=1, velocity=False):
+def get_observer_barycentric(body, times, ephem_step=1.0, velocity=False):
     """
-    Get the barycentric position of a satellite or other Solar System body
-    using JPL emphemerides through the Horizon app.
+    Barycentric ICRS position (and optionally velocity) of an observer.
 
-    The ephemeris is queried at a decimated time step set by min_ephem_step
-    (def=1 day) that must be 1 day or larger. The positions
-    (and optionally velocities) are then interpolated onto the desired
-    time array.
+    Bodies in astropy's JPL ephemeris (e.g. ``'earth'``) are evaluated
+    directly with ``get_body_barycentric(_posvel)``. Any other body (e.g. a
+    spacecraft such as JWST, ``'-170'``) is fetched from JPL Horizons on a
+    fixed, fine time grid spanning ``times`` and interpolated onto ``times``
+    with a cubic Hermite spline that uses the Horizons velocities as the
+    derivatives.
 
-    Inputs
-    ------
+    Parameters
+    ----------
     body : str
-        The name of the Solar System body. Must use the JPL Horizon
-        naming scheme.
+        Observer body. An astropy solar-system body name, or any JPL
+        Horizons target id/name.
+    times : astropy.time.Time
+        Scalar or array of times. Converted to TDB internally.
+    ephem_step : float, optional
+        Horizons grid step in days (default 1.0). The grid is fixed and does
+        NOT depend on the spacing of ``times``. A 1-day grid with Hermite
+        interpolation reproduces Earth's orbit to well under 1 km. Use a
+        smaller step only for observers on short-period orbits (e.g. LEO).
+    velocity : bool, optional
+        If True, also return the velocity.
 
-    times : astropy.time.Time array
-        Array of times (astropy.time.core.Time) objects at which to
-        fetch the position of the specified Solar System body. Times
-        should be in the TDB scale.
-
-    Optional Inputs
-    ---------------
-    min_ephem_step : int
-        Minimum time step to query JPL in days. Must not be <1 and must
-        be in integer days.
-
-    veloctiy : bool
-        If true, return both position and velocity vectors over time.
-
-    Return
-    ------
-    coord : astropy.coordinates.CartesianRepresentation
-        The xyz coordinates in the plane of the Solar System at the
-        input times.
+    Returns
+    -------
+    pos : astropy.coordinates.CartesianRepresentation
+        Barycentric ICRS (equatorial) position, same shape as ``times``.
+    vel : astropy.coordinates.CartesianRepresentation
+        Only if ``velocity=True``. Barycentric ICRS velocity.
     """
-
     # Capitalized Earth is the same builtin body. Do not alias
     # 'l2' or a Roman Horizons id; those stay caller-supplied.
     _observer_aliases = {'Earth': 'earth', 'EARTH': 'earth'}
@@ -175,49 +284,59 @@ def get_observer_barycentric(body, times, min_ephem_step=1, velocity=False):
 
     if body in solar_system_ephemeris.bodies:
         if velocity:
-            obs_pos, obs_vel = get_body_barycentric_posvel(body=body, time=times)
-        else:
-            obs_pos = get_body_barycentric(body=body, time=times)
-    else:
-        # Figure out a cadence for the ephemerides, not smaller than 1 day.
-        dt = np.median(np.diff(times)).jd
-        if dt < min_ephem_step:
-            dt = min_ephem_step
+            return get_body_barycentric_posvel(body=body, time=times)
+        return get_body_barycentric(body=body, time=times)
 
-        # Get the date range, add some padding on each side.
-        t_min = times.min()
-        t_max = times.max()
-        t_min.format = 'iso'
-        t_max.format = 'iso'
-        t_min = str(t_min - dt*u.day).split()[0]
-        t_max = str(t_max + dt*u.day).split()[0]
-        step = f'{dt:.0f}d'
+    pos, vel = _horizons_barycentric_posvel(body, times, ephem_step)
+    return (pos, vel) if velocity else pos
 
-        # Fetch the Horizons ephemeris.
-        from astroquery.jplhorizons import Horizons
-        obj = Horizons(id=body, location="@0", epochs={'start':t_min, 'stop':t_max, 'step':step})
-        obj_data = obj.vectors()
 
-        ephem_jd = obj_data['datetime_jd']
+def _horizons_barycentric_posvel(body, times, ephem_step=1.0):
+    """
+    Fetch a Horizons state-vector table for ``body`` and interpolate it.
 
-        # Interpolate to the actual time array.
-        obj_x_at_t = np.interp(times.jd, ephem_jd, obj_data['x'].to('km')) * u.km
-        obj_y_at_t = np.interp(times.jd, ephem_jd, obj_data['y'].to('km')) * u.km
-        obj_z_at_t = np.interp(times.jd, ephem_jd, obj_data['z'].to('km')) * u.km
+    The table is barycentric (``location='@0'``) and in the ICRF equatorial
+    frame (``refplane='earth'``, i.e. Horizons REF_PLANE=FRAME), matching
+    astropy's ``get_body_barycentric``. astroquery's default
+    ``refplane='ecliptic'`` would be rotated 23.4 deg about x.
+    """
+    from astroquery.jplhorizons import Horizons
+    from scipy.interpolate import CubicHermiteSpline
 
-        if velocity:
-            obj_vx_at_t = np.interp(times.jd, ephem_jd, obj_data['vx'].to('km/s')) * u.km / u.s
-            obj_vy_at_t = np.interp(times.jd, ephem_jd, obj_data['vy'].to('km/s')) * u.km / u.s
-            obj_vz_at_t = np.interp(times.jd, ephem_jd, obj_data['vz'].to('km/s')) * u.km / u.s
+    jd = times.tdb.jd
+    jd_flat = np.atleast_1d(jd).ravel()
 
-            obs_vel = CartesianRepresentation(obj_vx_at_t, obj_vy_at_t, obj_vz_at_t)
+    # Fixed grid, padded by two steps so every requested time has spline
+    # support on both sides. Horizons vector tables are in TDB.
+    step_min = max(1, int(round(ephem_step * 1440)))
+    pad = 2 * step_min / 1440.0
+    start = Time(jd_flat.min() - pad, format='jd', scale='tdb').iso
+    stop = Time(jd_flat.max() + pad, format='jd', scale='tdb').iso
 
-        obs_pos = CartesianRepresentation(obj_x_at_t, obj_y_at_t, obj_z_at_t)
+    obj = Horizons(id=body, location='@0',
+                   epochs={'start': start, 'stop': stop, 'step': f'{step_min}m'})
+    tab = obj.vectors(refplane='earth')
 
-    if velocity:
-        return (obs_pos, obs_vel)
-    else:
-        return obs_pos
+    t_tab = np.asarray(tab['datetime_jd'], dtype=float)
+    xyz = np.column_stack([tab[c].to(u.au).value for c in ('x', 'y', 'z')])
+    vxyz = np.column_stack(
+        [tab[c].to(u.au / u.day).value for c in ('vx', 'vy', 'vz')])
+
+    if jd_flat.min() < t_tab[0] or jd_flat.max() > t_tab[-1]:
+        raise ValueError(f'Horizons table for {body!r} does not cover the '
+                         f'requested times ({t_tab[0]}-{t_tab[-1]} JD TDB).')
+
+    spline = CubicHermiteSpline(t_tab, xyz, vxyz, axis=0)
+    pos = spline(jd_flat)                 # AU
+    vel = spline.derivative()(jd_flat)    # AU/day
+
+    # Restore the input shape (scalar or array).
+    shape = np.shape(jd)
+    pos_rep = CartesianRepresentation(
+        *(pos[:, i].reshape(shape) for i in range(3)), unit=u.au)
+    vel_rep = CartesianRepresentation(
+        *(vel[:, i].reshape(shape) for i in range(3)), unit=u.au / u.day)
+    return pos_rep, vel_rep
 
 
 def sun_position(mjd, radians=False):
@@ -357,7 +476,7 @@ def sun_position(mjd, radians=False):
 
     if (len(ra) > 1):
         neg = np.where(ra < 0.0)[0]
-        ra[neg] = ra[neg] + 2.0 * math.pi
+        ra[neg] = ra[neg] + 2.0 * np.pi
 
     dec = np.arcsin(np.sin(l_rad) * np.sin(oblt_rad))
 
@@ -369,3 +488,85 @@ def sun_position(mjd, radians=False):
         dec = np.degrees(dec)
 
     return ra, dec, longmed, oblt
+
+
+def _parse_to_mjd(text):
+    pattern = (r"(?:prior to|after)\s+A\.D\.\s+"
+               r"(\d{4}-[A-Za-z]{3}-\d{2}\s+\d{2}:\d{2}:\d{2})\."
+               r"(\d+(?:\s+\d+)*)\s+(TDB|UT)")
+    match = re.search(pattern, text)
+    if not match:
+        return None
+
+    dt = datetime.strptime(match.group(1), "%Y-%b-%d %H:%M:%S")
+    fraction = re.sub(r"\s+", "", match.group(2))
+    iso_str = f"{dt.strftime('%Y-%m-%d %H:%M:%S')}.{fraction}"
+    scale = 'utc' if match.group(3).upper() == 'UT' else 'tdb'
+    return Time(iso_str, format='iso', scale=scale).tdb.mjd
+
+
+def get_horizons_mjd_range(target_id, id_type=None):
+    """
+    Date range covered by a JPL Horizons ephemeris.
+
+    Queries Horizons at epochs far outside any ephemeris and parses the
+    "prior to" / "after" limits from the error text.
+
+    Parameters
+    ----------
+    target_id : str
+        Horizons target name or ID (e.g. ``'Gaia'``, ``'JWST'``).
+    id_type : str or None, optional
+        Horizons ID type.
+
+    Returns
+    -------
+    min_mjd, max_mjd : float or None
+        First and last covered epochs (MJD, TDB); None where a limit could
+        not be parsed.
+
+    Notes
+    -----
+    Results are cached on disk with the other parallax ephemerides (see
+    :func:`get_cache_memory`), so each target is queried once per cache,
+    unless ``bagle.use_parallax_cache`` is False. With the cache off, every
+    call queries Horizons. ``get_horizons_mjd_range.func`` is the uncached
+    query.
+    """
+    mjd_range = _call_with_cache(_get_horizons_mjd_range_impl, target_id,
+                                 id_type=id_type)
+
+    return mjd_range
+
+
+def _get_horizons_mjd_range_impl(target_id, id_type=None):
+    """
+    Uncached Horizons query behind :func:`get_horizons_mjd_range`.
+
+    Parameters
+    ----------
+    target_id : str
+        Horizons target name or ID (e.g. ``'Gaia'``, ``'JWST'``).
+    id_type : str or None, optional
+        Horizons ID type.
+
+    Returns
+    -------
+    min_mjd, max_mjd : float or None
+        First and last covered epochs (MJD, TDB); None where a limit could
+        not be parsed.
+    """
+    # Imported here so importing bagle.parallax needs no Horizons setup.
+    from astroquery.jplhorizons import Horizons
+
+    # Epochs far before and after any spacecraft ephemeris (JD).
+    res_min = Horizons(id=target_id, id_type=id_type, location='@0',
+                       epochs=-1931076.5).ephemerides_async()
+    res_max = Horizons(id=target_id, id_type=id_type, location='@0',
+                       epochs=5373484.5).ephemerides_async()
+
+    return _parse_to_mjd(res_min.text), _parse_to_mjd(res_max.text)
+
+
+# Uncached entry point, named like joblib's MemorizedFunc.func.
+get_horizons_mjd_range.func = _get_horizons_mjd_range_impl
