@@ -11,6 +11,9 @@ from astropy.time import Time
 
 # Use the JPL DE440s ephemeris (2020; covers 1849-2150, ~32 MB download on
 # first use). astropy's 'jpl' alias still means the older DE430.
+# To use astropy's 'builtin' ephemeris instead (no download; for large
+# simulations), set it after this import and turn off the parallax cache;
+# see "Parallax ephemeris and cache" in docs/getting_started.rst.
 solar_system_ephemeris.set('de440s')
 
 import bagle

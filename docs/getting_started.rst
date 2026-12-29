@@ -154,6 +154,52 @@ coordinates, with times in TDB MJD and on-sky vectors in ICRS East and North.
   print('piE = ', event2.piE_amp)
 
 
+Parallax ephemeris and cache
+----------------------------
+Parallax vectors come from astropy's solar-system ephemeris. BAGLE
+selects JPL DE440s when ``bagle.parallax`` is imported (``bagle.model``
+imports it). Astropy downloads that ephemeris on first use, about 32 MB.
+
+For large simulations, such as PopSyCLE, you can switch to astropy's
+``'builtin'`` ephemeris (ERFA's analytic Earth model). It needs no
+ephemeris file, so there is no download and no shared cache file to
+read. This helps on compute nodes without internet access, or when many
+workers start at once. The trade-offs:
+
+* It is slower: about 10 times slower than DE440s per call.
+* Earth's position differs from DE440s by up to about 115 km
+  (8e-7 AU) over 2000-2047. That is negligible for ground-based
+  parallax.
+* Spacecraft observers (e.g. ``obsLocation='jwst'``) still come from
+  JPL Horizons and need network access.
+
+Switch *after* importing BAGLE, because importing ``bagle.parallax``
+selects DE440s again. Also turn off BAGLE's parallax cache. Cached
+results are not labelled with the ephemeris that made them, so they
+would mix DE440s and builtin values.
+
+.. code-block:: python3
+
+  import bagle
+  from bagle import model
+  from astropy.coordinates import solar_system_ephemeris
+
+  bagle.use_parallax_cache = False
+  solar_system_ephemeris.set('builtin')
+
+  # ... build and evaluate models as usual ...
+
+  # Or use the builtin ephemeris for one block of code only.
+  with solar_system_ephemeris.set('builtin'):
+      mag = event2.get_photometry(t)
+
+Both settings apply to the current process only. A
+``multiprocessing`` (spawn) or MPI worker imports BAGLE again, so set
+them in each worker; ``BAGLE_PARALLAX_CACHE=0`` in the environment turns
+off the cache everywhere. To keep the cache with the builtin ephemeris,
+give those runs their own ``PARALLAX_CACHE_DIR``.
+
+
 Advanced Astrometric Plots
 --------------------------
 We demonstrate more advanced astrometric plotting using an example
