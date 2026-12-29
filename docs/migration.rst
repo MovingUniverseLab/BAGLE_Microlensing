@@ -92,7 +92,7 @@ they were wrong in two ways:
   parallax was rotated by the 23.4° obliquity. Toward the Galactic
   Center, a spacecraft whose true North parallax was about 0.1 AU was
   given about 0.5 AU.
-  
+
 * **Coarse interpolation.** The ephemeris step was the median spacing of
   the data, so sparse data gave month-long steps joined by straight lines
   (errors up to about 0.4 AU).
@@ -145,10 +145,12 @@ are in :ref:`binary-reference-frames`. In short:
 
 * **Suffix rule.** ``_com``: source center of mass to lens center of mass.
   ``_p``: primary source to primary lens. ``_mid``: primary source to the
-  lens geometric midpoint. The suffix applies to ``t0``, ``u0_amp`` /
-  ``beta`` and the source position. The input ``xS0`` is always the input
-  source point at the input ``t0``. One exception to the naming: PSBL
-  Param6 uses ``t0_prim`` / ``u0_amp_prim`` for the primary.
+  lens geometric midpoint. No suffix also means the geometric midpoint,
+  except in Keplerian PhotAstrom models (next item). The suffix applies
+  to ``t0``, ``u0_amp`` / ``beta`` and the source position. The input
+  ``xS0`` is always the input source point at the input ``t0``. One
+  exception to the naming: PSBL Param6 uses ``t0_prim`` /
+  ``u0_amp_prim`` for the primary.
 * **Keplerian models work in the center-of-mass frame.** For
   ``EllOrbs`` / ``CircOrbs`` PhotAstrom classes, ``model.t0``,
   ``model.u0_amp``, ``model.u0``, ``model.beta`` and ``model.xL0`` are now
