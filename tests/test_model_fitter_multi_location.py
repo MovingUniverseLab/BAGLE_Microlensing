@@ -1147,3 +1147,78 @@ def test_gaia_1d_chi2_and_residuals_use_scan_frame():
     assert chi_y[0] is None
 
     return None
+
+
+@pytest.mark.parametrize('backend', ['numpy', 'jax'])
+@pytest.mark.parametrize('along_scan', [False, True], ids=['2d', 'gaia'])
+def test_plot_model_and_data_zoomed_astrometry(tmp_path, along_scan, backend):
+    """
+    plot_model_and_data saves zoomed astrometry figures for RA/Dec data and
+    for along-scan (Gaia) data, which have no across-scan figures.
+    """
+    from bagle import frame_convert
+
+    # Model and fitter modules under test.
+    mod_module, fit_module = model, model_fitter
+    if backend == 'jax':
+        mod_module = pytest.importorskip('bagle.model_jax')
+        fit_module = pytest.importorskip('bagle.model_fitter_jax')
+
+    cls = mod_module.PSPL_PhotAstrom_noPar_Param1
+    out = str(tmp_path) + '/'
+    data = make_data(['ogle'], ['ogle'])
+    fitter = fit_module.MicrolensSolver(data, cls, outputfiles_basename=out)
+
+    # Model at the prior medians.
+    params = {n: fitter.priors[n].ppf(0.5) for n in fitter.fitter_param_names}
+    params['t0'] = 57000.0
+    mod = fitter.get_model(params)
+
+    if along_scan:
+        # Replace RA/Dec by noise-free along-scan positions.
+        scan = np.linspace(10.0, 170.0, data['t_ast1'].size)
+        pos = mod.get_astrometry(data['t_ast1'], filt_idx=0)
+        data = dict(data)
+        data['xpos1'] = frame_convert.convert_astrometry_to_scan_frame(
+            pos[:, 0], pos[:, 1], scan)[0]
+        data['scan_angle1'] = scan
+        del data['ypos1'], data['ypos_err1']
+        fitter = fit_module.MicrolensSolver(data, cls, outputfiles_basename=out)
+        names = ['time_AL_1', 'time_AL_remove_pm_1']
+    else:
+        names = ['time_RA_1', 'time_Dec_1',
+                 'time_RA_remove_pm_1', 'time_Dec_remove_pm_1',
+                 'longtime_RA_remove_pm1', 'longtime_Dec_remove_pm1']
+
+    # The input model exercises the residual-panel comparison as well.
+    fitter.plot_model_and_data(mod, input_model=mod, suffix='_z',
+                               zoomx=[[56990.0, 57010.0]], zoomy=[[-5.0, 5.0]],
+                               zoomy_res=[[-1.0, 1.0]])
+
+    saved = {p.name for p in tmp_path.glob('astr_*zoom.png')}
+    assert saved == {f'astr_{name}_zzoom.png' for name in names}
+
+    return None
+
+
+def test_plot_model_and_data_zoom_more_astrometry_than_photometry(tmp_path):
+    """
+    Zoom lists have one entry per photometric data set; astrometric data sets
+    beyond that get no zoomed figure and raise no error.
+    """
+    cls = model.PSPL_PhotAstrom_noPar_Param1
+    data = make_data(['ogle'], ['ogle', 'keck'])
+    fitter = MicrolensSolver(data, cls, outputfiles_basename=str(tmp_path) + '/')
+    assert (fitter.n_phot_sets, fitter.n_ast_sets) == (1, 2)
+
+    params = {n: fitter.priors[n].ppf(0.5) for n in fitter.fitter_param_names}
+    params['t0'] = 57000.0
+    fitter.plot_model_and_data(fitter.get_model(params),
+                               zoomx=[[56990.0, 57010.0]])
+
+    # Zoomed figures for the first data set only; both have the normal ones.
+    assert (tmp_path / 'astr_time_RA_1zoom.png').exists()
+    assert not (tmp_path / 'astr_time_RA_2zoom.png').exists()
+    assert (tmp_path / 'astr_time_RA_2.png').exists()
+
+    return None
