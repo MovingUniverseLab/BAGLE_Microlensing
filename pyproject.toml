@@ -53,6 +53,8 @@ nautilus = ["BAGLE[jax]", "nautilus-sampler>=1.0"]
 pocomc = ["BAGLE[jax]", "pocomc>=1.2"]
 blackjax = ["BAGLE[jax]", "blackjax>=1.6,<1.7"]
 all = ["BAGLE[jax,jaxns,nautilus,pocomc,blackjax]"]
+# The Gulls models build on the JAX models.
+gulls = ["BAGLE[jax]", "pyarrow>=22", "pandas>=2", "VBMicrolensing>=5.3.5"]
 
 [project.urls]
 Homepage = "https://github.com/MovingUniverseLab/BAGLE_Microlensing"
