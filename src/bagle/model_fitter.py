@@ -3096,22 +3096,13 @@ class MicrolensSolver(Solver):
                     if fig is not None:
                         plt.close(fig)
 
-                if (zoomx is not None) or (zoomy is not None) or (zoomy_res is not None):
-                    if zoomx is not None:
-                        zoomxi = zoomx[i]
-                    else:
-                        zoomxi = None
-
-                    if zoomy is not None:
-                        zoomyi = zoomy[i]
-                    else:
-                        zoomyi = None
-
-                    if zoomy_res is not None:
-                        zoomy_resi = zoomy_res[i]
-                    else:
-                        zoomy_resi = None
-
+                # Zoom limits of this data set. The lists have one entry per
+                # photometric data set, so they can run out here.
+                zoom = {key: lims[i] for key, lims in (('zoomx', zoomx),
+                                                       ('zoomy', zoomy),
+                                                       ('zoomy_res', zoomy_res))
+                        if lims is not None and i < len(lims)}
+                if zoom:
                     # filt_index was set above for this data set.
                     fig_list = plot_astrometry(self.data, model,
                                                input_model=input_model,
@@ -3121,7 +3112,7 @@ class MicrolensSolver(Solver):
                                                filt_index=filt_index,
                                                mnest_results=mnest_results, fitter=fitter,
                                                N_traces=N_traces,
-                                               zoomx=zoomxi, zoomy=zoomyi, zoomy_res=zoomy_resi)
+                                               **zoom)
 
                     # Zoomed 1-d figures: index in fig_list and file name.
                     if self.data.get('scan_angle' + str(i + 1)) is None:
