@@ -708,6 +708,70 @@ def test_evaluate_loglik_jax_batch_matches_point():
     return None
 
 
+def _count_compiles(theta):
+    """Evaluate one task in a pool worker and count the JAX compilations.
+
+    Parameters
+    ----------
+    theta : ndarray, shape (n_dim,)
+        One parameter point.
+
+    Returns
+    -------
+    pid : int
+        Process id of the worker.
+    lnL : float
+        Log-likelihood.
+    n_compile : int
+        Compilations this one task needed.
+    """
+    import jax
+    count = []
+
+    def listen(event, duration, **kwargs):
+        """Count backend compilations."""
+        if event.endswith('backend_compile_duration'):
+            count.append(duration)
+
+    jax.monitoring.register_event_duration_secs_listener(listen)
+    lnL = float(model_fitter._worker_loglik(theta))
+    n_compile = len(count)
+
+    return os.getpid(), lnL, n_compile
+
+
+@pytest.mark.parametrize('sampler', ['nautilus', 'pocomc'])
+def test_pool_workers_compile_once(sampler):
+    """A pool worker compiles the likelihood for its first task only."""
+    data, truth = _tiny_pspl_phot()
+    fitter = MicrolensSolverImportance(
+        data,
+        model.PSPL_Phot_noPar_Param1,
+        outputfiles_basename=os.path.join(TEST_OUTPUT_DIR, f'pool_{sampler}_'),
+        sampler=sampler,
+        n_workers=2,
+    )
+    theta = np.array([float(truth[name]) for name in fitter.fitter_param_names])
+
+    # Many separate tasks, as the samplers send them.
+    pool = model_fitter._spawn_pool(2, fitter)
+    try:
+        results = pool.map(_count_compiles, [theta] * 12, chunksize=1)
+    finally:
+        pool.close()
+        pool.join()
+
+    # Only the first task of each worker may compile anything.
+    seen = set()
+    for pid, lnL, n_compile in results:
+        assert n_compile == 0 or pid not in seen
+        seen.add(pid)
+
+    expect = float(fitter.evaluate_loglik_jax(theta))
+    assert np.allclose([r[1] for r in results], expect, rtol=1e-10)
+    return None
+
+
 def _assert_blackjax_diagnostics(fitter, expect_rhat):
     """Check acceptance, step size, and MCMC diagnostics on the summary.
 

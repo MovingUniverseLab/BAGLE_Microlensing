@@ -7257,13 +7257,63 @@ def _import_blackjax():
     return blackjax
 
 
-def _spawn_pool(n_workers):
-    """Open a spawn-context pool, or return None for one worker.
+# Fitter held by each likelihood pool worker; set by _init_loglik_worker.
+_WORKER_FITTER = None
+
+
+def _init_loglik_worker(fitter):
+    """Keep one copy of the fitter in this pool worker.
+
+    Parameters
+    ----------
+    fitter : MicrolensSolver
+        Solver with ``evaluate_loglik_jax``. Its cached JIT functions must
+        be empty, because they cannot be pickled.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    Runs once when the worker starts. The compiled likelihood is cached on
+    the fitter, so keeping the fitter lets the worker compile only once.
+    """
+    global _WORKER_FITTER
+
+    # Match the parent process, which samples in float64.
+    jax.config.update('jax_enable_x64', True)
+    _WORKER_FITTER = fitter
+    return None
+
+
+def _worker_loglik(cube):
+    """Evaluate the likelihood with the fitter held by this pool worker.
+
+    Parameters
+    ----------
+    cube : array_like, shape (n_dim,) or (n_points, n_dim)
+        Physical parameters in ``fitter_param_names`` order.
+
+    Returns
+    -------
+    loglike : float or ndarray, shape (n_points,)
+        See ``evaluate_loglik_jax``.
+    """
+    return _WORKER_FITTER.evaluate_loglik_jax(cube)
+
+
+def _spawn_pool(n_workers, fitter):
+    """Open a spawn-context likelihood pool, or return None for one worker.
 
     Parameters
     ----------
     n_workers : int
         Process count. ``<= 1`` stays in-process.
+    fitter : MicrolensSolver
+        Solver sent to each worker once. Map :func:`_worker_loglik` over
+        the pool, not a method of the fitter: a method is pickled again
+        with every task, and each new copy recompiles the likelihood.
 
     Returns
     -------
@@ -7279,7 +7329,8 @@ def _spawn_pool(n_workers):
 
     import multiprocessing
     ctx = multiprocessing.get_context('spawn')
-    return ctx.Pool(int(n_workers))
+    return ctx.Pool(int(n_workers), initializer=_init_loglik_worker,
+                    initargs=(fitter,))
 
 
 def _equal_weight_resample(samples, weights, loglikes, n_out, rng):
@@ -7680,12 +7731,15 @@ class MicrolensSolverImportance(MicrolensSolver):
         None
         """
         nautilus = _import_nautilus()
-        pool = _spawn_pool(self.n_workers)
+        pool = _spawn_pool(self.n_workers, self)
+
+        # Workers evaluate with the fitter they already hold.
+        loglik = self.evaluate_loglik_jax if pool is None else _worker_loglik
 
         try:
             sampler = nautilus.Sampler(
                 self._prior_for_nautilus,
-                self.evaluate_loglik_jax,
+                loglik,
                 n_dim=len(self.fitter_param_names),
                 n_live=self.n_live,
                 n_networks=self.n_networks,
@@ -7732,7 +7786,10 @@ class MicrolensSolverImportance(MicrolensSolver):
         None
         """
         pocomc = _import_pocomc()
-        pool = _spawn_pool(self.n_workers)
+        pool = _spawn_pool(self.n_workers, self)
+
+        # Workers evaluate with the fitter they already hold.
+        loglik = self.evaluate_loglik_jax if pool is None else _worker_loglik
         state_dir = self.outputfiles_basename + 'pocomc_states'
 
         try:
@@ -7741,7 +7798,7 @@ class MicrolensSolverImportance(MicrolensSolver):
             use_pool = pool is not None
             sampler = pocomc.Sampler(
                 _IndependentPrior(self),
-                self.evaluate_loglik_jax,
+                loglik,
                 n_effective=self.n_effective,
                 n_active=self.n_active,
                 vectorize=not use_pool,
