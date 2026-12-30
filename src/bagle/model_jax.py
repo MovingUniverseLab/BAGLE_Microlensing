@@ -8016,7 +8016,7 @@ class PSBL(PSPL, BinaryFramesMixin):
         # Scale so the bounding box is roughly unit size.
         xscale = np.max(pos.real, axis=1) - np.min(pos.real, axis=1)
         yscale = np.max(pos.imag, axis=1) - np.min(pos.imag, axis=1)
-        xyscale = np.concatenate([xscale, yscale]).reshape(len(xscale), 2)
+        xyscale = np.column_stack([xscale, yscale])
         scale = 1.0 / np.max(xyscale, axis=1)
         w = w * scale
         z1 = z1 * scale
@@ -26103,7 +26103,7 @@ class BSBL(PSBL):
         # Calculate the average spread to get the scale.
         xscale = np.max(pos.real, axis=1) - np.min(pos.real, axis=1)
         yscale = np.max(pos.imag, axis=1) - np.min(pos.imag, axis=1)
-        xyscale = np.concatenate([xscale, yscale]).reshape(len(xscale), 2)
+        xyscale = np.column_stack([xscale, yscale])
         scale = 1 / np.max(xyscale, axis=1)
         w *= scale[:, np.newaxis]
         z1 *= scale
