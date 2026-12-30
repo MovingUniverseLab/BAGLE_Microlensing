@@ -5,7 +5,7 @@ try:
     __version__ = importlib.metadata.version(__package__)
 except importlib.metadata.PackageNotFoundError:
     # Fallback for development mode if not installed
-    __version__ = "1.0.5"
+    __version__ = "2.0.0"
 
 # Use the on-disk joblib cache in bagle.parallax for parallax vectors
 # (parallax_in_direction) and Horizons date ranges (get_horizons_mjd_range).

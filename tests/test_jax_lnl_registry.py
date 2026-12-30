@@ -20,14 +20,19 @@ from bagle.model_fitter_jax import (
     build_explicit_jax_loglik_fn,
 )
 
-# Concrete class with host photometry/astrometry but no JAX likelihood.
-_MISSING_CLASS = mj.PSPL_Astrom_Par_Param4
+
+class PSPL_Astrom_Unregistered(mj.PSPL_Astrom_Par_Param4):
+    """User-style subclass that is not in ``JAX_LIKELIHOOD_CLASSES``."""
+
+
+# Every shipped class has a JAX likelihood, so the example is a subclass.
+_MISSING_CLASS = PSPL_Astrom_Unregistered
 _MISSING_NAME = _MISSING_CLASS.__name__
 
 
 def _astrom_data():
     """
-    Minimal single-filter astrometry data for ``PSPL_Astrom_Par_Param4``.
+    Minimal single-filter astrometry data for ``PSPL_Astrom_Unregistered``.
 
     Returns
     -------

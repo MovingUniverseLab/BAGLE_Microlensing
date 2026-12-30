@@ -1,18 +1,18 @@
 .. _migration:
 
-=====================================
-Migrating from the ``main`` branch
-=====================================
+===============================
+Migrating from BAGLE 1.x to 2.0
+===============================
 
 This page is for users moving scripts and fit results from the BAGLE
-``main`` branch (commit ``346b011``) to the ``jax_pymc`` branch. It covers
+1.x (up to 1.0.5) to BAGLE 2.0. It covers
 what changes in your scripts, how to relabel old results, and which old
 fits must be redone. The full list of changes is in the :doc:`changelog`.
 
 The changes are of three kinds:
 
 * **Same inputs, different numbers.** Bug fixes in reference frames,
-  ephemerides and binary geometry. Fits made on ``main`` with the affected
+  ephemerides and binary geometry. Fits made on 1.x with the affected
   models must be redone.
 * **Renamed or re-ordered inputs.** Your scripts need edits. Old fit
   results can usually be relabelled.
@@ -84,7 +84,7 @@ Spacecraft ephemerides
 
 **Redo every fit that includes a spacecraft observer.** This applies to
 any ``obsLocation`` that astropy does not know (Spitzer, Gaia, JWST,
-Roman, HST, ...). These positions come from JPL Horizons, and on ``main``
+Roman, HST, ...). These positions come from JPL Horizons, and on 1.x
 they were wrong in two ways:
 
 * **Wrong plane.** Horizons vectors were requested in the ecliptic plane
@@ -117,12 +117,12 @@ vector. See :doc:`multi_location`. ``data['obsLocation']`` may be:
   described below. A list of the wrong length raises ``ValueError``.
 
 ``'Earth'`` and ``'EARTH'`` are accepted as ``'earth'``. If you passed a
-list on ``main``, check its order.
+list on 1.x, check its order.
 
 Per-filter source origin
 ------------------------
 
-On ``main`` the source position ``xS0`` at ``t0`` was one East/North pair
+On 1.x the source position ``xS0`` at ``t0`` was one East/North pair
 shared by all data. Now each filter has its own origin, because different
 astrometric catalogs do not share a sky zero point.
 
@@ -134,7 +134,7 @@ astrometric catalogs do not share a sky zero point.
   ``xS0_E2``, ... (see `Per-filter parameter names`_).
   ``pi_ref_frame`` becomes ``pi_ref_frame1``, ``pi_ref_frame2``, ...
 * With more than one astrometric data set, the fit now has one origin per
-  set. To get the ``main`` behaviour (one shared origin), tie them:
+  set. To get the 1.x behaviour (one shared origin), tie them:
   ``fitter.tie_fit_param('xS0_E2', 'xS0_E1')`` and likewise for ``N``.
 
 Binary-lens and binary-source frames
@@ -154,7 +154,7 @@ are in :ref:`binary-reference-frames`. In short:
 * **Keplerian models work in the center-of-mass frame.** For
   ``EllOrbs`` / ``CircOrbs`` PhotAstrom classes, ``model.t0``,
   ``model.u0_amp``, ``model.u0``, ``model.beta`` and ``model.xL0`` are now
-  center-of-mass values; on ``main`` they were midpoint values. The
+  center-of-mass values; on 1.x they were midpoint values. The
   midpoint values are ``t0_mid``, ``u0_amp_mid``, ``beta_mid`` and
   ``xL0_mid``, and the primary values are ``t0_p``, ``u0_amp_p``,
   ``beta_p`` and ``xS0_p``. These are computed when first used. Photometry-only Keplerian
@@ -162,7 +162,7 @@ are in :ref:`binary-reference-frames`. In short:
   and accelerating models are unchanged, and their ``t0_mid`` etc. are the
   same as ``t0`` etc.
 * **Orbit angles at ``t0``.** Keplerian classes (PSBL, FSBL, BSPL, BSBL)
-  now evaluate the binary axis angle at ``t0``; on ``main`` they used a
+  now evaluate the binary axis angle at ``t0``; on 1.x they used a
   snapshot at periastron ``tp``. A new ``sep_t0`` (``sepL_t0``,
   ``sepS_t0`` for BSBL) gives the projected separation at ``t0``.
 * **Direction of ``alphaS``.** For BSBL and BFSBL Keplerian models,
@@ -182,7 +182,7 @@ are in :ref:`binary-reference-frames`. In short:
     wrong side of ``xL0``; it is now at ``xL0 + (sep/2)(sin α, cos α)``,
     as in the static and Keplerian classes.
 
-* **Photometry-only binary sources** (BSPL, BSBL, BFSPL). On ``main`` the
+* **Photometry-only binary sources** (BSPL, BSBL, BFSPL). On 1.x the
   secondary always peaked at the primary's ``t0``, because the
   along-track part of ``(sep, phi)`` was dropped. Now
   ``u_sec(t) = u_pri(t) + sep_vec``. Results change whenever ``phi`` is
@@ -195,7 +195,7 @@ Geocentric-projected astrometry
 ``frame_convert.convert_helio_geo_ast`` (used by ``get_geoproj_ast_params``)
 had unit errors: converted proper motions were about 90× too large and
 ``xS0`` was off by about 1.6 arcsec. Fits were not affected, but any
-geocentric-projected astrometric parameters reported on ``main`` were
+geocentric-projected astrometric parameters reported on 1.x were
 wrong. ``dparallax_dt_in_direction`` is now the exact barycentric
 derivative (a change of about 10 m/s).
 
@@ -222,9 +222,9 @@ Print ``fitter.fitter_param_names`` to see the names for your data.
    ``fitter.priors['xS0_E'] = ...``, is **silently ignored** and the default
    prior is used. Use the suffixed name::
 
-       # main
+       # 1.x
        fitter.priors['xS0_E'] = model_fitter.make_gen(-1e-3, 1e-3)
-       # jax_pymc
+       # 2.0
        fitter.priors['xS0_E1'] = model_fitter.make_gen(-1e-3, 1e-3)
 
 The same applies to results: ``best['xS0_E']`` becomes ``best['xS0_E1']``.
@@ -249,8 +249,8 @@ counterparts.
    :widths: 40 30 30
 
    * - Classes
-     - ``main``
-     - ``jax_pymc``
+     - 1.x
+     - 2.0
    * - PSBL ``EllOrbs`` / ``CircOrbs`` Param1, 4, 8
      - ``xS0_E``, ``xS0_N``
      - ``xS0_com_E``, ``xS0_com_N``
@@ -309,7 +309,7 @@ counterparts.
      - ``alpha``, ``radiusS_pri``, ``radiusS_sec``, ``sep``,
        ``mag_src_pri``, ``mag_src_sec``
 
-Rows marked "fitter names" were cases where the constructor on ``main``
+Rows marked "fitter names" were cases where the constructor on 1.x
 already used the new name and only the fitter's list was wrong.
 
 Attributes renamed on binary-source models: ``mass_sources``,
@@ -318,8 +318,8 @@ Attributes renamed on binary-source models: ``mass_sources``,
 ``t0_mid``.
 
 **Astrometry-only PSPL Param3/Param4** now fit ``b_sff1``, the source flux
-fraction that dilutes the centroid shift. On ``main`` it was fixed at 1.
-To reproduce ``main``, call ``fitter.fix_fit_param('b_sff1', 1.0)``.
+fraction that dilutes the centroid shift. On 1.x it was fixed at 1.
+To reproduce 1.x, call ``fitter.fix_fit_param('b_sff1', 1.0)``.
 
 **PSBL photometry-only Keplerian** (``PSBL_Phot_EllOrbs_Param1``,
 ``PSBL_Phot_CircOrbs_Param1`` and their variants) were re-parameterized.
@@ -344,7 +344,7 @@ keyword arguments.
 Mislabelled columns in old results
 ----------------------------------
 
-On ``main`` the fitter passed parameters to the model by position, in the
+On 1.x the fitter passed parameters to the model by position, in the
 order of ``fitter_param_names``. Where that list did not match the
 constructor, the columns of old result files hold different quantities
 from what their labels say:
@@ -382,7 +382,7 @@ Which old fits to redo
    :header-rows: 1
    :widths: 45 55
 
-   * - Your fit on ``main``
+   * - Your fit on 1.x
      - What to do
    * - Any data set with a spacecraft ``obsLocation``
      - Redo (`Spacecraft ephemerides`_).
@@ -437,7 +437,7 @@ These calls work as before but may give different results.
 * **``phot_data`` / ``ast_data`` are optional.** Unlabelled data sets pair
   by order. An astrometric name that is not in ``phot_data`` becomes its
   own astrometry-only filter, with its own ``b_sff`` and ``xS0`` (on
-  ``main`` this raised ``ValueError``).
+  1.x this raised ``ValueError``).
 * **``get_model(params)``** accepts a dict, an astropy table row or a
   sequence, and matches entries by name. It no longer writes derived
   parameters back into its input.
@@ -461,7 +461,7 @@ Finite-source models
 * **Per-image (resolved) values changed.** ``get_resolved_amplification``
   and ``get_resolved_astrometry`` now split the light by image parity: the
   light outside and inside the Einstein ring, both non-negative. While the
-  lens is inside the source, these values differ from ``main`` by
+  lens is inside the source, these values differ from 1.x by
   ±1/ρ². Totals are unchanged apart from the accuracy gain. See
   :doc:`resolved_layouts`.
 * **Removed:** ``get_all_arrays_amg``, ``get_all_arrays_amg_only``,

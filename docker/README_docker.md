@@ -26,15 +26,15 @@ This directory provides a minimal Docker workflow for running BAGLE in an isolat
 `.github/workflows/docker-publish.yml` builds this image on every pull request and publishes it to the GitHub Container Registry from `main`, `jax_pymc` and `v*` tags:
 
 ```bash
-docker pull ghcr.io/movinguniverselab/bagle_microlensing:jax_pymc
+docker pull ghcr.io/movinguniverselab/bagle_microlensing:latest
 ```
 
-Tags follow the source: `main` and `jax_pymc` for the branches, `1.0.5` and `1.0` for a `v1.0.5` tag, `sha-<commit>` for every published commit, and `latest` for `main`.
+Tags follow the source: `main` and `jax_pymc` for the branches, `2.0.0` and `2.0` for a `v2.0.0` tag, `sha-<commit>` for every published commit, and `latest` for `main`.
 
 The image also runs read-only and as a non-root user, for example under Apptainer or from CVMFS: BAGLE's parallax cache goes to `/tmp`, and the DE440s ephemeris is fetched into the image at build time.
 
 ```bash
-apptainer exec docker://ghcr.io/movinguniverselab/bagle_microlensing:jax_pymc python /opt/test_imports.py
+apptainer exec docker://ghcr.io/movinguniverselab/bagle_microlensing:latest python /opt/test_imports.py
 ```
 
 ## Build

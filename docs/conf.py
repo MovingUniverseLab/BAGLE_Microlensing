@@ -26,7 +26,7 @@ author = 'Jessica Lu, Niranjan Bhatia'
 master_doc = 'index'
 
 # The full version, including alpha/beta/rc tags
-release = '0.1'
+release = '2.0.0'
 
 
 # -- General configuration ---------------------------------------------------

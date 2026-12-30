@@ -2,8 +2,30 @@
 Changelog
 =========
 
-Unreleased
-==========
+2.0.0 (2026-12-30)
+==================
+
+Scripts and fit results from BAGLE 1.x need changes; see :doc:`migration`.
+
+Known limitations
+-----------------
+
+* The JAX likelihood of the limb-darkened FSBL models
+  (``FSBL_Limb_*`` with ``LinOrbs`` / ``AccOrbs``) can differ from
+  ``get_photometry`` at isolated epochs when the source is about as large
+  as the Einstein radius: 0.1 to 2.4 mmag at one epoch of the test light
+  curves with ``rho`` = 1.3. ``get_photometry`` is the accurate value
+  there (it agrees with VBMicrolensing).
+
+Late fixes
+----------
+
+* Binary-lens (PSBL, BSBL) root finding rescaled coordinates with values
+  from the wrong epochs; each epoch now uses its own scale (``model.py``
+  and ``model_jax.py``).
+* Zoomed astrometry plots in ``model_fitter`` and ``model_fitter_jax``.
+* ``multinest_utils.onedee_posterior`` works with current Matplotlib
+  (``density`` replaces the removed ``normed``).
 
 Plotting and documentation
 --------------------------
