@@ -29,6 +29,7 @@ from __future__ import annotations
 import numpy as np
 
 from bagle import fsbl_contour
+from bagle import psbl
 
 # Maximum number of images reported per epoch (a point source has <= 5).
 N_IMG_MAX = 5
@@ -476,7 +477,7 @@ def _split_mixed_contour(outline, outline_par, contour, loops, zeta_c, rho,
         ia, ib = idx[ka], idx[kb]
         arc = v[(ia + np.arange((ib - ia) % n_v + 1)) % n_v]
         probe = arc[np.linspace(0, arc.size - 1, 15).astype(int)[1:-1]] if arc.size > 2 else arc
-        caustic = fsbl_contour.lens_map(probe, *lens)
+        caustic = psbl.lens_map(probe, *lens)
         if np.mean(np.abs(caustic - zeta_c) <= rho) > 0.5:
             partner[ka] = (kb, arc)
             partner[kb] = (ka, arc[::-1])

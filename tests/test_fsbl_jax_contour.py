@@ -16,6 +16,7 @@ jax = pytest.importorskip("jax")
 import jax.numpy as jnp
 
 from bagle import fsbl_contour as fc
+from bagle import psbl
 from bagle.jax import fsbl_contour as jfc
 
 TOL_PHOT = 1.0e-4
@@ -515,7 +516,7 @@ def test_crossings_host_jax_agree():
     # The image count changes across each crossing.
     for t in t_h:
         w = zc + rho * np.exp(1j * np.array([t - 1e-7, t + 1e-7]))
-        _z, _p, n_img = fc.binary_images(w, z1, z2, m1, m2)
+        _z, _p, n_img = psbl.binary_images(w, z1, z2, m1, m2)
         assert n_img[0] != n_img[1]
 
     return None

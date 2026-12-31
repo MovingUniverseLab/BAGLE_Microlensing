@@ -394,6 +394,10 @@ Which old fits to redo
      - Keep, with the per-filter renames.
    * - PSBL / FSBL static Param4–8; ``LinOrbs`` / ``AccOrbs`` Param6
      - Redo (sign fixes in the frame conversions).
+   * - PSBL / BSBL with a wide separation (``s`` of about 10 or more) or a
+       small mass ratio (``q`` below about 1e-3)
+     - Compare the old best fit's light curve in 2.0 with the 1.x one. Redo
+       if they differ: the 1.x root finder could lose images.
    * - PSBL / BSBL ``LinOrbs`` / ``AccOrbs`` with astrometry
      - Redo (primary lens placement).
    * - Any ``EllOrbs`` / ``CircOrbs`` model (PSBL, FSBL, BSPL, BSBL)

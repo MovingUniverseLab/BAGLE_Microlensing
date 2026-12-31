@@ -249,7 +249,7 @@ def _binary_images(w, z1, z2, m1, m2, root_tol=_ROOT_TOL, n_polish=2,
     """
     Physical binary-lens images of source points (Witt quintic).
 
-    JAX port of :func:`bagle.fsbl_contour.binary_images`.
+    JAX port of :func:`bagle.psbl.binary_images`.
 
     Parameters
     ----------

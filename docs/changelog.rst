@@ -10,16 +10,26 @@ Scripts and fit results from BAGLE 1.x need changes; see :doc:`migration`.
 Known limitations
 -----------------
 
-* The JAX likelihood of the limb-darkened FSBL models
-  (``FSBL_Limb_*`` with ``LinOrbs`` / ``AccOrbs``) can differ from
-  ``get_photometry`` at isolated epochs when the source is about as large
-  as the Einstein radius: 0.1 to 2.4 mmag at one epoch of the test light
-  curves with ``rho`` = 1.3. ``get_photometry`` is the accurate value
-  there (it agrees with VBMicrolensing).
+* The JAX likelihood of the limb-darkened FSBL models (``FSBL_Limb_*``,
+  static and orbiting) can differ from ``get_photometry`` at isolated
+  epochs: up to 2.4 mmag in test light curves with ``rho`` = 1.3, and
+  changes in lnL of up to 0.02 with smaller sources. ``get_photometry`` is
+  the accurate value there (it agrees with VBMicrolensing).
+* The JAX likelihood of the FSBL models can be wrong at an epoch when the
+  source lies exactly on the line through the two lenses (46 mmag in one
+  test model). Moving the source by 1e-12 degrees in angle removes the
+  error.
 
 Late fixes
 ----------
 
+* ``get_photometry``, ``get_astrometry`` and the other ordinary calls of the
+  PSBL and BSBL models no longer lose images for wide binaries and small
+  mass ratios. The old solver could drop real images, up to a magnification
+  of zero (e.g. near the planet for ``s`` = 10, ``q`` = 1e-4). The new
+  solver (``bagle.psbl``) always keeps 3 or 5 images, agrees with 60-digit
+  arithmetic to 1e-9, and is about 3 times faster. ``root_tol`` no longer
+  affects the images from these calls.
 * Binary-lens (PSBL, BSBL) root finding rescaled coordinates with values
   from the wrong epochs; each epoch now uses its own scale (``model.py``
   and ``model_jax.py``).

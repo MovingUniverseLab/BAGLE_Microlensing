@@ -19,6 +19,7 @@ jnp = pytest.importorskip("jax.numpy")
 jax.config.update("jax_enable_x64", True)
 
 from bagle import fsbl_contour
+from bagle import psbl
 from bagle import jax_physics
 from bagle.jax import fsbl_contour as fsbl_jax
 
@@ -67,7 +68,7 @@ def test_image_counts_and_parity(s, q):
     w = _source_points(s, q)
 
     # Host solver.
-    z_h, par_h, n_h = fsbl_contour.binary_images(w, z1, z2, m1, m2)
+    z_h, par_h, n_h = psbl.binary_images(w, z1, z2, m1, m2)
     assert np.all((n_h == 3) | (n_h == 5)), np.unique(n_h)
     np.testing.assert_allclose(np.nansum(par_h, axis=1), -1.0)
 
@@ -83,9 +84,9 @@ def test_image_counts_and_parity(s, q):
     # position error) is tiny. The source-plane residual itself can be large
     # for an image right next to a very low-mass lens, where the map is
     # extremely steep, so it is not used here.
-    zeta = fsbl_contour.lens_map(z_h, z1, z2, m1, m2)
+    zeta = psbl.lens_map(z_h, z1, z2, m1, m2)
     delta = w[:, None] - zeta
-    kappa, jac = fsbl_contour.kappa_jac(z_h, z1, z2, m1, m2)
+    kappa, jac = psbl.kappa_jac(z_h, z1, z2, m1, m2)
     step = np.abs((delta - np.conj(kappa) * np.conj(delta)) / jac)
     assert np.nanmax(step / np.maximum(1.0, np.abs(z_h))) < 1e-10
 

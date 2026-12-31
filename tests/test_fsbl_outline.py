@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("jax")
 
 from bagle import fsbl_contour
+from bagle import psbl
 from bagle import model as m_np
 from bagle import model_jax as m_jx
 
@@ -100,7 +101,7 @@ def test_outline_images_lie_on_source_limb(fsbl):
     # Lens map of each image = its limb point.
     for i in range(t.size):
         w_limb = zeta_c[i] + rho * np.exp(1j * theta[i])
-        w_img = fsbl_contour.lens_map(z[i], z1[i], z2[i], m1, m2)
+        w_img = psbl.lens_map(z[i], z1[i], z2[i], m1, m2)
         resid = np.abs(w_img - w_limb[:, None])[valid[i]]
         assert resid.max() < 1e-8
 

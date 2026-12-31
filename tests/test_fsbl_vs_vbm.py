@@ -23,6 +23,7 @@ import matplotlib.pyplot as plt
 import VBMicrolensing as VBM
 
 from bagle import fsbl_contour as fc
+from bagle import psbl
 from bagle.fspl_contour import gamma_to_u
 
 PLOT_DIR = Path(__file__).resolve().parent / "plots" / "fsbl_vs_vbm"
@@ -137,8 +138,8 @@ def test_fsbl_point_source_matches_vbm():
     ys = np.full_like(xs, 0.05)
     for x, y in zip(xs, ys):
         A0 = vbm.BinaryMag0(s, q, float(x), float(y))
-        z, p, n = fc.binary_images([x + 1j * y], z1, z2, m1, m2)
-        _, jac = fc.kappa_jac(z[0], z1, z2, m1, m2)
+        z, p, n = psbl.binary_images([x + 1j * y], z1, z2, m1, m2)
+        _, jac = psbl.kappa_jac(z[0], z1, z2, m1, m2)
         good = np.isfinite(z[0]) & (p[0] != 0)
         A = np.sum(1.0 / np.abs(jac[good]))
         assert n[0] in (3, 5)
@@ -216,17 +217,17 @@ def test_fsbl_image_derivatives_finite_diff():
     e_it = np.exp(1j * theta)
     zeta = zeta_c + rho * e_it
     dzeta = 1j * rho * e_it
-    z, p, _ = fc.binary_images([zeta], z1, z2, m1, m2)
+    z, p, _ = psbl.binary_images([zeta], z1, z2, m1, m2)
     good = np.isfinite(z[0]) & (p[0] != 0)
     z0 = z[0, good]
     dz, wedge, jac = fc.image_derivatives(z0, dzeta, rho, z1, z2, m1, m2)
 
     # Finite-difference z' from neighbouring limb angles.
     h = 1e-6
-    zp, _, _ = fc.binary_images([zeta_c + rho * np.exp(1j * (theta + h))],
-                                z1, z2, m1, m2)
-    zm, _, _ = fc.binary_images([zeta_c + rho * np.exp(1j * (theta - h))],
-                                z1, z2, m1, m2)
+    zp, _, _ = psbl.binary_images([zeta_c + rho * np.exp(1j * (theta + h))],
+                                 z1, z2, m1, m2)
+    zm, _, _ = psbl.binary_images([zeta_c + rho * np.exp(1j * (theta - h))],
+                                 z1, z2, m1, m2)
     # Match by nearest neighbour.
     for k, zk in enumerate(z0):
         if abs(jac[k]) < 1e-3:

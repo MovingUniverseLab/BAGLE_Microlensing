@@ -520,6 +520,7 @@ from bagle.binary_frames import (BinaryFramesMixin, KeplerianFrame,
 from bagle import fspl_contour
 from bagle import orbits as orbits
 from bagle import parallax
+from bagle import psbl
 from abc import ABC
 
 
@@ -7099,8 +7100,8 @@ class PSBL(PSPL, BinaryFramesMixin):
         m2 : float
 
         check_sols : bool, optional
-            If True, calculated roots are checked against the lens equation,
-            and output will only contain those within self.root_tol.
+            If True, only physical images are kept (3 or 5 per epoch); the
+            other slots are NaN.
             If False, all calculated roots are returned.
 
         Returns
@@ -7112,139 +7113,11 @@ class PSBL(PSPL, BinaryFramesMixin):
         """
         assert (len(w) == len(z1)) & (len(w) == len(z2))
 
-        wbar = np.conj(w)
-        z1bar = np.conj(z1)
-        z2bar = np.conj(z2)
-
-        #####################################
-        # Solve the lens equation!!!!!
-        #####################################
-        # The lens equation is in the form
-        # f(z) = \sum_i a_i z^i = 0 for i = 0 to 5.
-        # Here are the coefficients:
-        # NIJAID's coeff - matches with Witt 1995 in their limits
-        a5 = (wbar - z1bar) * (wbar - z2bar)
-        a4 = -((w + 2 * (z1 + z2)) * wbar ** 2) - m2 * z2bar - \
-             z1bar * (m1 + (w + 2 * (z1 + z2)) * z2bar) + \
-             wbar * (m1 + m2 + (w + 2 * (z1 + z2)) * (z1bar + z2bar))
-        a3 = (z1 ** 2 + 4 * z1 * z2 + z2 ** 2 + 2 * w * (
-                z1 + z2)) * wbar ** 2 + \
-             (m1 * (w - z1) + m2 * (w + 2 * z1 + z2)) * z2bar + \
-             z1bar * (m2 * (w - z2) + m1 * (w + z1 + 2 * z2) + \
-                      (z1 ** 2 + 4 * z1 * z2 + z2 ** 2 + 2 * w * (
-                              z1 + z2)) * z2bar) - \
-             wbar * (2 * (m2 * (w + z1) + m1 * (w + z2)) + \
-                     (z1 ** 2 + 4 * z1 * z2 + z2 ** 2 + 2 * w * (z1 + z2)) * (
-                             z1bar + z2bar))
-        a2 = -((m1 + m2) * (
-                m1 * (w - z1) + m2 * (w - z2))) - \
-             (2 * z1 * z2 * (z1 + z2) + w * (
-                     z1 ** 2 + 4 * z1 * z2 + z2 ** 2)) * wbar ** 2 - \
-             (m2 * (w - z2) * (2 * z1 + z2) + m1 * (
-                     w * z1 + 2 * (w + z1) * z2 + z2 ** 2)) * z1bar - \
-             (m2 * w * (2 * z1 + z2) + m1 * (w - z1) * (
-                     z1 + 2 * z2) + m2 * z1 * (z1 + 2 * z2) + \
-              2 * z1 * z2 * (z1 + z2) * z1bar + w * (
-                      z1 ** 2 + 4 * z1 * z2 + z2 ** 2) * z1bar) * \
-             z2bar + wbar * (z1 * (
-                2 * m1 * w + 4 * m2 * w - m1 * z1 + m2 * z1) + \
-                             2 * (2 * m1 + m2) * w * z2 + (
-                                     m1 - m2) * z2 ** 2 + \
-                             (2 * z1 * z2 * (z1 + z2) + w * (
-                                     z1 ** 2 + 4 * z1 * z2 + z2 ** 2)) * (
-                                     z1bar + z2bar))
-        a1 = 2 * m1 ** 2 * w * z2 + 2 * m1 * m2 * w * z2 - m1 * m2 * z2 ** 2 - 2 * m1 * w * z2 ** 2 * wbar + \
-             m1 * w * z2 ** 2 * z1bar + m1 * w * z2 ** 2 * z2bar + \
-             z1 ** 2 * (-(
-                m1 * m2) - 2 * m2 * w * wbar + 2 * m1 * z2 * wbar + \
-                        2 * w * z2 * wbar ** 2 + z2 ** 2 * wbar ** 2 + m2 * (
-                                w - z2) * z1bar - \
-                        2 * w * z2 * wbar * z1bar - z2 ** 2 * wbar * z1bar + \
-                        m2 * w * z2bar - 2 * m1 * z2 * z2bar + m2 * z2 * z2bar - \
-                        2 * w * z2 * wbar * z2bar - z2 ** 2 * wbar * z2bar + \
-                        2 * w * z2 * z1bar * z2bar + z2 ** 2 * z1bar * z2bar) + \
-             z1 * (2 * m1 * m2 * w + 2 * m2 ** 2 * (
-                w - z2) - 2 * m1 ** 2 * z2 - 2 * m1 * m2 * z2 - \
-                   4 * m1 * w * z2 * wbar - 4 * m2 * w * z2 * wbar + 2 * m2 * z2 ** 2 * wbar + \
-                   2 * w * z2 ** 2 * wbar ** 2 + 2 * m1 * w * z2 * z1bar + \
-                   2 * m2 * (
-                           w - z2) * z2 * z1bar + m1 * z2 ** 2 * z1bar - \
-                   2 * w * z2 ** 2 * wbar * z1bar + 2 * m1 * w * z2 * z2bar + \
-                   2 * m2 * w * z2 * z2bar - m1 * z2 ** 2 * z2bar - \
-                   2 * w * z2 ** 2 * wbar * z2bar + 2 * w * z2 ** 2 * z1bar * z2bar)
-        a0 = (m2 * z1 + m1 * z2) * (
-                m1 * (-w + z1) * z2 + m2 * z1 * (-w + z2)) + \
-             z1 * z2 * (-(w * z1 * z2 * wbar ** 2) - (
-                m2 * z1 * (w - z2) + m1 * w * z2) * z1bar - \
-                        (m2 * w * z1 + m1 * (
-                                w - z1) * z2 + w * z1 * z2 * z1bar) * z2bar + \
-                        wbar * (2 * m2 * w * z1 + 2 * m1 * w * z2 - (
-                        m1 + m2) * z1 * z2 + \
-                                w * z1 * z2 * (z1bar + z2bar)))
-
-        # Solve the lens equation and find all 5 roots.
-        # Loop through different time steps and solve each one.
-        N_times = len(w)
-        z_arr = np.zeros((N_times, 5), dtype=np.complex128)
-        # ai_arr = np.zeros((N_times, 6), dtype=np.complex128)
-        for i in range(N_times):
-            # ai_arr[i] = np.array([a5[i], a4[i], a3[i], a2[i], a1[i], a0[i]])
-            z_arr[i] = np.roots([a5[i], a4[i], a3[i], a2[i], a1[i], a0[i]])
-
-        # Plug back into equation and see if those roots are actually solutions.
-        # There should either be 3 (outside caustic) or 5 (inside caustic).
-        # (for our regime, it should be 3)
-        if check_sols:
-            for i in range(N_times):
-                if type(m1) == np.ndarray:
-                    m1_i = m1[i]
-                    m2_i = m2[i]
-                else:
-                    m1_i = m1
-                    m2_i = m2
-
-                if type(self.root_tol) == np.ndarray:
-                    root_tol = self.root_tol[i]
-                else:
-                    root_tol = self.root_tol
-
-                z = z_arr[i, :]
-                c1 = m1_i / np.conj(z - z1[i])
-                c2 = m2_i / np.conj(z - z2[i])
-                diff = w[i] - (z - c1 - c2)
-                bad_solutions = np.absolute(diff) > root_tol
-                z_arr[i][bad_solutions] = np.nan + np.nan * 0j
-
-            # nim = (~np.isnan(z_arr)).sum(axis=1)
-            # nim_good = (nim == 5).sum() + (nim == 3).sum()
-            #
-            # fig, axes = plt.subplots(2, 3, figsize=(10,8), num=11)
-            # plt.clf()
-            # fig, axes = plt.subplots(2, 3, figsize=(10,8), num=11)
-            # plt.subplots_adjust(left=0.1, hspace=0.4, wspace=0.4)
-            # tstr = ['$a_5$', '$a_4$', '$a_3$', '$a_2$', '$a_1$', '$a_0$']
-            # cstr = ['blue', 'orange', 'red', 'green', 'purple', 'gray']
-            # for ii, ax in enumerate(axes.flat):
-            #     for jj in np.arange(6):
-            #         idx = np.where(nim == jj)[0]
-            #         if len(idx) > 0:
-            #             ax.plot(ai_arr[idx,ii].real, ai_arr[idx,ii].imag, '.',
-            #                     markersize=2, alpha=0.8, label=str(jj), color=cstr[jj])
-            #         ax.set_xlabel('Re')
-            #         ax.set_ylabel('Im')
-            #     ax.set_title(tstr[ii])
-            # leg = axes[0,0].legend(markerscale=10)
-            # # for kk in np.arange(len(np.unique(nim))):
-            # #     leg.legendHandles[kk]._legmarker.set_markersize(10)
-            # plt.suptitle('Coefficients $a_i$ to $f(x) = \sum x^i a_i$')
-            #
-            # if len(nim) != nim_good:
-            #     print('Not all solutions have 3 or 5 images-- something is wrong!')
-            #     images = []
-            #     for ii in np.arange(6):
-            #         idx = np.where(nim == ii)[0]
-            #         images.append(idx)
-            #         print('N images = {0} : {1}'.format(ii, (nim == ii).sum()))
+        # Solve every epoch at once with the cancellation-free quintic
+        # (Wang, Wang & Dong 2025). Each epoch keeps 3 or 5 images.
+        # self.root_tol is not used: a loose value would admit false images.
+        z_arr, _, _ = psbl.binary_images(
+            w, z1, z2, m1, m2, check_sols=check_sols)
 
         return z_arr
 
@@ -23868,8 +23741,8 @@ class BSBL(PSBL):
             Complex position(s) of lens 2 (secondary). Shape = [N_times]
 
         check_sols : bool, optional
-            If True, calculated roots are checked against the lens equation,
-            and output will only contain those within self.root_tol.
+            If True, only physical images are kept (3 or 5 per source and
+            epoch); the other slots are NaN.
             If False, all calculated roots are returned.
 
         Returns

@@ -926,6 +926,7 @@ from bagle.binary_frames import (BinaryFramesMixin, KeplerianFrame,
 from bagle import fspl_contour
 from bagle import fsbl_contour
 from bagle import fsbl_resolved
+from bagle import psbl
 from bagle import orbits as orbits
 from bagle import parallax
 from bagle.model import (
@@ -8246,12 +8247,33 @@ class PSBL(PSPL, BinaryFramesMixin):
         """
         Binary lens image positions (production path).
 
-        Uses :func:`numpy.roots` to match ``bagle.model`` reference parity.
+        Same NumPy solver as ``bagle.model``
+        (:func:`bagle.psbl.binary_images`).
+
+        Parameters
+        ----------
+        w : ndarray, complex, shape (N_times,)
+            Source positions.
+        z1, z2 : ndarray, complex, shape (N_times,)
+            Lens positions at each epoch.
+        m1, m2 : float or ndarray, shape (N_times,)
+            Lens masses.
+        check_sols : bool, optional
+            If True, only physical images are kept (3 or 5 per epoch); the
+            other slots are NaN. If False, all five roots are returned.
+
+        Returns
+        -------
+        z_arr : ndarray, complex, shape (N_times, 5)
+            Image positions.
         """
         assert (len(w) == len(z1)) & (len(w) == len(z2))
-        return self.get_image_pos_arr_mpsolve(
-            w, z1, z2, m1, m2, check_sols=check_sols
-        )
+
+        # self.root_tol is not used: a loose value would admit false images.
+        z_arr, _, _ = psbl.binary_images(
+            w, z1, z2, m1, m2, check_sols=check_sols)
+
+        return z_arr
 
 
 
@@ -25998,8 +26020,8 @@ class BSBL(PSBL):
             Complex position(s) of lens 2 (secondary). Shape = [N_times]
 
         check_sols : bool, optional
-            If True, calculated roots are checked against the lens equation,
-            and output will only contain those within self.root_tol.
+            If True, only physical images are kept (3 or 5 per source and
+            epoch); the other slots are NaN.
             If False, all calculated roots are returned.
 
         Returns
@@ -32297,7 +32319,7 @@ class FSBL(PSBL):
             w = zeta_c[i] + rho * np.exp(1j * theta[i, :n_i])
 
             # Physical images of every limb point (NaN in unused slots).
-            z_img, par, _n_phys = fsbl_contour.binary_images(
+            z_img, par, _n_phys = psbl.binary_images(
                 w, z1[i], z2[i], m1, m2)
 
             # Midpoint frame -> lens-origin frame of get_u.
