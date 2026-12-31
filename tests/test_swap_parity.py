@@ -794,6 +794,8 @@ def _vbm_curve(inst, t):
     -------
     amp, y1, y2 : ndarray
         Magnification and source position in the VBM lens frame.
+    sep : ndarray or None
+        Lens separation at each epoch (Keplerian models only).
     """
     vbm_mod, vbm_par = fc.get_vbm_model(inst)
     vbm_mod.Tol = 1e-6
@@ -821,10 +823,15 @@ def _vbm_curve(inst, t):
         y2 = np.asarray(out[2], dtype=float)
     amp = np.asarray(out[0], dtype=float)
 
-    return amp, y1, y2
+    # Keplerian light curves also return the separation at each epoch.
+    sep = None
+    if "Kepler" in method_name:
+        sep = np.asarray(out[3], dtype=float)
+
+    return amp, y1, y2, sep
 
 
-def _vbm_shift_norm(inst, y1, y2):
+def _vbm_shift_norm(inst, y1, y2, sep=None):
     """VBM centroid-minus-source distance in Einstein radii.
 
     Parameters
@@ -834,6 +841,8 @@ def _vbm_shift_norm(inst, y1, y2):
         :func:`frame_convert.get_vbm_model`.
     y1, y2 : ndarray
         Source position in the VBM lens frame.
+    sep : ndarray or None, optional
+        Lens separation at each epoch; None for a static lens.
 
     Returns
     -------
@@ -842,7 +851,8 @@ def _vbm_shift_norm(inst, y1, y2):
     import VBMicrolensing as VBM
 
     _mod, par = fc.get_vbm_model(inst)
-    sep = float(np.exp(par[0]))
+    if sep is None:
+        sep = np.full(len(y1), float(np.exp(par[0])))
     q = float(np.exp(par[1]))
     rho = float(np.exp(par[4]))
 
@@ -857,7 +867,7 @@ def _vbm_shift_norm(inst, y1, y2):
 
     norm = np.empty(len(y1), dtype=float)
     for i, (x, y) in enumerate(zip(y1, y2)):
-        vbm.BinaryMag2(sep, q, float(x), float(y), rho)
+        vbm.BinaryMag2(float(sep[i]), q, float(x), float(y), rho)
         norm[i] = np.hypot(vbm.astrox1 - float(x), vbm.astrox2 - float(y))
 
     return norm
@@ -1106,14 +1116,14 @@ def test_fsbl_vbm_parity(class_name):
         assert float(np.max(frac)) <= _VBM_TOL_PHOT
         return None
 
-    amp_v, y1, y2 = _vbm_curve(inst, t)
+    amp_v, y1, y2, sep = _vbm_curve(inst, t)
     amp_b = _as_1d(inst.get_amplification(t), "amplification")
     frac = np.abs(amp_v - amp_b) / np.maximum(amp_b, 1e-30)
     assert float(np.max(frac)) <= _VBM_TOL_PHOT
 
     shift = _bagle_shift_theta(inst, t)
     norm_b = np.linalg.norm(shift, axis=1)
-    norm_v = _vbm_shift_norm(inst, y1, y2)
+    norm_v = _vbm_shift_norm(inst, y1, y2, sep=sep)
     assert float(np.max(np.abs(norm_b - norm_v))) <= _VBM_TOL_AST
 
     return None

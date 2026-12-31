@@ -557,3 +557,79 @@ def test_parabolic_taper():
                                    1.0 / (1.0 + 1e-4), 1.0], rtol=1e-12)
 
     return None
+
+
+def test_limb_sample_on_lens_position():
+    """
+    A limb sample at a lens position must not pick up the false root there.
+
+    The source limb passes through the secondary at limb angle 1.25 pi, a
+    starting sample. The root on top of the lens then had a Newton step at
+    rounding level and could replace a true image (4.3 percent of the
+    magnification), depending on the last bits of the inputs.
+    """
+    # Source centre on the lens axis; the secondary is on the limb.
+    zc = 0.07775052684466114 * (1 + 1j)
+    z1 = 0.11662579026699169 * (1 + 1j)
+    m1, rho = 10.0 / 13.0, 0.27488962386343296
+
+    # Rounding-level copies of the same geometry.
+    rng = np.random.default_rng(0)
+    n = 200
+    jitter = lambda: (rng.integers(-4, 5, n) + 1j * rng.integers(-4, 5, n)) * 1e-16
+    zeta, za, zb = zc + 0.2 * jitter(), z1 + jitter(), -z1 + jitter()
+
+    amp = np.asarray(jfc.fsbl_disk_moments(zeta, rho, za, zb, m1, 1.0 - m1))
+    amp = amp[:, 0] / (np.pi * rho ** 2)
+
+    # VBMicrolensing BinaryMag2 (Tol 1e-6) for this geometry.
+    np.testing.assert_allclose(amp, 7.3258788, rtol=1e-6)
+
+    return None
+
+
+@pytest.mark.parametrize("zeta, z1, m1, rho", [
+    (0.13152525316226735 + 0.35459674635123706j,
+     0.3484734116172673 - 0.10024777161680465j, 0.9879555881921556,
+     0.49521296742977816),
+    (-0.07246934621674185 - 0.21726424282924023j,
+     -0.08999042316990985 - 0.8311357141902158j, 0.9941874031423857,
+     0.6131834979702739),
+    (0.025680370783335005 - 0.3817198288765876j,
+     0.39042720187986624 + 0.03712930431730299j, 0.9909829979546679,
+     0.548062930736276),
+    (-0.41341624872035226 - 0.2767262515978747j,
+     -0.059651188448888504 - 0.5896123002249694j, 0.8860030451628165,
+     0.4542632715869367),
+    (-0.2686278289876985 - 0.16383158217534993j,
+     0.36049031829848166 + 0.38684105080099157j, 0.7779533500835255,
+     0.1222562417222763),
+    (0.264646080546194 - 0.11203494735906683j,
+     -0.0678115190022896 - 0.3069264869338912j, 0.9680518384516461,
+     0.37072178505541054),
+])
+def test_refined_sample_on_caustic_crossing(zeta, z1, m1, rho):
+    """
+    Limb samples refined onto a caustic crossing keep the magnification.
+
+    Bisection put a sample at the crossing itself in these cases. The image
+    derivative diverges there, and the parabolic correction of that one
+    segment was wrong by 1.6 to 141 mmag of the total.
+    """
+    vbm_mod = pytest.importorskip("VBMicrolensing")
+
+    # Geometric-midpoint lens positions; VBM takes any lens origin.
+    m2 = 1.0 - m1
+    z2 = -z1
+    vbm = vbm_mod.VBMicrolensing()
+    vbm.Tol, vbm.RelTol = 1e-6, 1e-7
+    vbm.SetLensGeometry([z1.real, z1.imag, m1, z2.real, z2.imag, m2])
+    truth = float(np.sum(vbm.MultiMag2(zeta.real, zeta.imag, rho)))
+
+    area = np.asarray(jfc.fsbl_disk_moments(
+        np.array([zeta]), rho, z1, z2, m1, m2))[0, 0]
+    amp = area / (np.pi * rho ** 2)
+
+    assert abs(amp / truth - 1.0) < 2e-5
+
+    return None

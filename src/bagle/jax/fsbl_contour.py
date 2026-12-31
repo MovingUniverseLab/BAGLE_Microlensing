@@ -60,6 +60,12 @@ _N_IMG = 5
 # percent-level errors there; a cut is also invisible to autodiff.
 _J_PARABOLIC = 1e-6
 
+# The correction also assumes the image moves smoothly along the segment, so
+# the tangent step h |dz/dtheta| is about the chord length |z_b - z_a|. Next to
+# a caustic crossing dz/dtheta diverges and the correction can exceed the whole
+# image, so it is tapered once the tangent step passes _TANGENT_MAX chords.
+_TANGENT_MAX = 10.0
+
 
 # Stand-in position for empty image slots (far from both lenses, J ~ 1).
 _Z_FAR = 1.0e3 + 0.0j
@@ -526,6 +532,45 @@ def _limb_steps(theta):
     return step.at[-1].add(2.0 * jnp.pi)
 
 
+def _tangent_taper(z_a, z_b, dz, step):
+    """
+    Weight that removes parabolic corrections with a runaway tangent.
+
+    Parameters
+    ----------
+    z_a, z_b : jnp.ndarray, complex
+        Image positions at the segment ends.
+    dz : jnp.ndarray, complex
+        ``dz / dtheta`` at one end.
+    step : jnp.ndarray, float
+        Limb-angle step, broadcastable to ``z_a``.
+
+    Returns
+    -------
+    weight : jnp.ndarray, float
+        1 for a smooth segment (tangent step about one chord), falling to 0
+        when the tangent step exceeds :data:`_TANGENT_MAX` chords.
+
+    Notes
+    -----
+    The weight is ``1 / (1 + r^8)`` with ``r = h |dz| / (_TANGENT_MAX
+    |chord|)``, so a smooth segment keeps its correction to 1 part in 1e8.
+    """
+    # Squared lengths, so the gradient is finite at zero separation.
+    chord = z_b - z_a
+    chord2 = chord.real ** 2 + chord.imag ** 2
+    tangent2 = step ** 2 * (dz.real ** 2 + dz.imag ** 2)
+
+    # r^2, capped so r^8 and its derivative stay finite. A zero-length chord
+    # takes the cap (weight 0); a placeholder keeps its division finite.
+    r2_max = 1.0e6
+    zero = chord2 < 1.0e-60
+    r2 = tangent2 / (_TANGENT_MAX ** 2 * jnp.where(zero, 1.0, chord2))
+    r2 = jnp.where(zero, r2_max, jnp.minimum(r2, r2_max))
+
+    return 1.0 / (1.0 + r2 ** 4)
+
+
 def _segment_sums(step, sample_a, sample_b):
     """
     Area, moments and error estimate of limb segments ``a -> b``.
@@ -560,8 +605,10 @@ def _segment_sums(step, sample_a, sample_b):
     # fixed-budget sample lands near J = 0).
     both = valid & vb
     j4, j4_b = jac ** 4, jac_b ** 4
-    parabolic = jnp.where(both, j4 / (j4 + _J_PARABOLIC ** 4)
-                          * j4_b / (j4_b + _J_PARABOLIC ** 4), 0.0)
+    taper = (j4 / (j4 + _J_PARABOLIC ** 4) * j4_b / (j4_b + _J_PARABOLIC ** 4)
+             * _tangent_taper(z, z_b, dz, step_c)
+             * _tangent_taper(z, z_b, dz_b, step_c))
+    parabolic = jnp.where(both, taper, 0.0)
     a, mx, my = _segment_terms(z, z_b, dz, dz_b, wedge, wp_b, step_c,
                                parabolic)
     sign = jnp.where(both, _SLOT_SIGN[None, :], 0.0)

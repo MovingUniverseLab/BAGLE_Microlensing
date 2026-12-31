@@ -2177,8 +2177,15 @@ def physical_root_mask(z, w, z1, z2, m1, m2, tol):
 
     # Newton step length onto the lens equation, relative to max(1, |z|).
     step = jnp.abs((delta - jnp.conj(kappa) * jnp.conj(delta)) / jac)
+
+    # A false root on top of a lens (source point at the lens position) has
+    # a step as short as its lens distance d, so rounding can rank it above a
+    # true image. A true image near a lens has step << d.
+    d_lens = jnp.minimum(jnp.abs(d1), jnp.abs(d2))
+    on_lens = step > 0.1 * d_lens
+
     step = step / jnp.maximum(1.0, jnp.abs(z))
-    step = jnp.where(jnp.isfinite(step), step, jnp.inf)
+    step = jnp.where(jnp.isfinite(step) & ~on_lens, step, jnp.inf)
 
     # Rank the roots: three best always physical, the last two as a pair.
     order = jnp.argsort(step, axis=1)

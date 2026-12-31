@@ -426,63 +426,6 @@ def _gamma_of(p):
     return None
 
 
-def _phot_only_fsbl_lnl(t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2,
-                         m1, m2, rho, mag_src, b_sff, mag_obs, mag_err,
-                         pi_s, pi_l, parallax_vectors=None, gamma=None,
-                         n_outline=None, gp_params=None, fixed_jitter=True,
-                         k_contour=None):
-    """
-    Phot-only FSBL Keplerian photometry, matching the host contour frame.
-
-    Parameters
-    ----------
-    t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2, m1, m2 : see
-        :func:`bagle.jax.fsbl.fsbl_sky_tracks`
-        ``theta`` is 1000 mas, so the returned positions are Einstein radii.
-    rho, mag_src, b_sff, mag_obs, mag_err : see
-        :func:`kepler_log_likely_photometry`
-    pi_s, pi_l, parallax_vectors, gamma, n_outline, gp_params, fixed_jitter :
-        optional
-        Parallax, limb darkening and the GP path.
-    k_contour : int or None, optional
-        Contour-tier epochs (static); ``None`` integrates every epoch.
-
-    Returns
-    -------
-    lnL : float
-        Summed photometric log-likelihood.
-    """
-    from bagle.jax.fsbl import fsbl_sky_tracks
-    from bagle.jax.fsbl_contour import fsbl_mag_centroid
-    from bagle.jax_physics import (
-        gaussian_log_likelihood_sum,
-        pspl_photometry_from_amp,
-    )
-
-    # Sky tracks with thetaE = 1000 mas: numbers are Einstein radii.
-    x_s, x_l1, x_l2 = fsbl_sky_tracks(
-        t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2,
-        parallax_vectors=parallax_vectors, piS=pi_s, piL=pi_l)
-
-    # Host phot-only: source stays in the CoM frame; lenses are recentered.
-    origin = 0.5 * (x_l1 + x_l2)
-    zeta = x_s[:, 0] + 1j * x_s[:, 1]
-    z1 = (x_l1[:, 0] - origin[:, 0]) + 1j * (x_l1[:, 1] - origin[:, 1])
-    z2 = (x_l2[:, 0] - origin[:, 0]) + 1j * (x_l2[:, 1] - origin[:, 1])
-    amp, _cent = fsbl_mag_centroid(
-        zeta, rho, z1, z2, m1, m2, gamma=gamma, n_outline=n_outline,
-        k_contour=k_contour)
-    mag_model = pspl_photometry_from_amp(amp, mag_src, b_sff)
-
-    if gp_params is None:
-        return gaussian_log_likelihood_sum(mag_model, mag_obs, mag_err)
-
-    from bagle.jax.gp import gp_log_likely_photometry
-
-    return gp_log_likely_photometry(
-        t, mag_obs, mag_err, mag_model, gp_params, fixed_jitter=fixed_jitter)
-
-
 def kepler_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
                                  parallax_vectors=None, gp_params=None,
                                  fixed_jitter=True, n_outline=None,
@@ -529,18 +472,6 @@ def kepler_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
             mag_src, b_sff, mag_obs, mag_err,
             parallax_vectors=parallax_vectors, piS=pi_s, piL=pi_l,
             gp_params=gp_params, fixed_jitter=fixed_jitter)
-
-    # Phot-only FSBL. The host contour leaves the source in the CoM
-    # frame and recenters only the lenses (``_contour_frame`` skips the
-    # shift when ``astrometryFlag`` is false). PhotAstrom does shift the
-    # source, which ``fsbl_log_likely_photometry_tracks`` already does.
-    if 'v_para' in p:
-        return _phot_only_fsbl_lnl(
-            t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2, m1, m2,
-            rho, mag_src, b_sff, mag_obs, mag_err, pi_s, pi_l,
-            parallax_vectors=parallax_vectors, gamma=_gamma_of(p),
-            n_outline=n_outline, gp_params=gp_params,
-            fixed_jitter=fixed_jitter, k_contour=k_contour)
 
     from bagle.jax.fsbl import fsbl_log_likely_photometry_tracks
 
