@@ -5,9 +5,12 @@ Every class is reduced to the geometric-midpoint Param1 geometry, then
 evaluated with the existing point-source or finite-source kernel. Linear
 and accelerated secondary motion uses the per-epoch lens offsets.
 """
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.psbl_frames')
+
 import jax.numpy as jnp
 
-from bagle.jax.geometry import (
+from bagle.kernels.geometry import (
     _DAYS_PER_YEAR,
     _EINSTEIN_M_PER_MSUN,
     _KAPPA_MAS_MSUN,
@@ -16,7 +19,7 @@ from bagle.jax.geometry import (
     _RAD_TO_MAS,
     derive_psbl_photastrom_param1,
 )
-from bagle.jax_physics import (
+from bagle.kernels.jax_physics import (
     orbiting_lens_offsets,
     psbl_log_likely_astrometry,
     psbl_log_likely_photometry,
@@ -297,7 +300,7 @@ class _PSBLFrameLnL:
 
         # Finite source: radiusS is arcsec on the phot+astrom classes.
         if 'radiusS' in p:
-            from bagle.jax.fsbl import (
+            from bagle.kernels.fsbl_jax import (
                 fsbl_log_likely_photometry,
                 fsbl_log_likely_photometry_tracks,
             )
@@ -362,7 +365,7 @@ class _PSBLFrameLnL:
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -379,7 +382,7 @@ class _PSBLFrameLnL:
         x2 = x_l2 if off2 is None else off2
 
         if 'radiusS' in p:
-            from bagle.jax.fsbl import fsbl_log_likely_astrometry
+            from bagle.kernels.fsbl_jax import fsbl_log_likely_astrometry
 
             rho = p['radiusS'] * 1e3 / theta
             return fsbl_log_likely_astrometry(

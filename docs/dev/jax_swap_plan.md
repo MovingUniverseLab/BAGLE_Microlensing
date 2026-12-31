@@ -42,7 +42,7 @@ search for the quoted code if a line number no longer matches.
 
 - **Do not edit `src/bagle/model.py` or `src/bagle/model_fitter.py`.** They are the
   frozen reference. All changes go into `src/bagle/model_jax.py`,
-  `src/bagle/model_fitter_jax.py`, `src/bagle/jax_physics.py`, `src/bagle/jax/`, and
+  `src/bagle/model_fitter_jax.py`, `src/bagle/kernels/`, and
   `tests/`.
 - **Do not change how priors work and do not change any prior values.** This includes
   the `make_*_gen` function signatures, `make_default_priors`, the `default_priors`
@@ -112,7 +112,7 @@ search for the quoted code if a line number no longer matches.
   this document says a class "has a JAX likelihood," it means those class methods
   exist and are the right ones for that class.
 - **Kernel:** a JIT-compiled numerical function in `jax_physics.py` or `src/bagle/jax/`
-  that the traced path calls (for example `fspl_images_amps` in `jax/fspl.py`).
+  that the traced path calls (for example `fspl_images_amps` in `kernels/fspl_jax.py`).
 - **Forward parity:** `model.py` and `model_jax.py` instances built from the same
   parameters give the same `get_photometry`, `get_astrometry`, and
   `get_amplification` values.
@@ -290,7 +290,7 @@ and it does not define its own `jax_log_likely_photometry`, so it inherits the
 point-source BSPL method. The photometry+astrometry mixin `BFSPL_PhotAstromParam1`
 (`model_jax.py:39236`) does it correctly: its `jax_log_likely_photometry` (around
 `model_jax.py:39380-39425`) calls `bfspl_log_likely_photometry` from
-`jax/bfs.py:297` with the source radii, limb-darkening coefficients, and `n_outline`.
+`kernels/bfs.py:297` with the source radii, limb-darkening coefficients, and `n_outline`.
 
 **Problem.** For the four BFSPL photometry-only classes, the traced likelihood ignores
 the source radii and limb darkening. With source radius rho = 0.05 the implied
@@ -331,7 +331,7 @@ kernel variance is `S0 * omega0 * Q`. The traced path uses tinygp and builds the
 term with `sigma = sqrt(S0)`:
 
 ```python
-# jax/gp.py:91-92 and again at jax/gp.py:117-119
+# kernels/gp.py:91-92 and again at kernels/gp.py:117-119
 kernel = qk.Matern32(scale=rho, sigma=sigma) + qk.SHO(
     omega=omega0, quality=_GP_QUALITY, sigma=jnp.sqrt(S0)
 )
@@ -349,7 +349,7 @@ PSBL, and BSPL GP families (see the GP rows in Appendix A). In the audit, 10 of 
 ran and showed the 3.16 shift; 17 others failed earlier with W3b, and 4 `RefPar` GP
 classes could not be built by the test fixtures.
 
-**Change.** In both places in `jax/gp.py` (the kernel built from a model and
+**Change.** In both places in `kernels/gp.py` (the kernel built from a model and
 `build_gp_kernel_from_params`), set the SHO amplitude to
 `sigma=jnp.sqrt(S0 * omega0 * _GP_QUALITY)`. Confirm against the celerite term used
 by `model_jax.py` (search for `SHOTerm`) that `_GP_QUALITY` is the same `Q` and that
@@ -381,7 +381,7 @@ for key in ('gp_log_sigma', 'gp_log_rho', 'gp_rho',
             'gp_log_jit_sigma'):
 ```
 
-and `build_gp_kernel_from_params` (`jax/gp.py:106`) then reads
+and `build_gp_kernel_from_params` (`kernels/gp.py:106`) then reads
 `gp_params["gp_log_S0"]`.
 
 **Problem.** For these classes `gp_log_S0` is never in the dictionary, so the traced
@@ -403,7 +403,7 @@ their likelihoods).
   `__init__` methods (check each class's conversion in `model_jax.py`; do not
   guess).
 - Check that `gp_rho` (used instead of `gp_log_rho` by these classes) already flows
-  through; the existing code handles it at `jax/gp.py:108-111`.
+  through; the existing code handles it at `kernels/gp.py:108-111`.
 
 **Tests.** `test_gp_alt_s0_names_traced_matches_host[<class>]` for one class using
 `gp_log_omega04_S0` and one using `gp_log_omega0_S0`, asserting no exception and
@@ -517,9 +517,9 @@ string `bagle.jax_model` does not appear in `model_jax.py`.
 
 - [x] Item 1.9 done.
 
-**Background and problem.** `jax/bspl.py:227` defines `bspl_astrometry_from_model`,
+**Background and problem.** `kernels/bspl.py:227` defines `bspl_astrometry_from_model`,
 which only returns `None` ("use numpy path until full BSPL astrometry port"), and
-`build_bspl_joint_loglik` (`jax/bspl.py:231`) is not called by the fitter.
+`build_bspl_joint_loglik` (`kernels/bspl.py:231`) is not called by the fitter.
 
 **Change.** Delete both functions if nothing calls them (search the repository and the
 tests). If Step 7's BSPL PhotAstrom work needs them, leave a one-line comment pointing
@@ -615,7 +615,7 @@ not in `fixed_param_names`. So today the host path runs at 50 and the traced pat
 
 **Efficiency check (done 2026-11-15).** Passing `n_outline` as a static Python `int`
 is safe: the kernels already declare it static (`@partial(jax.jit,
-static_argnames=("n_outline", "n_ld"))` at `jax/fspl.py:322` and `jax/fspl.py:386`), it
+static_argnames=("n_outline", "n_ld"))` at `kernels/fspl_jax.py:322` and `kernels/fspl_jax.py:386`), it
 is fixed for a whole fit, so there is one compile per fit and no retracing. Per call,
 50 points is 4 to 9 times faster than 400. Accuracy of the JAX kernel at 50 points is
 about 5e-5 mag in photometry and about 9e-3 thetaE in the centroid; at 100 points it is

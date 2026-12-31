@@ -12,7 +12,7 @@ the centre of mass, ``m1 = 1/(1+q)`` at ``x = -s q/(1+q)``,
 ``m2 = q/(1+q)`` at ``x = +s/(1+q)``. All coordinates are complex
 ``East + i North`` in Einstein radii.
 
-Limb darkening reuses :func:`bagle.fspl_contour.ld_images_amps` with a
+Limb darkening reuses :func:`bagle.kernels.fspl.ld_images_amps` with a
 uniform-disk callable bound to this integrator. The radial integral over
 nested disks is split at the radii where a circle about the source centre
 touches the caustic (the magnification has a derivative jump there), and
@@ -24,8 +24,8 @@ from itertools import permutations
 
 import numpy as np
 
-from bagle import fspl_contour
-from bagle import psbl
+from bagle.kernels import fspl
+from bagle.kernels import psbl
 
 # Floor on |J| and lens-equation residuals so derivatives stay finite.
 _EPS = 1e-15
@@ -45,7 +45,7 @@ _N_LD = 8
 _N_BRK = 2
 _N_PHI = 512
 
-# Limb seeding before refinement (same values as bagle.jax.fsbl_contour; see
+# Limb seeding before refinement (same values as bagle.kernels.fsbl_jax; see
 # docs/dev/finite_source_kernels.md): crossing slots, geometric nodes per
 # side of a crossing and their ratio, Newton steps on the Hermite caustic
 # segment, and lens-centred samples per singular point.
@@ -311,7 +311,7 @@ def _chord_area_moments(z_start, z_end, dz_start=0j, dz_end=0j, wp_start=0.0,
     ``dth = |z_end - z_start| / sqrt(|x'_start . x'_end|)`` (capped at the
     sample step), and the correction is ``(dth^3 / 24) [f(end) - f(start)]``
     with the same per-image terms ``f`` as the regular parabolic correction.
-    The traced kernel (:mod:`bagle.jax.fsbl_contour`) uses the same formula.
+    The traced kernel (:mod:`bagle.kernels.fsbl_jax`) uses the same formula.
 
     Parameters
     ----------
@@ -762,7 +762,7 @@ def caustic_crossings(zeta_c, rho, caustic, n_cross=_N_CROSS,
     The limb circle is intersected with the caustic polyline; each crossing
     is refined by Newton steps on the cubic Hermite caustic segment (no
     lens-equation solves). Twin of
-    :func:`bagle.jax.fsbl_contour._caustic_crossings`.
+    :func:`bagle.kernels.fsbl_jax._caustic_crossings`.
 
     Parameters
     ----------
@@ -820,7 +820,7 @@ def seed_limb_angles(zeta_c, rho, z1, z2, m1, m2, caustic, n_init=64):
     caustic crossing gets ``_N_GRADE`` nodes per side at offsets
     ``h r^k`` (``h`` the uniform step); each singular point
     (:func:`singular_points`) gets ``_N_SING`` lens-centred angles. Twin of
-    :func:`bagle.jax.fsbl_contour._seed_angles` (which fills unused crossing
+    :func:`bagle.kernels.fsbl_jax._seed_angles` (which fills unused crossing
     slots with spare nodes to keep static shapes).
 
     Parameters
@@ -1206,7 +1206,7 @@ def ld_images_amps(zeta_c, rho, gamma, s, q, n_ld=_N_LD, n_init=64, tol=1e-4,
     Linear (Gamma-law) limb-darkened FSBL magnification and centroid.
 
     The magnified flux is a weighted sum over nested uniform disks (see
-    :func:`bagle.fspl_contour.ld_images_amps`). The radial nodes are split
+    :func:`bagle.kernels.fspl.ld_images_amps`). The radial nodes are split
     where circles around the source centre touch the caustics
     (:func:`ld_break_nodes`), so each radial interval is smooth.
 
@@ -1257,7 +1257,7 @@ def ld_images_amps(zeta_c, rho, gamma, s, q, n_ld=_N_LD, n_init=64, tol=1e-4,
         z2_r = np.repeat(z2_arr, n_disk)
         m1_r = np.repeat(m1_arr, n_disk)
         m2_r = np.repeat(m2_arr, n_disk)
-        # fspl_contour.ld_images_amps expects (N, 2, 2) images and (N, 2) amps.
+        # fspl.ld_images_amps expects (N, 2, 2) images and (N, 2) amps.
         img, amp = adaptive_limb_images_amps(
             zeta_rows, rho_rows, s, q, n_init=n_init, tol=tol,
             max_pts=max_pts, z1=z1_r, z2=z2_r, m1=m1_r, m2=m2_r)
@@ -1296,7 +1296,7 @@ def ld_images_amps(zeta_c, rho, gamma, s, q, n_ld=_N_LD, n_init=64, tol=1e-4,
     # The empty second image slot gives a discarded 0/0 centroid.
     nodes = ld_break_nodes(r_tan, rho, n_ld=n_ld, n_brk=n_brk)
     with np.errstate(invalid='ignore', divide='ignore'):
-        images2, amps2 = fspl_contour.ld_images_amps(
+        images2, amps2 = fspl.ld_images_amps(
             zeta_c, rho, gamma, disk_images_amps, n_ld=n_ld,
             radius_nodes=nodes)
 

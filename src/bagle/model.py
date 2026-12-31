@@ -517,10 +517,10 @@ import copy
 from bagle import frame_convert as fc
 from bagle.binary_frames import (BinaryFramesMixin, KeplerianFrame,
                                  clear_lazy_frames)
-from bagle import fspl_contour
+from bagle.kernels import fspl
 from bagle import orbits as orbits
 from bagle import parallax
-from bagle import psbl
+from bagle.kernels import psbl
 from abc import ABC
 
 
@@ -27038,8 +27038,8 @@ class FSPL(PSPL):
 
     # Limb-darkening remainder disks per side of the limb-crossing kink
     # (2 * ld_n_nodes + 1 limb sums per epoch); see
-    # bagle.fspl_contour.green_ld_images_amps.
-    ld_n_nodes = fspl_contour.LD_N_REM
+    # bagle.kernels.fspl.green_ld_images_amps.
+    ld_n_nodes = fspl.LD_N_REM
 
     def limb_gamma(self, filt_idx=0):
         """
@@ -27087,10 +27087,10 @@ class FSPL(PSPL):
 
         # Uniform source: one disk per epoch.
         if gamma == 0:
-            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
+            return fspl.green_limb_images_amps(zeta_c, rho, n_nodes)
 
         # Linear limb darkening: brightness-weighted sum over nested disks.
-        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+        return fspl.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
                                                  n_rem=self.ld_n_nodes)
 
     def get_all_arrays_CI(self, t, filt_idx=0):
@@ -27120,7 +27120,7 @@ class FSPL(PSPL):
         Notes
         -----
         Each uniform disk is integrated with the source-plane limb integral
-        of :func:`bagle.fspl_contour.green_limb_images_amps` on
+        of :func:`bagle.kernels.fspl.green_limb_images_amps` on
         ``n_outline`` fixed limb nodes (the elliptic-integral subtraction
         makes the remainder smooth, so no adaptive mesh is needed).
         Per-image values use the branch split: light outside (+) and
@@ -27134,7 +27134,7 @@ class FSPL(PSPL):
         zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
 
         # Uniform disks integrated on n_outline fixed limb nodes.
-        n_nodes = fspl_contour.limb_node_count(getattr(self, 'n_outline', None))
+        n_nodes = fspl.limb_node_count(getattr(self, 'n_outline', None))
 
         # Lens-relative images (Einstein radii) and branch magnifications.
         images, amps = self.fspl_disk_images_amps(
@@ -28576,9 +28576,9 @@ class FSPL_Limb(FSPL):
     (Yoo et al. 2004), which conserves the total source flux for any
     :math:`\\Gamma`. The equivalent central-intensity coefficient is
     :math:`u = 3\\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``); see
-    :func:`bagle.fspl_contour.gamma_to_u`. Images, magnifications and
+    :func:`bagle.kernels.fspl.gamma_to_u`. Images, magnifications and
     centroids are integrated over nested uniform disks
-    (:func:`bagle.fspl_contour.ld_images_amps`).
+    (:func:`bagle.kernels.fspl.ld_images_amps`).
     """
 
     def limb_gamma(self, filt_idx=0):
@@ -28974,15 +28974,15 @@ class BFSPL(PSPL):
     Binary Finite-Source, Point-Lens models.
 
     Each source is integrated with the point-lens limb-integral kernel in
-    :mod:`bagle.fspl_contour` (optional linear limb darkening via nested
+    :mod:`bagle.kernels.fspl` (optional linear limb darkening via nested
     disks). Photometry and astrometry are the
     flux-weighted sum of the two sources.
     """
 
     # Limb-darkening remainder disks per side of the limb-crossing kink
     # (2 * ld_n_nodes + 1 limb sums per epoch); see
-    # bagle.fspl_contour.green_ld_images_amps.
-    ld_n_nodes = fspl_contour.LD_N_REM
+    # bagle.kernels.fspl.green_ld_images_amps.
+    ld_n_nodes = fspl.LD_N_REM
 
     def limb_gamma_pri(self, filt_idx=0):
         """
@@ -29084,10 +29084,10 @@ class BFSPL(PSPL):
         """
         # Uniform source: one disk per epoch.
         if gamma == 0:
-            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
+            return fspl.green_limb_images_amps(zeta_c, rho, n_nodes)
 
         # Linear limb darkening: brightness-weighted sum over nested disks.
-        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+        return fspl.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
                                                  n_rem=self.ld_n_nodes)
 
     def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline):
@@ -29120,7 +29120,7 @@ class BFSPL(PSPL):
         Image centroids and amplifications for both finite sources.
 
         Each source uses the point-lens limb-integral kernel
-        (:func:`bagle.fspl_contour.green_limb_images_amps`) on that source's
+        (:func:`bagle.kernels.fspl.green_limb_images_amps`) on that source's
         ``n_outline`` limb nodes. Limb darkening (when
         :meth:`limb_gamma_pri` / :meth:`limb_gamma_sec` are non-zero) sums
         nested uniform disks.
@@ -29713,7 +29713,7 @@ class BFSPL_Limb(BFSPL):
 
     Each source has its own per-filter coefficient ``gamma_pri`` /
     ``gamma_sec``. Magnifications and centroids follow
-    :func:`bagle.fspl_contour.ld_images_amps` for each source.
+    :func:`bagle.kernels.fspl.ld_images_amps` for each source.
     """
 
     def limb_gamma_pri(self, filt_idx=0):

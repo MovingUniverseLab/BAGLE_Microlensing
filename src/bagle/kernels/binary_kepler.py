@@ -10,11 +10,14 @@ Einstein radius.
 """
 from __future__ import annotations
 
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.binary_kepler')
+
 import jax.numpy as jnp
 
-from bagle.jax.geometry import _KEPLER_P_DAYS, _KAPPA_MAS_MSUN
-from bagle.jax.orbits import oal2xy
-from bagle.jax_physics import (
+from bagle.kernels.geometry import _KEPLER_P_DAYS, _KAPPA_MAS_MSUN
+from bagle.kernels.orbits import oal2xy
+from bagle.kernels.jax_physics import (
     _DAYS_PER_YEAR,
     _EINSTEIN_M_PER_MSUN,
     _PC_M,
@@ -47,7 +50,7 @@ def _elements_from_state(t0, r_enz, v_enz, a_rel):
     Returns
     -------
     e, i_deg, big_omega_deg, omega_pri_deg, p_days, tp : float
-        Elements for :func:`bagle.jax.orbits.oal2xy`.
+        Elements for :func:`bagle.kernels.orbits.oal2xy`.
     """
     # Thiele-Innes order is North, East, line of sight.
     r = jnp.stack([r_enz[1], r_enz[0], r_enz[2]])
@@ -135,7 +138,7 @@ def _point_offset(t_in, omega, big_omega, incl, ecc, period, tp,
     t_in : float
         Epoch (MJD).
     omega, big_omega, incl, ecc, period, tp, aleph, aleph_sec : float
-        :func:`bagle.jax.orbits.oal2xy` elements. ``aleph`` units are the
+        :func:`bagle.kernels.orbits.oal2xy` elements. ``aleph`` units are the
         caller's (arcsec or Einstein radii).
     which : {'com', 'prim', 'mid'}
         Reference point.
@@ -437,7 +440,7 @@ def _phot_only_fsbl_lnl(t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2,
     Parameters
     ----------
     t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2, m1, m2 : see
-        :func:`bagle.jax.fsbl.fsbl_sky_tracks`
+        :func:`bagle.kernels.fsbl_jax.fsbl_sky_tracks`
         ``theta`` is 1000 mas, so the returned positions are Einstein radii.
     rho, mag_src, b_sff, mag_obs, mag_err : see
         :func:`kepler_log_likely_photometry`
@@ -452,9 +455,9 @@ def _phot_only_fsbl_lnl(t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2,
     lnL : float
         Summed photometric log-likelihood.
     """
-    from bagle.jax.fsbl import fsbl_sky_tracks
-    from bagle.jax.fsbl_contour import fsbl_mag_centroid
-    from bagle.jax_physics import (
+    from bagle.kernels.fsbl_jax import fsbl_sky_tracks
+    from bagle.kernels.fsbl_jax import fsbl_mag_centroid
+    from bagle.kernels.jax_physics import (
         gaussian_log_likelihood_sum,
         pspl_photometry_from_amp,
     )
@@ -477,7 +480,7 @@ def _phot_only_fsbl_lnl(t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2,
     if gp_params is None:
         return gaussian_log_likelihood_sum(mag_model, mag_obs, mag_err)
 
-    from bagle.jax.gp import gp_log_likely_photometry
+    from bagle.kernels.gp import gp_log_likely_photometry
 
     return gp_log_likely_photometry(
         t, mag_obs, mag_err, mag_model, gp_params, fixed_jitter=fixed_jitter)
@@ -542,7 +545,7 @@ def kepler_log_likely_photometry(p, t, mag_obs, mag_err, b_sff, mag_src,
             n_outline=n_outline, gp_params=gp_params,
             fixed_jitter=fixed_jitter, k_contour=k_contour)
 
-    from bagle.jax.fsbl import fsbl_log_likely_photometry_tracks
+    from bagle.kernels.fsbl_jax import fsbl_log_likely_photometry_tracks
 
     return fsbl_log_likely_photometry_tracks(
         t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2, m1, m2, rho,
@@ -576,7 +579,7 @@ def kepler_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err,
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -593,7 +596,7 @@ def kepler_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err,
             dmag_Lp_Ls=dmag_Lp_Ls, parallax_vectors=parallax_vectors,
             piS=pi_s, piL=pi_l, scan_angle=scan_angle)
 
-    from bagle.jax.fsbl import fsbl_log_likely_astrometry
+    from bagle.kernels.fsbl_jax import fsbl_log_likely_astrometry
 
     return fsbl_log_likely_astrometry(
         t, t0, x_s0, x_l0, mu_s, mu_l, theta, off1, off2, m1, m2, rho,
@@ -667,7 +670,7 @@ class _KeplerBinaryLnL:
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------

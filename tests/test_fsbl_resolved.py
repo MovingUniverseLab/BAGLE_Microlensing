@@ -13,10 +13,10 @@ import pytest
 
 pytest.importorskip("jax")
 
-from bagle import fsbl_contour
-from bagle import fsbl_resolved
-from bagle import fspl_contour
-from bagle import jax_physics
+from bagle.kernels import fsbl as fsbl_np
+from bagle.kernels import fsbl_resolved
+from bagle.kernels import fspl as fspl_np
+from bagle.kernels import jax_physics
 from bagle import model_jax as m_jx
 
 # Caustic-crossing equal-mass binary (as in tests/test_fsbl_outline.py).
@@ -26,7 +26,7 @@ CAUSTIC_ARGS = (0.5, 0.5, 57000.0, 1e-4, [0.0], [0.0], 0.02, 0.0, 0.0, 5.0,
 
 def _lens(s, q, n):
     """Lens positions repeated for ``n`` epochs and the mass fractions."""
-    z1, z2, m1, m2 = fsbl_contour.lens_positions_cm(s, q)
+    z1, z2, m1, m2 = fsbl_np.lens_positions_cm(s, q)
 
     return np.full(n, complex(z1)), np.full(n, complex(z2)), m1, m2
 
@@ -47,7 +47,7 @@ def test_tiny_q_matches_fspl_branch_split():
         zeta_c, rho, z1, z2, m1, m2, tol=1e-7, max_pts=8192)
 
     # FSPL of the primary alone (Einstein radius sqrt(m1)).
-    _img, amp_ref = fspl_contour.green_limb_images_amps(
+    _img, amp_ref = fspl_np.green_limb_images_amps(
         u * np.exp(0.6j) / np.sqrt(m1), rho / np.sqrt(m1), 64)
 
     np.testing.assert_allclose(amps[:, :2], amp_ref, rtol=2e-6)
@@ -64,7 +64,7 @@ def test_sum_rules_on_caustic_track():
 
     amps, pos, _parity, _outl = fsbl_resolved.resolved_limb_images(
         track, rho, z1, z2, m1, m2, tol=1e-7, max_pts=8192)
-    cen, amp_tot = fsbl_contour.adaptive_limb_images_amps(
+    cen, amp_tot = fsbl_np.adaptive_limb_images_amps(
         track, rho, s, q, n_init=64, tol=1e-7, max_pts=8192)
 
     # Totals from the per-image values.
@@ -88,7 +88,7 @@ def test_limb_darkened_sum_rule():
 
     amps, pos, _parity, _outl = fsbl_resolved.resolved_limb_images(
         track, rho, z1, z2, m1, m2, tol=1e-6, max_pts=4096, gamma=gamma)
-    cen, amp_tot = fsbl_contour.ld_images_amps(
+    cen, amp_tot = fsbl_np.ld_images_amps(
         track, rho, gamma, s, q, tol=1e-6, max_pts=4096)
 
     a_sum = np.nansum(amps, axis=1)

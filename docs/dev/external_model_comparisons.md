@@ -6,8 +6,8 @@
 This is a pytest coverage audit. A cell is **Yes** only when an active test
 builds that variant's model class and compares it to the external code.
 `bagle.model` is the NumPy variant. `bagle.model_jax` is the JAX variant.
-A skipped test is not coverage. A comparison of a kernel (`bagle.jax.fspl`,
-`bagle.jax.fsbl_contour`, `bagle.fsbl_contour`) is not a model-class
+A skipped test is not coverage. A comparison of a kernel (`bagle.kernels.fspl_jax`,
+`bagle.kernels.fsbl_jax`, `bagle.kernels.fsbl`) is not a model-class
 comparison and is called out in the notes.
 
 FSBL and BFSBL have no classes in `model.py`. GP classes have no comparison
@@ -77,7 +77,7 @@ exists in `model.py` and has no NumPy VBM test.
   `test_fspl_limb_jax_likelihood_vs_njx` compares the traced JAX
   likelihood to the NumPy forward model, not to VBM.
 - `tests/test_fsbl_vs_vbm.py` compares the NumPy contour module
-  `bagle.fsbl_contour` to VBM `BinaryMag2` (point source, finite source,
+  `bagle.kernels.fsbl` to VBM `BinaryMag2` (point source, finite source,
   off-caustic, limb darkening). There is no `model.FSBL_*` class.
   `test_bfspl_matches_two_fspl_sources` is an internal BAGLE check, not
   a VBM comparison.

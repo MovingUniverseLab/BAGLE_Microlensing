@@ -7,7 +7,7 @@ elliptic integrals (fixed arithmetic-geometric mean), and the smooth
 remainder is summed on fixed limb nodes. Every step is fixed arithmetic at
 fixed nodes, so JAX autodiff gives exact derivatives. Per-image values use
 the branch split (light outside / inside the Einstein ring). The NumPy twin
-is :func:`bagle.fspl_contour.green_limb_images_amps`; the derivation and
+is :func:`bagle.kernels.fspl.green_limb_images_amps`; the derivation and
 measurements are in ``docs/dev/finite_source_kernels.md``.
 
 Traced ``fspl_log_likely_*`` helpers support the parameter-class wiring;
@@ -17,11 +17,14 @@ from __future__ import annotations
 
 from functools import partial
 
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.fspl_jax')
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from bagle.fspl_contour import (
+from bagle.kernels.fspl import (
     AM1_FLOOR,
     K_MAX,
     K_SERIES,
@@ -30,7 +33,7 @@ from bagle.fspl_contour import (
     R2_FLOOR,
     limb_node_count,
 )
-from bagle.jax_physics import (
+from bagle.kernels.jax_physics import (
     gaussian_astrometry_log_likelihood_sum,
     gaussian_log_likelihood_sum,
     lens_flux_for_astrometry_jax,
@@ -44,7 +47,7 @@ def _ellip_ke_agm(k, n_iter=10):
     """
     Complete elliptic integrals K(k), E(k) and E - (1 - k^2) K by the AGM.
 
-    JAX twin of :func:`bagle.fspl_contour.ellip_ke_agm` (modulus ``k``, not
+    JAX twin of :func:`bagle.kernels.fspl.ellip_ke_agm` (modulus ``k``, not
     ``m = k^2``); see there for the cancellation-free ``D``. The fixed
     iteration count keeps shapes static and makes the result exactly
     differentiable.
@@ -87,7 +90,7 @@ def _disk_closed_moments(zeta_c, rho):
     """
     Closed-form (elliptic-integral) parts of the uniform-disk moments.
 
-    JAX twin of :func:`bagle.fspl_contour.disk_closed_moments`.
+    JAX twin of :func:`bagle.kernels.fspl.disk_closed_moments`.
 
     Parameters
     ----------
@@ -145,7 +148,7 @@ def _disk_remainder_moments(zeta_c, rho, n_nodes):
     """
     Smooth limb-sum parts of the uniform-disk flux and first moment.
 
-    JAX twin of :func:`bagle.fspl_contour.disk_remainder_moments`.
+    JAX twin of :func:`bagle.kernels.fspl.disk_remainder_moments`.
 
     Parameters
     ----------
@@ -193,7 +196,7 @@ def _disk_moments(zeta_c, rho, n_nodes):
     """
     Magnified flux and image moments of uniform disks by a limb integral.
 
-    JAX twin of :func:`bagle.fspl_contour.limb_disk_moments`; see there and
+    JAX twin of :func:`bagle.kernels.fspl.limb_disk_moments`; see there and
     ``docs/dev/finite_source_kernels.md`` (section 2) for the method.
 
     Parameters
@@ -225,7 +228,7 @@ def _disk_images_amps(zeta_c, rho, n_nodes):
     """
     Uniform-disk branch-split images and magnifications.
 
-    JAX twin of :func:`bagle.fspl_contour.green_limb_images_amps`. The plus
+    JAX twin of :func:`bagle.kernels.fspl.green_limb_images_amps`. The plus
     (minus) branch is the light outside (inside) the Einstein ring:
     ``A_+- = (A +- 1) / 2`` and ``X_+- = (N +- M) / (pi rho^2 (A +- 1))``.
 
@@ -255,7 +258,7 @@ def _branch_images_amps(flux, mom_sum, mom_diff, zeta_c, rho):
     """
     Branch-split image positions and magnifications from disk moments.
 
-    JAX twin of :func:`bagle.fspl_contour.branch_images_amps`.
+    JAX twin of :func:`bagle.kernels.fspl.branch_images_amps`.
 
     Parameters
     ----------
@@ -307,7 +310,7 @@ def _ld_radius_nodes(u_amp, rho, n_ld):
     """
     Graded Gauss-Legendre nodes in ``s`` for linear limb darkening.
 
-    JAX port of :func:`bagle.fspl_contour.ld_radius_nodes` (same nodes).
+    JAX port of :func:`bagle.kernels.fspl.ld_radius_nodes` (same nodes).
 
     Parameters
     ----------
@@ -347,7 +350,7 @@ def _ld_remainder_nodes(u_amp, rho, n_rem):
     """
     Limb-darkening nodes in ``s`` for the smooth remainder of the disk sums.
 
-    JAX port of :func:`bagle.fspl_contour.ld_remainder_nodes` (same nodes):
+    JAX port of :func:`bagle.kernels.fspl.ld_remainder_nodes` (same nodes):
     Gauss-Legendre on each side of the kink with the lens inside the source,
     Gauss-Jacobi in ``t = s^2`` with it outside.
 
@@ -393,7 +396,7 @@ def _ld_disk_moments(zeta_c, rho, gamma, n_nodes, n_rem):
     """
     Brightness-weighted (linear limb darkening) disk moments.
 
-    JAX twin of the sums in :func:`bagle.fspl_contour.green_ld_images_amps`:
+    JAX twin of the sums in :func:`bagle.kernels.fspl.green_ld_images_amps`:
     the closed-form parts on ``LD_N_DENSE`` graded nodes per side of the
     kink, the smooth limb-sum remainders on ``2 n_rem`` disks.
 
@@ -469,7 +472,7 @@ def fspl_images_amps(u, rho, n_outline, gamma=None, n_ld=LD_N_REM):
         Linear limb-darkening coefficient (Gamma convention). ``None`` is a
         uniform source (one disk per epoch); otherwise the images and
         amplifications are brightness-weighted sums over nested disks, as
-        in :func:`bagle.fspl_contour.green_ld_images_amps` (``2 n_ld + 1``
+        in :func:`bagle.kernels.fspl.green_ld_images_amps` (``2 n_ld + 1``
         limb sums per epoch).
     n_ld : int, optional
         Remainder disks per side of the limb-crossing kink (JIT static).
@@ -596,7 +599,7 @@ def fspl_magnification_from_trajectory(
     n_outline : int
         Static limb sample count.
     parallax_vectors, piE_E, piE_N : optional
-        Passed through to :func:`bagle.jax_physics.pspl_u`.
+        Passed through to :func:`bagle.kernels.jax_physics.pspl_u`.
     gamma : float or None, optional
         Linear limb-darkening coefficient; ``None`` for a uniform source.
     n_ld : int, optional
@@ -642,9 +645,9 @@ def static_n_outline(*values):
     """
     Number of limb nodes used by the traced FSPL and BFSPL likelihoods.
 
-    Same rule as the host paths, :func:`bagle.fspl_contour.limb_node_count`:
+    Same rule as the host paths, :func:`bagle.kernels.fspl.limb_node_count`:
     ``None`` and ``False`` are skipped, the default is
-    :data:`bagle.fspl_contour.DEFAULT_N_NODES`, and the largest of several
+    :data:`bagle.kernels.fspl.DEFAULT_N_NODES`, and the largest of several
     counts is used (BFSPL primary and secondary share one static compile).
 
     Parameters
@@ -941,7 +944,7 @@ def fspl_log_likely_photometry(
     if gp_params is None:
         lnL = gaussian_log_likelihood_sum(mag_model, mag_obs, mag_err)
     else:
-        from bagle.jax.gp import gp_log_likely_photometry
+        from bagle.kernels.gp import gp_log_likely_photometry
 
         lnL = gp_log_likely_photometry(
             t, mag_obs, mag_err, mag_model, gp_params,
@@ -1054,7 +1057,7 @@ def fspl_log_likely_astrometry(
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------

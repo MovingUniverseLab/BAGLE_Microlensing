@@ -1,15 +1,18 @@
 """BSPL (binary source, point lens) JAX kernels."""
 from __future__ import annotations
 
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.bspl')
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 from astropy import constants as _const
 from astropy import units as _u
 
-import bagle.jax_physics as jax_physics
+import bagle.kernels.jax_physics as jax_physics
 
-from bagle.jax_physics import (
+from bagle.kernels.jax_physics import (
     _fitter_weight,
     _param_index,
     gaussian_astrometry_log_likelihood_sum,
@@ -275,7 +278,7 @@ def _primary_geometry(p, u0_perp=False):
         ``xS0`` is the primary at ``t0`` (arcsec). Proper motions are
         mas/yr. ``thetaE_amp``, ``piS``, and ``piL`` are mas.
     """
-    from bagle.jax.geometry import (
+    from bagle.kernels.geometry import (
         _piE_EN,
         derive_pspl_photastrom_reduced,
     )
@@ -413,7 +416,7 @@ def _sky_tracks(p, t, parallax_vectors, u0_perp=False):
         Einstein radius (mas).
     mag_pri, mag_sec : float
     """
-    from bagle.jax.orbits import oal2xy
+    from bagle.kernels.orbits import oal2xy
 
     t = jnp.asarray(t, dtype=jnp.float64).reshape(-1)
     t0, xS0, xL0, muS, muL, thetaE_amp, piS, piL = _primary_geometry(
@@ -628,7 +631,7 @@ def bspl_photastrom_log_likely_photometry(names, vec, t, mag_obs, mag_err,
     if gp_params is None:
         lnL = gaussian_log_likelihood_sum(mag_model, mag_obs, mag_err)
     else:
-        from bagle.jax.gp import gp_log_likely_photometry
+        from bagle.kernels.gp import gp_log_likely_photometry
 
         lnL = gp_log_likely_photometry(
             t, mag_obs, mag_err, mag_model, gp_params,
@@ -658,7 +661,7 @@ def bspl_photastrom_log_likely_astrometry(names, vec, t, x_obs, y_obs,
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
     u0_perp : bool, optional
         Static flag. ``True`` for the trajectory-relative ``u0_amp``
         sign (Param8); ``False`` (default) for Gould 2004.

@@ -27,8 +27,8 @@ Late fixes
   PSBL and BSBL models no longer lose images for wide binaries and small
   mass ratios. The old solver could drop real images, up to a magnification
   of zero (e.g. near the planet for ``s`` = 10, ``q`` = 1e-4). The new
-  solver (``bagle.psbl``) always keeps 3 or 5 images, agrees with 60-digit
-  arithmetic to 1e-9, and is about 3 times faster. ``root_tol`` no longer
+  solver (``bagle.kernels.psbl``) always keeps 3 or 5 images, agrees with
+  60-digit arithmetic to 1e-9, and is about 3 times faster. ``root_tol`` no longer
   affects the images from these calls.
 * Binary-lens (PSBL, BSBL) root finding rescaled coordinates with values
   from the wrong epochs; each epoch now uses its own scale (``model.py``
@@ -68,13 +68,44 @@ Plotting and documentation
 * Fix: the JAX fitter's ``calc_chi2`` (used by ``summarize_results``)
   raised ``NameError`` for any fit with astrometry since the Gaia port.
 
+Package layout
+--------------
+
+The numerical code behind the model classes moved to the new sub-package
+``bagle.kernels``. The top level now holds only user-facing modules. None of
+the moved modules were in BAGLE 1.x, but scripts written for the development
+branches need new import paths:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Old module
+     - New module
+   * - ``bagle.fspl_contour``
+     - ``bagle.kernels.fspl`` (NumPy)
+   * - ``bagle.fsbl_contour``
+     - ``bagle.kernels.fsbl`` (NumPy); its point-source root solver is in
+       ``bagle.kernels.psbl``
+   * - ``bagle.fsbl_resolved``, ``bagle.jax_physics``
+     - same name in ``bagle.kernels``
+   * - ``bagle.jax.fspl``
+     - ``bagle.kernels.fspl_jax``
+   * - ``bagle.jax.fsbl``, ``bagle.jax.fsbl_contour``
+     - ``bagle.kernels.fsbl_jax`` (merged)
+   * - Other model kernels in ``bagle.jax`` (``bspl``, ``geometry``, ``gp``,
+       ``orbits``, ...)
+     - same name in ``bagle.kernels``
+
+``bagle.jax`` keeps the samplers used by ``model_fitter_jax``. The unused
+module ``bagle.jax.psbl_ast`` is removed.
+
 Packaging
 ---------
 
 * JAX, NumPyro, tinygp, PyMC, PyTensor and ArviZ moved from the required
   dependencies to a new ``jax`` extra (``pip install "bagle[jax]"``).
   ``bagle.model`` and ``bagle.model_fitter`` never needed them. Importing
-  ``bagle.model_jax``, ``bagle.model_fitter_jax``, ``bagle.jax_physics``
+  ``bagle.model_jax``, ``bagle.model_fitter_jax``, ``bagle.kernels.jax_physics``
   or ``bagle.jax`` without them now raises an ``ImportError`` that says
   what to install. The sampler extras (``jaxns``, ``nautilus``,
   ``pocomc``, ``blackjax``) now include ``jax``; new ``all`` extra.
@@ -109,7 +140,7 @@ Kepler solver for near-parabolic orbits
   now a bracketed Newton-Raphson with a bisection fallback, vectorised
   over epochs (also ~5x faster), and raises ``EccAnomalyError`` if it
   does not converge.
-* Fix: the traced JAX solver (``bagle.jax.orbits.eccen_anomaly``) gave an
+* Fix: the traced JAX solver (``bagle.kernels.orbits.eccen_anomaly``) gave an
   eccentric anomaly off by up to pi at some epochs for e >= 0.99, with
   wrong or NaN gradients. It now uses the same bracketed Newton (20 fixed
   iterations) and implicit-function derivatives,
@@ -155,7 +186,7 @@ FSPL limb darkening: split radial quadrature
 
 * Limb-darkened FSPL and BFSPL (``model.py`` and ``model_jax``) integrate
   the closed-form elliptic parts of the nested disks densely and the
-  smooth limb sums on 8 disks (``fspl_contour.green_ld_images_amps``; the
+  smooth limb sums on 8 disks (``kernels.fspl.green_ld_images_amps``; the
   JAX kernel uses the same rule): 9 limb sums per epoch instead of 17,
   ~3.5x faster in JAX, magnification accurate to ~2e-7 for rho <= 0.1.
   ``ld_n_nodes`` now counts limb-sum disks per side of the kink (default
@@ -169,15 +200,15 @@ Removed legacy JAX FSBL kernels
   ``fsbl_magnification_adaptive``, ``magnification_one_static``,
   ``magnification_one_adaptive``, ``images_on_source_limb_static`` /
   ``_adaptive`` and their helpers) and ``bagle.jax.linear_sum_assignment``.
-  All traced FSBL paths use ``bagle.jax.fsbl_contour``.
+  All traced FSBL paths use ``bagle.kernels.fsbl_jax``.
 
 FSBL likelihoods: hexadecapole tier plus top-K contour
 ------------------------------------------------------
 
 * The traced FSBL / BFSBL likelihoods (``model_jax`` ``jax_log_likely_*``,
-  ``bagle.jax.fsbl``, ``bfs``, ``bfsbl``, ``binary_kepler``,
+  ``bagle.kernels.fsbl_jax``, ``bfs``, ``bfsbl``, ``binary_kepler``,
   ``psbl_frames``) take a static ``k_contour``. Every epoch gets the
-  hexadecapole approximation (``jax.fsbl_contour.fsbl_hexadecapole``, 13
+  hexadecapole approximation (``kernels.fsbl_jax.fsbl_hexadecapole``, 13
   point-source solves, with error estimates and image-count and
   caustic-distance guards); the ``k_contour`` epochs with the worst error
   estimates get the contour integral.
@@ -213,7 +244,7 @@ FSBL resolved outputs (branch split)
 * ``FSBL.get_resolved_amplification`` and ``get_resolved_astrometry`` now
   return up to five images per epoch (``[N, 1, 5]`` and ``[N, 1, 5, 2]``)
   with the branch (parity) split, computed on the host
-  (``bagle.fsbl_resolved``) for plotting; previously one combined image.
+  (``bagle.kernels.fsbl_resolved``) for plotting; previously one combined image.
   New ``get_all_arrays_resolved``. ``get_resolved_astrometry_outline`` and
   ``get_resolved_shift_outline`` take ``ordered=True`` for one closed
   outline per image contour. Unresolved photometry and astrometry are
@@ -226,8 +257,8 @@ FSPL kernel: limb integral with exact elliptic subtraction
   ``bagle.model_jax`` (FSPL, FSPL_Limb, BFSPL and their traced likelihoods):
   a source-plane limb integral whose non-smooth part is removed in closed
   form with complete elliptic integrals, on ``n_outline`` fixed limb nodes.
-  NumPy: ``fspl_contour.green_limb_images_amps``; JAX:
-  ``jax.fspl.fspl_images_amps``. Magnification is accurate to ~1e-9 and the
+  NumPy: ``kernels.fspl.green_limb_images_amps``; JAX:
+  ``kernels.fspl_jax.fspl_images_amps``. Magnification is accurate to ~1e-9 and the
   centroid to ~1e-10 thetaE for rho <= 0.1 (was ~1e-4 and up to several
   thetaE), with exact autodiff gradients and no adaptive mesh.
 * **Behavior change, resolved outputs.** Per-image FSPL and BFSPL values now
@@ -239,7 +270,7 @@ FSPL kernel: limb integral with exact elliptic subtraction
 * Removed the adaptive-mesh FSPL host paths ``get_all_arrays_amg``,
   ``get_all_arrays_amg_only`` and ``amg_numpy`` and the ``amg_*`` FSPL /
   BFSPL attributes; every epoch now uses the same kernel. The image-contour
-  integrators in ``bagle.fspl_contour`` remain as test references.
+  integrators in ``bagle.kernels.fspl`` remain as test references.
 * Design, measurements and the implementation plan:
   ``docs/dev/finite_source_kernels.md``.
 

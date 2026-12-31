@@ -1,7 +1,7 @@
 """
 Resolved (per-image) finite-source binary-lens values for plotting.
 
-The host contour integrator (:mod:`bagle.fsbl_contour`) links the images of
+The host contour integrator (:mod:`bagle.kernels.fsbl`) links the images of
 consecutive limb samples into closed image contours. This module keeps track
 of which contour each linked segment belongs to and returns, per epoch, the
 magnification and light-weighted position of each image, plus each image
@@ -28,8 +28,8 @@ from __future__ import annotations
 
 import numpy as np
 
-from bagle import fsbl_contour
-from bagle import psbl
+from bagle.kernels import fsbl
+from bagle.kernels import psbl
 
 # Maximum number of images reported per epoch (a point source has <= 5).
 N_IMG_MAX = 5
@@ -88,7 +88,7 @@ def critical_curve_loops(z1, z2, m1, m2, n_phi=N_PHI_CRIT):
     z = np.linalg.eigvals(comp)
 
     # Tangent dz/dphi = -i e / kappa'(z) at every critical point.
-    kappa_p = fsbl_contour.kappa_prime(z, z1, z2, m1, m2)
+    kappa_p = fsbl.kappa_prime(z, z1, z2, m1, m2)
     zdot = -1j * e[:, None] / kappa_p
 
     # Link each root to the nearest root at the next phase sample.
@@ -264,7 +264,7 @@ def _walk_cycle(start, adjacency):
 
 
 def resolved_images_epoch(zeta_c, rho, theta, z1, z2, m1, m2, loops,
-                          root_tol=fsbl_contour._ROOT_TOL):
+                          root_tol=fsbl._ROOT_TOL):
     """
     Branch-split images of one uniform disk on a given limb sampling.
 
@@ -295,7 +295,7 @@ def resolved_images_epoch(zeta_c, rho, theta, z1, z2, m1, m2, loops,
         One dict per image contour with ``'z'`` (ordered outline vertices)
         and ``'parity'`` (parity of each vertex).
     """
-    z, par, dz, wedge, jac, _n = fsbl_contour._limb_sample_images(
+    z, par, dz, wedge, jac, _n = fsbl._limb_sample_images(
         zeta_c, rho, theta, z1, z2, m1, m2, root_tol)
     n_pts = theta.size
 
@@ -314,7 +314,7 @@ def resolved_images_epoch(zeta_c, rho, theta, z1, z2, m1, m2, loops,
     for i in range(n_pts):
         j = (i + 1) % n_pts
         step = theta[j] - theta[i] + (2.0 * np.pi if j == 0 else 0.0)
-        order, _cost = fsbl_contour._match_images(z[i], par[i], z[j], par[j])
+        order, _cost = fsbl._match_images(z[i], par[i], z[j], par[j])
 
         # Matched segments, parity-signed as in the integrator.
         used_b = set()
@@ -324,7 +324,7 @@ def resolved_images_epoch(zeta_c, rho, theta, z1, z2, m1, m2, loops,
                 continue
             used_b.add(ib)
             parabolic = abs(jac[i, ia]) > 1e-6 and abs(jac[j, ib]) > 1e-6
-            a, mx, my = fsbl_contour._segment_area_moments(
+            a, mx, my = fsbl._segment_area_moments(
                 z[i, ia], z[j, ib], dz[i, ia], dz[j, ib], wedge[i, ia],
                 wedge[j, ib], step, parabolic)
             p = par[i, ia]
@@ -335,7 +335,7 @@ def resolved_images_epoch(zeta_c, rho, theta, z1, z2, m1, m2, loops,
         new_pos = [k for k in range(5) if k not in used_b and par[j, k] > 0]
         new_neg = [k for k in range(5) if k not in used_b and par[j, k] < 0]
         for ip, ineg in zip(new_pos, new_neg):
-            a, mx, my = fsbl_contour._chord_area_moments(
+            a, mx, my = fsbl._chord_area_moments(
                 z[j, ineg], z[j, ip], dz[j, ineg], dz[j, ip], wedge[j, ineg],
                 wedge[j, ip], sign=1.0, step=step)
             chords.append((5 * j + ip, a, mx + 1j * my))
@@ -346,7 +346,7 @@ def resolved_images_epoch(zeta_c, rho, theta, z1, z2, m1, m2, loops,
         old_pos = [k for k in range(5) if k not in used_a and par[i, k] > 0]
         old_neg = [k for k in range(5) if k not in used_a and par[i, k] < 0]
         for ip, ineg in zip(old_pos, old_neg):
-            a, mx, my = fsbl_contour._chord_area_moments(
+            a, mx, my = fsbl._chord_area_moments(
                 z[i, ip], z[i, ineg], dz[i, ip], dz[i, ineg], wedge[i, ip],
                 wedge[i, ineg], sign=-1.0, step=step)
             chords.append((5 * i + ip, a, mx + 1j * my))
@@ -585,7 +585,7 @@ def _transfer_loop(loop, images):
 
 
 def resolved_limb_images(zeta_c, rho, z1, z2, m1, m2, n_init=64, tol=1e-6,
-                         max_pts=4096, gamma=0.0, n_ld=fsbl_contour._N_LD):
+                         max_pts=4096, gamma=0.0, n_ld=fsbl._N_LD):
     """
     Branch-split per-image magnifications, positions and outlines.
 
@@ -600,7 +600,7 @@ def resolved_limb_images(zeta_c, rho, z1, z2, m1, m2, n_init=64, tol=1e-6,
     m1, m2 : float
         Lens mass fractions.
     n_init, tol, max_pts : optional
-        Limb sampling of :func:`bagle.fsbl_contour.adaptive_limb_images_amps`.
+        Limb sampling of :func:`bagle.kernels.fsbl.adaptive_limb_images_amps`.
     gamma : float, optional
         Linear limb-darkening coefficient (0 for a uniform source).
     n_ld : int, optional
@@ -641,7 +641,7 @@ def resolved_limb_images(zeta_c, rho, z1, z2, m1, m2, n_init=64, tol=1e-6,
         epoch_images = None
         for r, w in zip(radii, weights):
             # Limb sampling of this disk, then its branch-split images.
-            _img, _amp, theta, counts = fsbl_contour.adaptive_limb_images_amps(
+            _img, _amp, theta, counts = fsbl.adaptive_limb_images_amps(
                 np.array([zeta_c[i]]), r, 1.0, 1.0, n_init=n_init, tol=tol,
                 max_pts=max_pts, z1=np.array([z1[i]]), z2=np.array([z2[i]]),
                 m1=np.array([m1]), m2=np.array([m2]), return_theta=True)
@@ -683,7 +683,7 @@ def _ld_nodes(zeta_c, rho, z1, z2, m1, m2, n_ld):
     """
     Limb-darkening radial nodes of one epoch, as in the light-curve integrator.
 
-    Uses the caustic-tangency split of :func:`bagle.fsbl_contour.ld_images_amps`
+    Uses the caustic-tangency split of :func:`bagle.kernels.fsbl.ld_images_amps`
     so the per-image values sum exactly to the limb-darkened totals.
 
     Parameters
@@ -705,10 +705,10 @@ def _ld_nodes(zeta_c, rho, z1, z2, m1, m2, n_ld):
         Nodes in ``s = sqrt(1 - r^2 / rho^2)`` and weights.
     """
     # Radii at which circles around the source centre touch the caustics.
-    caustic = fsbl_contour.caustic_samples(z1, z2, m1, m2)
-    r_tan = fsbl_contour.caustic_tangency_radii(np.array([zeta_c]), *caustic)
+    caustic = fsbl.caustic_samples(z1, z2, m1, m2)
+    r_tan = fsbl.caustic_tangency_radii(np.array([zeta_c]), *caustic)
 
     # Graded Gauss-Legendre nodes split at those radii.
-    s, w = fsbl_contour.ld_break_nodes(r_tan, rho, n_ld=n_ld)
+    s, w = fsbl.ld_break_nodes(r_tan, rho, n_ld=n_ld)
 
     return s[0], w[0]

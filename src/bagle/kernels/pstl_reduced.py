@@ -5,15 +5,18 @@ Param1 is mass-distance. These two are the reduced forms: ``thetaE`` or
 ``log10_thetaE``, with ``mag_src`` or ``mag_base``. The geometry is the
 Param1 geometry after the masses and distances are recovered.
 """
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.pstl_reduced')
+
 import jax.numpy as jnp
 
-from bagle.jax.geometry import (
+from bagle.kernels.geometry import (
     _DAYS_PER_YEAR,
     _KAPPA_MAS_MSUN,
     _PI_MAS_PER_PC,
     derive_pstl_photastrom_param1,
 )
-from bagle.jax.pstl import (
+from bagle.kernels.pstl import (
     pstl_log_likely_astrometry,
     pstl_log_likely_photometry_tracks,
 )
@@ -143,7 +146,7 @@ class _PSTLReducedLnL:
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------

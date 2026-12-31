@@ -7,7 +7,7 @@ import jax.numpy as jnp
 
 from bagle import model as mn
 from bagle import model_jax as mj
-from bagle.jax.pstl import triple_lens_poly_coeffs
+from bagle.kernels.pstl import triple_lens_poly_coeffs
 
 
 def test_factor_poly_coeffs_match_host_expanded():

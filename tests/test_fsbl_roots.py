@@ -18,10 +18,10 @@ jnp = pytest.importorskip("jax.numpy")
 
 jax.config.update("jax_enable_x64", True)
 
-from bagle import fsbl_contour
-from bagle import psbl
-from bagle import jax_physics
-from bagle.jax import fsbl_contour as fsbl_jax
+from bagle.kernels import fsbl as fsbl_np
+from bagle.kernels import psbl
+from bagle.kernels import jax_physics
+from bagle.kernels import fsbl_jax
 
 Q_GRID = [1e-9, 1e-7, 1e-5, 1e-3, 1e-1, 1.0]
 S_GRID = [0.1, 0.5, 0.7, 1.0, 1.5, 3.0, 10.0]
@@ -41,7 +41,7 @@ def _source_points(s, q):
     w : ndarray, complex
         Source positions in the centre-of-mass frame.
     """
-    z1, z2, _m1, _m2 = fsbl_contour.lens_positions_cm(s, q)
+    z1, z2, _m1, _m2 = fsbl_np.lens_positions_cm(s, q)
     phi = np.linspace(0.0, 2.0 * np.pi, 48, endpoint=False) + 0.1
 
     # Rings around the primary (central caustic) at several radii.
@@ -64,7 +64,7 @@ def test_image_counts_and_parity(s, q):
 
     Also checks that every physical image satisfies the lens equation.
     """
-    z1, z2, m1, m2 = fsbl_contour.lens_positions_cm(s, q)
+    z1, z2, m1, m2 = fsbl_np.lens_positions_cm(s, q)
     w = _source_points(s, q)
 
     # Host solver.
@@ -101,7 +101,7 @@ def test_stable_frame_unit_invariance():
     equation invariant; the roots must scale by sqrt(M).
     """
     s, q = 1.2, 1e-4
-    z1, z2, m1, m2 = fsbl_contour.lens_positions_cm(s, q)
+    z1, z2, m1, m2 = fsbl_np.lens_positions_cm(s, q)
     w = _source_points(s, q)[:40]
 
     roots = np.asarray(jax_physics.stable_quintic_roots(
@@ -128,7 +128,7 @@ def test_stable_frame_unit_invariance():
 def test_psbl_point_source_vs_vbm(s, q, kind):
     """PSBL point-source magnification matches VBMicrolensing at small q."""
     VBM = pytest.importorskip("VBMicrolensing")
-    z1, z2, m1, m2 = fsbl_contour.lens_positions_cm(s, q)
+    z1, z2, m1, m2 = fsbl_np.lens_positions_cm(s, q)
 
     # Track across the central or planetary caustic (an even number of
     # points keeps the source off the exact lens position, where both codes
@@ -165,7 +165,7 @@ def test_fsbl_small_q_no_root_failures(s, q, rho, kind):
     improve it); a root failure shows up as an O(1) error.
     """
     VBM = pytest.importorskip("VBMicrolensing")
-    z1, z2, m1, m2 = fsbl_contour.lens_positions_cm(s, q)
+    z1, z2, m1, m2 = fsbl_np.lens_positions_cm(s, q)
     x = np.linspace(-1.0, 1.0, 200)
     if kind == 'central':
         trk = complex(z1) + x * 0.3 * np.exp(0.4j)
@@ -179,7 +179,7 @@ def test_fsbl_small_q_no_root_failures(s, q, rho, kind):
     # Traced kernel and host integrator.
     a_jax = np.asarray(fsbl_jax.fsbl_magnification_centroid(
         jnp.asarray(trk), rho, z1, z2, m1, m2)[0])
-    _cen, a_host = fsbl_contour.adaptive_limb_images_amps(
+    _cen, a_host = fsbl_np.adaptive_limb_images_amps(
         trk, rho, s, q, n_init=64, tol=1e-4, max_pts=2048)
 
     assert np.max(np.abs(a_jax / a_vbm - 1.0)) < 1e-2

@@ -1,14 +1,17 @@
 """Derive microlensing geometry from fitter parameter vectors (JAX)."""
 from __future__ import annotations
 
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.geometry')
+
 import jax.numpy as jnp
 import numpy as np
 from astropy import constants as _const
 from astropy import units as _u
 
-from bagle.jax.orbits import oal2xy
+from bagle.kernels.orbits import oal2xy
 
-from bagle.jax_physics import (
+from bagle.kernels.jax_physics import (
     _DAYS_PER_YEAR,
     _EINSTEIN_M_PER_MSUN,
     _PC_M,
@@ -71,7 +74,7 @@ def derive_pspl_photastrom_reduced(
     u0_perp : bool, optional
         Static flag. ``False`` (default) uses the Gould 2004 ``u0_amp``
         sign; ``True`` uses the trajectory-relative sign of
-        :func:`bagle.jax_physics.u0_hat_perp_from_thetaE_hat_jax`
+        :func:`bagle.kernels.jax_physics.u0_hat_perp_from_thetaE_hat_jax`
         (PSPL / BSPL PhotAstrom Param8).
 
     Returns

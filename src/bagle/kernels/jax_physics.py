@@ -19,7 +19,7 @@ from typing import Mapping, Sequence
 # JAX is an optional dependency (pip install "bagle[jax]"); say so
 # clearly if it is missing.
 from bagle._optional import require_packages
-require_packages(('jax', 'jaxlib'), 'bagle.jax_physics')
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.jax_physics')
 
 import jax
 import jax.numpy as jnp
@@ -914,7 +914,7 @@ def psbl_keplerian_lens_positions(t, w, o, i, e, p, tp, aleph, aleph_sec):
     lens_pos
         See summary above.
     """
-    from bagle.jax.orbits import oal2xy
+    from bagle.kernels.orbits import oal2xy
 
     # Cartesian orbit positions for primary and secondary.
     x, y, x2, y2 = oal2xy(t, w, o, i, e, p, tp, aleph, aleph_sec)
@@ -2980,7 +2980,7 @@ def pspl_log_likely_photometry(t, t0, tE, u0, thetaE_hat, mag_src,
     if gp_params is None:
         lnL = gaussian_log_likelihood_sum(mag_model, mag_obs, mag_err)
     else:
-        from bagle.jax.gp import gp_log_likely_photometry
+        from bagle.kernels.gp import gp_log_likely_photometry
 
         lnL = gp_log_likely_photometry(
             t, mag_obs, mag_err, mag_model, gp_params,
@@ -3003,7 +3003,7 @@ def psbl_log_likely_photometry(t, t0, tE, u0, thetaE_hat, xL1, xL2,
     if gp_params is None:
         lnL = gaussian_log_likelihood_sum(mag_model, mag_obs, mag_err)
     else:
-        from bagle.jax.gp import gp_log_likely_photometry
+        from bagle.kernels.gp import gp_log_likely_photometry
 
         lnL = gp_log_likely_photometry(
             t, mag_obs, mag_err, mag_model, gp_params,
@@ -3038,7 +3038,7 @@ def bspl_log_likely_photometry(t, t0_pri, t0_sec, tE, u0_pri,
     if gp_params is None:
         lnL = gaussian_log_likelihood_sum(mag_model, mag_obs, mag_err)
     else:
-        from bagle.jax.gp import gp_log_likely_photometry
+        from bagle.kernels.gp import gp_log_likely_photometry
 
         lnL = gp_log_likely_photometry(
             t, mag_obs, mag_err, mag_model, gp_params,
@@ -3158,7 +3158,7 @@ def pspl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -3393,7 +3393,7 @@ def psbl_log_likely_photometry_tracks(t, t0, xS0, xL0, muS, muL, thetaE_amp,
     if gp_params is None:
         return gaussian_log_likelihood_sum(mag_model, mag_obs, mag_err)
 
-    from bagle.jax.gp import gp_log_likely_photometry
+    from bagle.kernels.gp import gp_log_likely_photometry
 
     return gp_log_likely_photometry(t, mag_obs, mag_err, mag_model, gp_params,
                                     fixed_jitter=fixed_jitter)
@@ -3521,7 +3521,7 @@ def psbl_log_likely_astrometry(t, t0, xS0, xL0, muS, muL, thetaE_amp,
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------

@@ -8,7 +8,7 @@ eigenvalues, and polished on the polynomial. Each epoch keeps 3 or 5 images.
 
 Used by the PSBL and BSBL classes of ``bagle.model`` and ``bagle.model_jax``,
 and by the finite-source (FSBL) contour integrals, which solve for the images
-of points on the source limb. The JAX versions are in ``bagle.jax_physics``.
+of points on the source limb. The JAX versions are in ``bagle.kernels.jax_physics``.
 
 All coordinates are complex ``East + i North``. Lengths and masses may be in
 any units where a lens of mass ``m`` has Einstein radius ``sqrt(m)``.
@@ -87,7 +87,7 @@ def stable_frame(z1, z2, m1, m2):
     """
     Frame of the cancellation-free binary-lens quintic.
 
-    NumPy twin of :func:`bagle.jax_physics.stable_frame` (Wang, Wang & Dong
+    NumPy twin of :func:`bagle.kernels.jax_physics.stable_frame` (Wang, Wang & Dong
     2025, Eq. 6): origin at the centre of mass, lens axis along the real
     axis, lengths in the Einstein radius of the total mass, heavier lens
     ``a`` at ``-s f_b`` and lighter lens ``b`` at ``+s f_a``.
@@ -138,7 +138,7 @@ def stable_quintic_coeffs(zeta, s, f_a, f_b):
     """
     Cancellation-free binary-lens quintic coefficients.
 
-    NumPy twin of :func:`bagle.jax_physics.stable_quintic_coeffs`: Wang,
+    NumPy twin of :func:`bagle.kernels.jax_physics.stable_quintic_coeffs`: Wang,
     Wang & Dong (2025, ApJS 276, 40), Eq. 6, as implemented in Twinkle
     (``yield_lens_coef``). The polynomial is in ``eta = z - s f_a``, the
     image position relative to the lighter lens, in the frame of
@@ -301,7 +301,7 @@ def physical_root_mask(z, w, z1, z2, m1, m2, tol):
     """
     Which of the five quintic roots are physical binary-lens images.
 
-    NumPy twin of :func:`bagle.jax_physics.physical_root_mask`: roots are
+    NumPy twin of :func:`bagle.kernels.jax_physics.physical_root_mask`: roots are
     ranked by the length of the Newton step onto the lens equation; the
     three best are physical and the last two only together, when both pass
     ``tol``. The count is always 3 or 5.

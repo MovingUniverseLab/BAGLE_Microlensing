@@ -9,7 +9,7 @@ and ``abs(nan) > thresh`` is False, so the loop exits with a NaN instead of
 raising ``EccAnomalyError``. The NaN lens positions then reach
 ``get_image_pos_arr`` and ``np.roots``.
 
-The traced JAX solver (``bagle.jax.orbits.eccen_anomaly``) had a related
+The traced JAX solver (``bagle.kernels.orbits.eccen_anomaly``) had a related
 problem: 30 plain Newton steps from E = M gave E off by ~pi at some epochs
 for e >= 0.99, with garbage gradients. Both solvers are now bracketed
 Newton with a bisection fallback; the JAX one uses implicit derivatives.
@@ -23,7 +23,7 @@ import pytest
 
 from bagle import model, model_jax
 from bagle import orbits
-from bagle.jax import orbits as jax_orbits
+from bagle.kernels import orbits as jax_orbits
 
 # PSBL_PhotAstrom_Par_EllOrbs_Param7 inputs from PopSyCLE
 # (lightcurves.get_psbl_lightcurve_parameters), as reported by Mace.

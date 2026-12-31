@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import math
 
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.orbits')
+
 import jax
 import jax.numpy as jnp
 

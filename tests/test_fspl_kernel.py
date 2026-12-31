@@ -18,12 +18,12 @@ jnp = pytest.importorskip("jax.numpy")
 
 jax.config.update("jax_enable_x64", True)
 
-from bagle import fspl_contour
+from bagle.kernels import fspl as fspl_np
 from bagle import model
-from bagle.jax import fspl as fspl_jax
+from bagle.kernels import fspl_jax
 
 # Default number of limb nodes used by the models.
-N_NODES = fspl_contour.DEFAULT_N_NODES
+N_NODES = fspl_np.DEFAULT_N_NODES
 
 # Direction of the test separations (avoids alignment with the node grid).
 ANGLE = 0.6
@@ -148,7 +148,7 @@ def _kernel_totals(d, rho, n_nodes=N_NODES):
         Disk centres used.
     """
     zeta_c = d * np.exp(1j * ANGLE)
-    images, amps = fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
+    images, amps = fspl_np.green_limb_images_amps(zeta_c, rho, n_nodes)
 
     # Totals from the two branches.
     mag = amps.sum(axis=1)
@@ -170,8 +170,8 @@ def test_ellip_ke_agm_matches_scipy():
     SciPy's K and E would cancel.
     """
     k = np.concatenate([[0.0, 1e-8, 1e-3], np.linspace(0.01, 0.99, 50),
-                        [0.999, 1 - 1e-6, 1 - 1e-9, fspl_contour.K_MAX]])
-    K, E, D = fspl_contour.ellip_ke_agm(k)
+                        [0.999, 1 - 1e-6, 1 - 1e-9, fspl_np.K_MAX]])
+    K, E, D = fspl_np.ellip_ke_agm(k)
 
     # SciPy takes the parameter m = k^2.
     np.testing.assert_allclose(K, ellipk(k * k), rtol=5e-15, atol=0)
@@ -185,7 +185,7 @@ def test_ellip_ke_agm_matches_scipy():
     k_small = np.array([1e-8, 1e-6, 1e-4, 1e-3])
     m = k_small ** 2
     D_series = 0.25 * np.pi * m * (1 + m / 8 + 3 * m * m / 64)
-    np.testing.assert_allclose(fspl_contour.ellip_ke_agm(k_small)[2], D_series,
+    np.testing.assert_allclose(fspl_np.ellip_ke_agm(k_small)[2], D_series,
                                rtol=1e-12, atol=0)
 
     # JAX twin gives the same numbers.
@@ -234,13 +234,13 @@ def test_closed_forms_I0_J_M(d_over_rho):
     # Closed forms from the kernel's formulas.
     inside = d < rho
     k = d / rho if inside else rho / d
-    K, E, D = fspl_contour.ellip_ke_agm(np.array(k))
+    K, E, D = fspl_np.ellip_ke_agm(np.array(k))
     B = D + k * k * E
     I0 = 4 * rho * E if inside else 4 * d * D
     J = 4 * rho ** 3 / (3 * d) * B if inside else 4 * d ** 2 / 3 * B
 
     # M from the kernel (closed form), projected on the centre direction.
-    _flux, _mom_sum, mom_diff = fspl_contour.limb_disk_moments(
+    _flux, _mom_sum, mom_diff = fspl_np.limb_disk_moments(
         np.array([d + 0j]), rho, N_NODES)
 
     np.testing.assert_allclose(I0, I0_q, rtol=1e-11)
@@ -291,7 +291,7 @@ def test_tiny_rho_recovers_point_source():
     """
     u = np.array([0.05, 0.2, 0.5, 1.0, 2.0, 5.0])
     zeta_c = u * np.exp(1j * ANGLE)
-    images, amps = fspl_contour.green_limb_images_amps(zeta_c, 1e-6, N_NODES)
+    images, amps = fspl_np.green_limb_images_amps(zeta_c, 1e-6, N_NODES)
 
     # Point-lens magnification and image positions.
     S = np.sqrt(u * u + 4.0)
@@ -328,7 +328,7 @@ def test_branch_split_identities():
                         rho * (1 + np.array([-1e-9, 0.0, 1e-9])),
                         [200.0]])
     zeta_c = d * np.exp(1j * ANGLE)
-    images, amps = fspl_contour.green_limb_images_amps(zeta_c, rho, N_NODES)
+    images, amps = fspl_np.green_limb_images_amps(zeta_c, rho, N_NODES)
 
     # A_+ - A_- = 1 exactly and both are non-negative.
     np.testing.assert_allclose(amps[:, 0] - amps[:, 1], 1.0, atol=1e-12)
@@ -371,9 +371,9 @@ def test_numpy_jax_parity(gamma):
 
     # NumPy kernel (with the same nested-disk rule for limb darkening).
     if gamma is None:
-        img_n, amp_n = fspl_contour.green_limb_images_amps(zeta_c, rho, N_NODES)
+        img_n, amp_n = fspl_np.green_limb_images_amps(zeta_c, rho, N_NODES)
     else:
-        img_n, amp_n = fspl_contour.green_ld_images_amps(zeta_c, rho, gamma,
+        img_n, amp_n = fspl_np.green_ld_images_amps(zeta_c, rho, gamma,
                                                          N_NODES)
 
     np.testing.assert_allclose(np.asarray(amp_j), amp_n, rtol=1e-12, atol=0)
@@ -400,11 +400,11 @@ def test_limb_darkening_split_rule(rho, tol_mag, tol_cen):
     zeta_c = x * rho * np.exp(1j * ANGLE)
 
     def disk(z, r):
-        return fspl_contour.green_limb_images_amps(z, r, N_NODES)
+        return fspl_np.green_limb_images_amps(z, r, N_NODES)
 
-    img_r, amp_r = fspl_contour.ld_images_amps(zeta_c, rho, gamma, disk,
+    img_r, amp_r = fspl_np.ld_images_amps(zeta_c, rho, gamma, disk,
                                                n_ld=64)
-    img, amp = fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, N_NODES)
+    img, amp = fspl_np.green_ld_images_amps(zeta_c, rho, gamma, N_NODES)
 
     # Totals: magnification and centroid.
     mag, mag_r = amp.sum(1), amp_r.sum(1)
@@ -425,10 +425,10 @@ def test_limb_darkening_closed_remainder_split():
     zeta_c = np.linspace(0.0, 3.0, 61) * rho * np.exp(1j * ANGLE)
     radii = np.full(zeta_c.size, rho)
 
-    flux, mom_sum, mom_diff = fspl_contour.limb_disk_moments(zeta_c, radii,
+    flux, mom_sum, mom_diff = fspl_np.limb_disk_moments(zeta_c, radii,
                                                              N_NODES)
-    flux_c, mom_c, mom_d = fspl_contour.disk_closed_moments(zeta_c, radii)
-    flux_r, mom_r = fspl_contour.disk_remainder_moments(zeta_c, radii, N_NODES)
+    flux_c, mom_c, mom_d = fspl_np.disk_closed_moments(zeta_c, radii)
+    flux_r, mom_r = fspl_np.disk_remainder_moments(zeta_c, radii, N_NODES)
 
     np.testing.assert_allclose(flux_c + flux_r, flux, rtol=1e-15)
     np.testing.assert_allclose(mom_c + mom_r, mom_sum, rtol=1e-15)

@@ -5,10 +5,13 @@ Companion-matrix roots use :func:`jax.numpy.linalg.eigvals`.
 """
 from __future__ import annotations
 
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.pstl')
+
 import jax
 import jax.numpy as jnp
 
-from bagle.jax_physics import (
+from bagle.kernels.jax_physics import (
     _DAYS_PER_YEAR,
     _DEG2RAD,
     einstein_source_position,
@@ -678,7 +681,7 @@ def pstl_log_likely_astrometry(
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------

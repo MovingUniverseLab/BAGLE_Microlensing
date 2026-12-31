@@ -102,7 +102,9 @@ def test_numpy_stack_runs_without_jax(tmp_path):
 
 
 @pytest.mark.parametrize('module', ['bagle.model_jax', 'bagle.model_fitter_jax',
-                                    'bagle.jax_physics', 'bagle.jax.orbits'])
+                                    'bagle.kernels.jax_physics',
+                                    'bagle.kernels.orbits',
+                                    'bagle.jax.replica_exchange'])
 def test_jax_modules_explain_missing_extra(module, tmp_path):
     """Importing a JAX module without JAX names the extra to install."""
     body = f"""

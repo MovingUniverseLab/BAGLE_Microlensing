@@ -3,7 +3,7 @@ Checks for BAGLE's optional dependencies.
 
 The NumPy models and fitter (``bagle.model``, ``bagle.model_fitter``) need
 only the core dependencies. The JAX models and fitter (``bagle.model_jax``,
-``bagle.model_fitter_jax``, ``bagle.jax_physics`` and ``bagle.jax``) need
+``bagle.model_fitter_jax``, ``bagle.kernels.jax_physics`` and ``bagle.jax``) need
 the ``jax`` extra::
 
     pip install "bagle[jax]"

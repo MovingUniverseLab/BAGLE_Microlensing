@@ -2,18 +2,21 @@
 Traced PSBL PhotAstrom Param2 likelihood.
 
 Param2 is the reduced form of Param1 (``thetaE``, ``u0_amp``, ``q``).
-Only the GP classes use this in Step 7. The other Param2 classes stay
-without a registered likelihood.
+Only the GP classes use this. The other Param2 classes get their likelihood
+from :mod:`bagle.kernels.psbl_frames`.
 """
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.psbl_reduced')
+
 import jax.numpy as jnp
 
-from bagle.jax.geometry import (
+from bagle.kernels.geometry import (
     _DAYS_PER_YEAR,
     _KAPPA_MAS_MSUN,
     _PI_MAS_PER_PC,
     derive_psbl_photastrom_param1,
 )
-from bagle.jax_physics import (
+from bagle.kernels.jax_physics import (
     psbl_log_likely_astrometry,
     psbl_log_likely_photometry,
 )
@@ -116,7 +119,7 @@ class _PSBLReducedLnL:
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------

@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from bagle import model
-from bagle import psbl as psbl_solver
+from bagle.kernels import psbl as psbl_solver
 import bagle.model_jax as model_jax
 
 

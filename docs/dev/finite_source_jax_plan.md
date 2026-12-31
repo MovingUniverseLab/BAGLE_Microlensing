@@ -151,7 +151,7 @@ Leaves: `PSTL_PhotAstrom_{noPar,Par}_Param{1,2,3}` and
   `dmag_Lp_Ls`, the same as current `PSBL_PhotAstromParam1`.
 - **Kernel.** Host first: `numpy.linalg.eigvals` on the 10×10 companion
   matrix in `model.py`, `jnp.linalg.eigvals` in `model_jax.py`. A traced
-  `jax_log_likely_*` comes later, as `src/bagle/jax/pstl.py`, with the
+  `jax_log_likely_*` comes later, as `src/bagle/kernels/pstl.py`, with the
   root tolerance passed as a static argument.
 - **Files.** Both `model.py` and `model_jax.py`.
 - **Samplers.** Any sampler through the host model at first. Gradient
@@ -206,7 +206,7 @@ phot+astrom parameter classes.
   physical `mL`, `t0`, `beta`, distances, per-filter `xS0_E`, `xS0_N`,
   proper motions, `radiusS` (arcsec), `b_sff`, `mag_src`. `n_outline`
   stays a constructor integer, never sampled.
-- **Kernel.** `src/bagle/jax/fspl.py`: a static `n_outline` limb, the
+- **Kernel.** `src/bagle/kernels/fspl_jax.py`: a static `n_outline` limb, the
   closed-form point-lens images, and the Bozza contour (area, centroid,
   parabolic correction) as `jnp` reductions, `vmap` over time. It
   returns the magnification and the centroid so the astrometric
@@ -268,7 +268,7 @@ in (d1) or (d2).
 
 - **Parameters.** The PSBL parent's parameters plus `radiusS` (Einstein
   radii on `FSBL_PhotParam1`, arcsec on the phot+astrom classes).
-- **Kernel.** `src/bagle/jax/fsbl.py`.
+- **Kernel.** `src/bagle/kernels/fsbl_jax.py`.
   - d1: fixed `n_outline` limb, no `jnp.insert`, no `jax.random`. The
     existing Witt quintic (`get_image_pos_arr`) gives the images, and a
     static version of `polygonal_area_with_parity` / `integrate_unif`
@@ -473,7 +473,7 @@ round.
 - **Parameters.** `BSBL_PhotAstromParam1` plus `radiusS_pri` and
   `radiusS_sec` in arcsec. Fluxes and `b_sff` follow the BSPL
   convention.
-- **Kernel.** `src/bagle/jax/bfsbl.py`: the d2 contour evaluated at the
+- **Kernel.** `src/bagle/kernels/bfsbl.py`: the d2 contour evaluated at the
   two source centers with their own `rho`, then the flux-weighted sum.
 - **MRO.** `BFSBL_PhotAstrom(BFSBL, BSBL_PhotAstrom)` linearizes as
   `BFSBL`, `FSBL`, `BSBL_PhotAstrom`, `BSBL`, `PSBL`, …, so the
@@ -539,7 +539,7 @@ Dex Bhadra (`2df0010`, git author `10ay`):
   - the duplicate `get_amplification` on the two flags is removed
   - docstrings that still say "PSBL" or "binary lens" are rewritten
 
-**New:** a traced `jax_log_likely_*` in `src/bagle/jax/pstl.py`, after
+**New:** a traced `jax_log_likely_*` in `src/bagle/kernels/pstl.py`, after
 the host methods match the reference fixtures.
 
 ### 3.2 FSPL
@@ -569,9 +569,9 @@ Abrams; the commit message credits Cursor), as carried to
 - **AMG return shape.** `get_all_arrays_amg` returns the same shape in
   both files.
 
-**New:** the JAX kernel in `src/bagle/jax/fspl.py` (section 2.2), and
+**New:** the JAX kernel in `src/bagle/kernels/fspl_jax.py` (section 2.2), and
 `jax_log_likely_*` on the four FSPL parameter classes. Geometry reuses
-`bagle.jax.geometry` where the PSPL derivation exists. The derived
+`bagle.kernels.geometry` where the PSPL derivation exists. The derived
 `thetaE_amp` of phot+astrom Param1 is computed inside the traced function
 so `mL` and `dL` get a gradient.
 
@@ -895,7 +895,7 @@ Dependency order:
 | --- | --- | --- | --- | --- | --- | --- |
 | (a) | Fix what exists: per-filter limb `xL0` (`model.py` 24266, `model_jax.py` 25303, 30984); delete the duplicate `FSPL_Limb` (`model_jax.py` 30771); one FSPL dispatch and AMG return shape in both files; remove the `jnp.where` call (`model_jax.py` 23685); align `BFSPL_PhotAstromParam1.fitter_param_names` with `__init__` | 200–400 | low | none | none | A-01, A-02, A-03 |
 | (b1) | Port the vectorized FSPL host AMG and `|u|` dispatch | 300–500 | medium (Bozza second differences near the minor image) | (a) | none | A-04, A-05, S-05 |
-| (b2) | JAX FSPL kernel in `src/bagle/jax/fspl.py` | 400–800 plus 300 of tests | medium | (b1) | `example_FSPL.ipynb` (host figures) | A-06, A-07, A-08, G-01, G-02, S-01–S-03 |
+| (b2) | JAX FSPL kernel in `src/bagle/kernels/fspl_jax.py` | 400–800 plus 300 of tests | medium | (b1) | `example_FSPL.ipynb` (host figures) | A-06, A-07, A-08, G-01, G-02, S-01–S-03 |
 | (c) | FSPL `jax_log_likely_*`; phot and phot+astrom `radiusS` priors | 400–700 | medium (derived geometry must be traced) | (b2) | add the JAX overlay to `example_FSPL.ipynb` | A-09, A-10, G-01, G-05 |
 | (d1) | FSBL static masked limb; `jax_log_likely_*` on FSBL Param1 | 800–1500 | high (root polish, parity, image labels) | (a) | `example_FSBL.ipynb` (non-caustic trajectory) | A-08, A-10–A-13, G-03, S-06 |
 | (d2) | microlux-style adaptive contour with custom derivatives, derivative-aware estimate, assignment matching | 1500–2500 | high (hidden cusps, derivative estimator cost) | (d1); license check | add the caustic trajectory to `example_FSBL.ipynb` | A-14–A-16, G-04, S-06, S-08 |
@@ -1025,7 +1025,7 @@ inside it were renumbered to this appendix.
 
 #### A.1.1 What "JAX support" means today
 
-`src/bagle/jax/fspl.py` (68 lines) is a host-NumPy wrapper. Its docstrings say
+`src/bagle/kernels/fspl_jax.py` (68 lines) is a host-NumPy wrapper. Its docstrings say
 the contour is "not wired" and that amplification uses the adaptive-mesh path
 until a JAX contour exists. Every function calls `model.get_photometry`,
 `get_amplification`, `get_astrometry`, or `get_all_arrays` and returns
@@ -1087,7 +1087,7 @@ Neither copy is marked do-not-use. The two copies are not the same algorithm.
   is the magnification-weighted centroid of the two images. The centroid
   integrals are the same Bozza contour, so the finite-source astrometric
   shift is the difference between that centroid and the unlensed source.
-  `src/bagle/jax/fspl.py` `fspl_centroid_shift_from_model` reports that shift
+  `src/bagle/kernels/fspl_jax.py` `fspl_centroid_shift_from_model` reports that shift
   in mas, still via the host method.
 - `get_u` (line 22677) is the usual rectilinear track plus
   `parallax.parallax_in_direction(..., obsLocation=self.obsLocation[filt_idx])`.
@@ -1222,7 +1222,7 @@ Algorithm, from reading the methods (not from a run):
 - `get_all_arrays` (line 25474) returns four arrays: images, parity,
   amplification, per-image area. That is a different signature from FSPL's
   `(images, amps)`. `fspl_resolved_amplification_from_model` assumes a
-  two-tuple and will mis-unpack FSBL (`jax/fspl.py` line 52).
+  two-tuple and will mis-unpack FSBL (`kernels/fspl_jax.py` line 52).
 
 Differentiability, from the structure, not from `jax.grad`:
 
@@ -1290,7 +1290,7 @@ the BSPL docstring at `model_jax.py` 14931:
 
 The sum is a Python loop over times and over the 20 abscissae. It is NumPy.
 The `model_jax.py` copy is the same structure (class at 30998,
-`get_all_arrays` at 31001). `jax/fspl.py` special-cases BFSPL with a
+`get_all_arrays` at 31001). `kernels/fspl_jax.py` special-cases BFSPL with a
 different `swapaxes` than FSPL (line 54).
 
 **Classes.** `BFSPL_PhotAstrom`, `BFSPL_noParallax`, `BFSPL_Parallax`,

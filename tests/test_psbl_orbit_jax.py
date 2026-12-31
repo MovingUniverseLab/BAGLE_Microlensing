@@ -14,7 +14,7 @@ jax = pytest.importorskip("jax")
 
 import jax.numpy as jnp
 
-from bagle import jax_physics
+from bagle.kernels import jax_physics
 from bagle import model_jax as mj
 
 

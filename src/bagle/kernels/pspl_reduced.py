@@ -6,11 +6,14 @@ Param5 (``piEN_piEE`` and ``log10_thetaE``), Param6 (``log_piE``), Param7
 (``log10_piE``), Param8 (Param7 with a trajectory-relative ``u0_amp`` sign),
 Astrom Param4, and Param4 geoproj.
 """
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.pspl_reduced')
+
 import jax.numpy as jnp
 
-from bagle.jax.frame_convert import geo_phot_to_helio_jax
-from bagle.jax.geometry import _piE_EN, derive_pspl_photastrom_reduced
-from bagle.jax_physics import (
+from bagle.kernels.frame_convert import geo_phot_to_helio_jax
+from bagle.kernels.geometry import _piE_EN, derive_pspl_photastrom_reduced
+from bagle.kernels.jax_physics import (
     pspl_log_likely_astrometry,
     pspl_log_likely_photometry,
 )
@@ -172,7 +175,7 @@ def _ast(p, t, x_obs, y_obs, x_err, y_err, b_sff, parallax_vectors,
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
     u0_perp : bool, optional
         Static ``u0_amp`` sign-convention flag; see :func:`_geometry`.
 
@@ -248,7 +251,7 @@ class _PSPLReducedLnL:
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -329,7 +332,7 @@ class _PSPLGeoLnL:
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------

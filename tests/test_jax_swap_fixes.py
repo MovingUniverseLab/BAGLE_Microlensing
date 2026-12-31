@@ -18,11 +18,11 @@ jax = pytest.importorskip("jax")
 import jax.numpy as jnp
 
 from bagle import frame_convert as fc
-from bagle import jax_physics
+from bagle.kernels import jax_physics
 from bagle import model as model_np
 from bagle import model_jax as mj
-from bagle.jax import gp as gp_mod
-from bagle.jax.frame_convert import geo_phot_to_helio_jax
+from bagle.kernels import gp as gp_mod
+from bagle.kernels.frame_convert import geo_phot_to_helio_jax
 from bagle.model_fitter_jax import (
     MicrolensSolver,
     MicrolensSolverJaxLike,

@@ -57,7 +57,7 @@ import re
 from itertools import groupby
 from bagle.parallax import get_horizons_mjd_range
 
-from bagle import jax_physics
+from bagle.kernels import jax_physics
 import jax
 import jax.numpy as jnp
 
@@ -303,7 +303,7 @@ def count_hard_epochs(model, t, filt_idx):
     """
     Number of FSBL epochs the hexadecapole tier cannot handle.
 
-    Evaluates :func:`bagle.jax.fsbl_contour.fsbl_hexadecapole` in the
+    Evaluates :func:`bagle.kernels.fsbl_jax.fsbl_hexadecapole` in the
     model's contour frame and counts the epochs whose magnification or
     centroid error estimate exceeds the tier-1 tolerances. These epochs
     need the contour tier, so the count is the smallest ``k_contour`` that
@@ -323,7 +323,7 @@ def count_hard_epochs(model, t, filt_idx):
     n_hard : int
         Number of epochs that fail the tier-1 test.
     """
-    from bagle.jax.fsbl_contour import (
+    from bagle.kernels.fsbl_jax import (
         TIER_TOL_CEN,
         TIER_TOL_MAG,
         fsbl_hexadecapole,
@@ -5542,7 +5542,7 @@ class MicrolensPyMCModel:
     fitter : MicrolensSolver
         Configured solver with priors and parameter names.
     use_jax_grad : bool, optional
-        When ``True``, use :mod:`bagle.jax_physics` for phot-only models that
+        When ``True``, use :mod:`bagle.kernels.jax_physics` for phot-only models that
         support autodiff.  GP and astrometry fits use the black-box likelihood.
     """
 

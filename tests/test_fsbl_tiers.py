@@ -16,15 +16,15 @@ jnp = pytest.importorskip("jax.numpy")
 
 jax.config.update("jax_enable_x64", True)
 
-from bagle import fsbl_contour
-from bagle.jax import fsbl_contour as fsbl_jax
+from bagle.kernels import fsbl as fsbl_np
+from bagle.kernels import fsbl_jax
 
 RHO = 0.01
 
 
 def _track(s, q, n=300):
     """Central-caustic track through the primary and the lens geometry."""
-    z1, z2, m1, m2 = fsbl_contour.lens_positions_cm(s, q)
+    z1, z2, m1, m2 = fsbl_np.lens_positions_cm(s, q)
     x = np.linspace(-1.5, 1.5, n)
     track = complex(z1) + x * np.exp(0.4j)
 

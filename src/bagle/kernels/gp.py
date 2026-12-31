@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from typing import Callable
 
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.gp')
+
 import jax
 import jax.numpy as jnp
 import numpy as np

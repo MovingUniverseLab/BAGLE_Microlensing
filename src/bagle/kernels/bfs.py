@@ -4,23 +4,26 @@ Traced binary-source finite-source models (BFSPL and BFSBL).
 JAX counterparts of the host ``BFSPL`` and ``BFSBL`` classes in
 :mod:`bagle.model_jax`. Each source is a finite disk (optionally linearly
 limb-darkened) integrated with the traced point-lens kernel
-(:func:`bagle.jax.fspl.fspl_images_amps`) or binary-lens contour kernel
-(:func:`bagle.jax.fsbl_contour.fsbl_magnification_centroid`). Photometry
+(:func:`bagle.kernels.fspl_jax.fspl_images_amps`) or binary-lens contour kernel
+(:func:`bagle.kernels.fsbl_jax.fsbl_magnification_centroid`). Photometry
 and astrometry are flux-weighted sums over the two sources, plus luminous
 lenses for astrometry.
 """
 from __future__ import annotations
 
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.bfs')
+
 import jax.numpy as jnp
 
-from bagle.fspl_contour import LD_N_REM
-from bagle.jax.fsbl import (
+from bagle.kernels.fspl import LD_N_REM
+from bagle.kernels.fsbl_jax import (
     fsbl_sky_images,
     fsbl_sky_tracks,
     resolved_lens_fluxes_jax,
 )
-from bagle.jax.fspl import fspl_images_amps
-from bagle.jax_physics import (
+from bagle.kernels.fspl_jax import fspl_images_amps
+from bagle.kernels.jax_physics import (
     _DAYS_PER_YEAR,
     flux2mag_jax,
     gaussian_astrometry_log_likelihood_sum,
@@ -130,7 +133,7 @@ def _phot_log_likelihood(t, mag_model, mag_obs, mag_err, gp_params=None,
     if gp_params is None:
         return gaussian_log_likelihood_sum(mag_model, mag_obs, mag_err)
 
-    from bagle.jax.gp import gp_log_likely_photometry
+    from bagle.kernels.gp import gp_log_likely_photometry
 
     return gp_log_likely_photometry(t, mag_obs, mag_err, mag_model, gp_params,
                                     fixed_jitter=fixed_jitter)
@@ -349,7 +352,7 @@ def bfspl_log_likely_astrometry(t, t0, tE, u0_pri, u0_sec, thetaE_hat, xL0,
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -572,7 +575,7 @@ def bfsbl_log_likely_astrometry(t, t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------

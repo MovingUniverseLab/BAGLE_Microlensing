@@ -69,7 +69,7 @@ The gradient literature is summarised in [`caustic_autodiff_literature.md`](caus
 
 ## 1. What is wrong today
 
-### 1.1 FSPL (`bagle/jax/fspl.py`, host `bagle/fspl_contour.py`)
+### 1.1 FSPL (`bagle/kernels/fspl_jax.py`, host `bagle/kernels/fspl.py`)
 
 The JAX kernel maps limb samples into the image plane and integrates around the image contours. It uses sinh-clustered limb angles and parabolic corrections, with $n = 50$ by default. It has three defects, measured in Phase 0:
 - **Over-clustering.** With $n < 126$ it over-clusters even when the lens is at the source centre.
@@ -78,7 +78,7 @@ The JAX kernel maps limb samples into the image plane and integrates around the 
 
 The host path is accurate at tolerance $10^{-4}$ (median $10^{-8}$) but costs $254\,\mu$s per epoch. Its finite-difference gradients are noisy (§4).
 
-### 1.2 FSBL (`bagle/jax/fsbl_contour.py`, host `bagle/fsbl_contour.py`)
+### 1.2 FSBL (`bagle/kernels/fsbl_jax.py`, host `bagle/kernels/fsbl.py`)
 
 | Problem | Measured | Where |
 |---|---|---|
@@ -435,7 +435,7 @@ Differentiable rendering uses the same edge terms ([Li et al. 2018](#ref-li18); 
 
 ### 5.10 Resolved FSBL outputs with the branch (parity) split (Phase 5)
 
-These outputs are host-only, built with NumPy `bagle.fsbl_contour`, and are not used for fitting.
+These outputs are host-only, built with NumPy `bagle.kernels.fsbl`, and are not used for fitting.
 
 1. **Contour labels.** The host integrator already links each image at sample $i$ to one at $i+1$, and closes creation and annihilation gaps with chords. A union–find over these links gives the closed image contours. Walking the links gives ordered vertices for the outlines.
 2. **Parity tracks.** Each contour is a sequence of positive- and negative-parity tracks. They meet at junction points, which are the images of the points where the limb crosses a caustic; those images lie on the critical curve.
@@ -563,20 +563,20 @@ Source was read at these commits; nothing was run:
 
 ### Phase 1 — FSPL kernel and branch split (size: M)
 
-**Kernel (JAX)**, in `bagle/jax/fspl.py`:
+**Kernel (JAX)**, in `bagle/kernels/fspl_jax.py`:
 - [x] New `_ellip_ke_agm(k, n_iter=10)` and `_disk_area_moments(zeta_c, rho, n_nodes)`. The latter returns $\pi\rho^2\mathcal A$, $\mathbf N$ and $\mathbf M$ with the §2.7 guards. Start from the prototype in §2.7. *(implemented as `_ellip_ke_agm`, returning $K$, $E$ and $D$, and `_disk_moments`)*
 - [x] Rewrite `_disk_images_amps` on top of it, with branch-split per-image values. Keep the shapes `(N, 2, 2)` and `(N, 2)`: index 0 is the + image, index 1 the − image, and the − amplitude is now ≥ 0. Add the $\mathbf X_-$ fallback for $\mathcal A-1<10^{-8}$.
 - [x] Keep the signatures of `fspl_images_amps`, `fspl_magnification_centroid`, `fspl_magnification` and `static_n_outline`. `n_outline` becomes the number of limb nodes (default 32; 64 when $\rho>0.3$). Add a totals-only fast path to `fspl_magnification_centroid`. *(`static_n_outline` now wraps `limb_node_count`; models keep `n_outline` = 50)*
 - [x] Remove `_clustered_limb_angles`, `_contour_area_moments` and `_image_derivative_wedge`, plus `_point_lens_images` if it becomes unused.
 
-**Kernel (NumPy twin)**, in `bagle/fspl_contour.py`:
+**Kernel (NumPy twin)**, in `bagle/kernels/fspl.py`:
 - [x] New `green_limb_images_amps(zeta_c, rho, n_nodes=32)`, with the same AGM, nodes and branch split, so host and traced paths agree to rounding.
 - [x] Keep `adaptive_limb_images_amps` as a test reference.
 - [~] New test-only `witt_mao_magnification_centroid`, using SciPy `elliprf`/`elliprj` for $\Pi$. *(replaced by the independent Lee et al. quadrature reference)*
 
 **Models:**
 - [x] `bagle/model.py`: `FSPL.get_all_arrays_CI`, `FSPL.amg_numpy`, `FSPL_Limb`, `BFSPL` and `BFSPL_Limb` call `green_limb_images_amps`, through `ld_images_amps` for limb darkening.
-- [x] `bagle/model_jax.py`: the same switch in `FSPL.get_all_arrays_CI`, `FSPL._get_all_arrays_real`, `FSPL_Limb` and `BFSPL`. The traced paths (`fspl_log_likely_*`, `bagle/jax/bfs.py`) pick up the new kernel automatically.
+- [x] `bagle/model_jax.py`: the same switch in `FSPL.get_all_arrays_CI`, `FSPL._get_all_arrays_real`, `FSPL_Limb` and `BFSPL`. The traced paths (`fspl_log_likely_*`, `bagle/kernels/bfs.py`) pick up the new kernel automatically.
 - [x] Resolved outputs in both modules (`get_resolved_amplification`, `get_resolved_astrometry`) now return branch values. Outlines (`get_resolved_astrometry_outline`, `get_u_outline`, `get_resolved_shift_outline`) are unchanged.
 
 **Documentation:**
@@ -616,9 +616,9 @@ Source was read at these commits; nothing was run:
 
 ### Phase 2 — FSBL root robustness (size: M)
 
-- [x] `bagle/jax_physics.py`: new `quintic_coefficients_stable`, with cancellation-free coefficients and the origin on the low-mass lens. Switch the PSBL point-source solver and `bagle/jax/fsbl_contour.py` together. *(implemented as `stable_frame` + `stable_quintic_coeffs`, Twinkle Eq. 6; origin in a stable frame rather than on the low-mass lens)*
-- [x] `bagle/jax/fsbl_contour.py`, in `_binary_images`, `_aberth_roots` and `_limb_samples`: duplicate, Vieta, parity-sum and residual-sum checks, then a cold re-solve of flagged samples via `where` or a fixed top-$K$ of flagged samples. *(implemented as polynomial Newton polish plus a ranked Newton-step classifier that always keeps 3 or 5 images; no cold re-solve needed)*
-- [x] `bagle/fsbl_contour.py`, in `binary_images`: the same coefficients and checks, for host–traced parity.
+- [x] `bagle/kernels/jax_physics.py`: new `quintic_coefficients_stable`, with cancellation-free coefficients and the origin on the low-mass lens. Switch the PSBL point-source solver and `bagle/kernels/fsbl_jax.py` together. *(implemented as `stable_frame` + `stable_quintic_coeffs`, Twinkle Eq. 6; origin in a stable frame rather than on the low-mass lens)*
+- [x] `bagle/kernels/fsbl_jax.py`, in `_binary_images`, `_aberth_roots` and `_limb_samples`: duplicate, Vieta, parity-sum and residual-sum checks, then a cold re-solve of flagged samples via `where` or a fixed top-$K$ of flagged samples. *(implemented as polynomial Newton polish plus a ranked Newton-step classifier that always keeps 3 or 5 images; no cold re-solve needed)*
+- [x] `bagle/kernels/psbl.py`, in `binary_images`: the same coefficients and checks, for host–traced parity.
 - [x] Tests: *(new `tests/test_fsbl_roots.py`)*
   - extend `tests/test_fsbl_vs_vbm.py` and `tests/test_fsbl_jax_contour.py` to $q\in\{10^{-9},10^{-7},10^{-5},10^{-3},10^{-1},1\}$ and $s\in\{0.1,0.5,0.7,1,1.5,3,10\}$, on central and planetary tracks;
   - PSBL parity tests.
@@ -644,11 +644,11 @@ Source was read at these commits; nothing was run:
 
 ### Phase 4 — FSBL tiers (size: L)
 
-- [x] `bagle/jax/fsbl_contour.py`: new `fsbl_hexadecapole` and `fsbl_tiered_magnification_centroid(..., k_contour)`, with top-$K$ gather/scatter and an overflow count. The switch tests are folded into `fsbl_hexadecapole` (error proxies, image-count guard, caustic-distance guard) rather than a separate `fsbl_switch_tests`.
-- [x] `bagle/jax/fsbl.py`: the likelihood and track functions call the dispatcher `fsbl_mag_centroid` and take a new static `k_contour` argument. The same plumbing is in `bagle/jax/bfs.py`, `bfsbl.py`, `binary_kepler.py` and `psbl_frames.py`.
+- [x] `bagle/kernels/fsbl_jax.py`: new `fsbl_hexadecapole` and `fsbl_tiered_magnification_centroid(..., k_contour)`, with top-$K$ gather/scatter and an overflow count. The switch tests are folded into `fsbl_hexadecapole` (error proxies, image-count guard, caustic-distance guard) rather than a separate `fsbl_switch_tests`.
+- [x] `bagle/kernels/fsbl_jax.py`: the likelihood and track functions call the dispatcher `fsbl_mag_centroid` and take a new static `k_contour` argument. The same plumbing is in `bagle/kernels/bfs.py`, `bfsbl.py`, `binary_kepler.py` and `psbl_frames.py`.
 - [x] `model_jax.py` FSBL and BFSBL `jax_log_likely_*` methods take `k_contour`. $K$ is chosen by the fitter (`model_fitter_jax.estimate_k_contour`), not stored on the model; `fitter.data['k_contour']` overrides it.
 - [x] Overflow check: a compiled likelihood cannot warn, so `model_fitter_jax.k_contour_overflow(fitter, params)` recounts the hard epochs on the host (`count_hard_epochs`) and reports, per data set, how many exceed $K$ — run it at the best fit.
-- [ ] `bagle/fsbl_contour.py`: host twin `hexadecapole_images_amps`.
+- [ ] `bagle/kernels/fsbl.py`: host twin `hexadecapole_images_amps`.
 - [ ] **Acceptance:**
   - tiered results match the full contour to $\le10^{-5}$ in $\mathcal A$ and $\le10^{-6}\theta_E$ in $\mathbf X$ on the §6 tracks;
   - mean cost $\le100\,\mu$s per epoch on CPU for 1000 epochs with $K=50$;
@@ -656,7 +656,7 @@ Source was read at these commits; nothing was run:
 
 ### Phase 5 — FSBL resolved outputs, branch split (size: M)
 
-- [x] `bagle/fsbl_contour.py`: *(implemented in a new module, `bagle/fsbl_resolved.py`, rather than inside `_integrate_epoch`)*
+- [x] `bagle/kernels/fsbl.py`: *(implemented in a new module, `bagle/kernels/fsbl_resolved.py`, rather than inside `_integrate_epoch`)*
   - contour labelling in `_integrate_epoch` (union–find);
   - parity tracks and junction points;
   - the critical-curve cut (§5.10);
@@ -705,7 +705,7 @@ Source was read at these commits; nothing was run:
 
 ### Phase 8 — Cleanup and documentation (size: S)
 
-- [x] Remove the legacy kernels in `bagle/jax/fsbl.py` (`fsbl_magnification`, `fsbl_magnification_adaptive`, `magnification_one_static`, `images_on_source_limb_*`) and their tests in `tests/test_fsbl_kernel.py`. *(Done 2026-12-01 without a deprecation release, since the JAX kernels were never released; `bagle/jax/linear_sum_assignment.py` removed too; the remaining `test_fsbl_kernel.py` tests now exercise `fsbl_magnification_centroid`.)*
+- [x] Remove the legacy kernels in `bagle/jax/fsbl.py` (now `bagle/kernels/fsbl_jax.py`) (`fsbl_magnification`, `fsbl_magnification_adaptive`, `magnification_one_static`, `images_on_source_limb_*`) and their tests in `tests/test_fsbl_kernel.py`. *(Done 2026-12-01 without a deprecation release, since the JAX kernels were never released; `bagle/jax/linear_sum_assignment.py` removed too; the remaining `test_fsbl_kernel.py` tests now exercise `fsbl_magnification_centroid`.)*
 - [x] Update `finite_source_jax_plan.md` to point here; update `docs/changelog.rst`. *(`Gen_Use.rst` is an autodoc list; user-facing text went into `docs/FSPL.rst` and a "Finite-source models" section of `docs/fitting.rst` instead.)*
 - [x] Update the status and decision log of this note.
 
@@ -731,7 +731,7 @@ Source was read at these commits; nothing was run:
 ### Implementation log (2026-11-27 to 2026-11-29)
 
 **Phase 1.**
-- `fspl_contour.green_limb_images_amps` (NumPy) and `jax.fspl.fspl_images_amps` (JAX) implement §2.
+- `kernels.fspl.green_limb_images_amps` (NumPy) and `kernels.fspl_jax.fspl_images_amps` (JAX) implement §2.
 - Both model modules use the kernel for every epoch; the adaptive-mesh paths (`get_all_arrays_amg`, `amg_numpy`, `amg_*`) are removed.
 - Resolved outputs use the branch split.
 - **Measured.** Magnification error ≤ 1e-9 and centroid error ≤ 1e-10 $\theta_E$ for $\rho\le0.1$, against the Lee et al. quadrature reference. JAX costs 1.1 µs per epoch for the value and 1.4–1.6 µs for value plus gradient (50 nodes); the NumPy host costs 0.8 µs per epoch.
@@ -756,7 +756,7 @@ Source was read at these commits; nothing was run:
 - A prototype of the limb (Reynolds) identity converged no faster at these sample counts.
 - Options are listed in the decision log.
 
-**Phase 4 (kernels).** `jax.fsbl_contour.fsbl_hexadecapole` is tier 1:
+**Phase 4 (kernels).** `kernels.fsbl_jax.fsbl_hexadecapole` is tier 1:
 - 13 point-source solves per epoch, with the centre solved from the companion matrix and the other 12 warm-started by Aberth iterations;
 - error proxies from the fourth-order terms, plus two guards: a change in image count across the stencil, and a caustic distance below 3ρ.
 
@@ -782,15 +782,15 @@ Source was read at these commits; nothing was run:
 - The frozen-mesh `custom_jvp` and the $E^d$ refinement term remain options if HMC needs better crossing gradients.
 
 **Phase 4 (wiring, 2026-11-29).**
-- `jax.fsbl_contour.fsbl_mag_centroid(..., n_outline, k_contour)` is the single dispatcher: `k_contour=None` runs the contour on every epoch, an integer runs the tiered kernel.
-- A static `k_contour` argument is threaded through `jax/fsbl.py` (`fsbl_log_likely_photometry`, `fsbl_sky_images`, `fsbl_astrometry`, `fsbl_log_likely_astrometry`, `fsbl_photometry_tracks`, `fsbl_log_likely_photometry_tracks`), `jax/bfs.py` and `jax/bfsbl.py` (over the stacked 2N rows of both sources), `jax/binary_kepler.py`, `jax/psbl_frames.py` and the FSBL / BFSBL `jax_log_likely_*` methods in `model_jax.py`.
+- `kernels.fsbl_jax.fsbl_mag_centroid(..., n_outline, k_contour)` is the single dispatcher: `k_contour=None` runs the contour on every epoch, an integer runs the tiered kernel.
+- A static `k_contour` argument is threaded through `kernels/fsbl_jax.py` (`fsbl_log_likely_photometry`, `fsbl_sky_images`, `fsbl_astrometry`, `fsbl_log_likely_astrometry`, `fsbl_photometry_tracks`, `fsbl_log_likely_photometry_tracks`), `kernels/bfs.py` and `kernels/bfsbl.py` (over the stacked 2N rows of both sources), `kernels/binary_kepler.py`, `kernels/psbl_frames.py` and the FSBL / BFSBL `jax_log_likely_*` methods in `model_jax.py`.
 - Tier tolerances are module constants `TIER_TOL_MAG = 1e-4` and `TIER_TOL_CEN = 1e-5`.
 - **Fitter.** `model_fitter_jax.build_explicit_jax_loglik_fn` chooses $K$ per data set with `estimate_k_contour`: the hexadecapole tier is evaluated at the prior median and 8 seeded prior draws, the failing epochs are counted, and $K=\lceil1.5\max_i n_{\rm fail,i}\rceil+16$. If $K\ge N$ the full contour is used. Results are stored in `fitter.k_contour_estimates`.
 - **Override.** `fitter.data['k_contour']` may be an int, `'full'` (contour at every epoch) or `'auto'` (default). It is part of the compile cache key.
 - **Overflow.** `k_contour_overflow(fitter, params)` reports hard epochs beyond $K$ per data set after a fit.
 - **Deviation:** binary-source (BFSBL) models have no contour frame, so `'auto'` gives the full contour for them; an integer override still applies.
 
-**Phase 5.** `bagle.fsbl_resolved` gives per-image values with the branch split:
+**Phase 5.** `bagle.kernels.fsbl_resolved` gives per-image values with the branch split:
 - contour labelling by union–find;
 - critical-curve loops with exact Green's-theorem areas;
 - junction pairing of mixed contours by a source-plane test;
@@ -855,10 +855,10 @@ What the comparison shows:
 ![FSPL per-image values](finite_source_kernels/f12_fspl_resolved.png)
 
 **Phase 6 (2026-12-01).** [Wang (2026)](#ref-wang26) writes the linear-law magnification as $(1-\Gamma)A_0(\rho)+\tfrac32\Gamma\int_0^1 A_0(\rho\sqrt{1-\mu^2})(1-\mu^2)\,d\mu$ — the nested-disk form BAGLE already used — and gains speed from adaptive Simpson in $\mu$. For static shapes BAGLE now splits each disk value into the parts of §2 instead:
-- the closed-form elliptic parts ($I_0$, $J$, $\mathbf M$; `fspl_contour.disk_closed_moments`) carry the logarithmic kink where the disk edge crosses the lens, but cost one AGM each (11 ns against 377 ns for a 50-node limb sum), so they get 12 graded Gauss–Legendre nodes per side of the kink;
+- the closed-form elliptic parts ($I_0$, $J$, $\mathbf M$; `kernels.fspl.disk_closed_moments`) carry the logarithmic kink where the disk edge crosses the lens, but cost one AGM each (11 ns against 377 ns for a 50-node limb sum), so they get 12 graded Gauss–Legendre nodes per side of the kink;
 - the limb-sum remainders (`disk_remainder_moments`) are smooth, so they get only $2n_{\rm rem}=8$ disks: Gauss–Legendre on each side of the kink with the lens inside, and Gauss–Jacobi in $t=\mu^2$ (weight $t^{-1/2}$) outside, where the integrand is an even analytic function of $\mu$.
 
-`fspl_contour.green_ld_images_amps` (NumPy) and `jax.fspl._ld_disk_moments` (JAX) implement it; models default to `ld_n_nodes = LD_N_REM = 4`. Against a 129-disk reference with $\Gamma=1$: magnification $\le2\times10^{-7}$ for $\rho\le0.1$, $2\times10^{-6}$ at $\rho=0.3$, $6\times10^{-6}$ at $\rho=0.5$; centroid $\le10^{-7}\rho$ for $\rho\le0.1$. JAX cost 3.95 → 1.12 µs per epoch (4× the uniform source). Two observations from the scan: quadratic grading of smooth integrands hurts (it raises the polynomial degree), and graded nodes are only needed where there is a kink.
+`kernels.fspl.green_ld_images_amps` (NumPy) and `kernels.fspl_jax._ld_disk_moments` (JAX) implement it; models default to `ld_n_nodes = LD_N_REM = 4`. Against a 129-disk reference with $\Gamma=1$: magnification $\le2\times10^{-7}$ for $\rho\le0.1$, $2\times10^{-6}$ at $\rho=0.3$, $6\times10^{-6}$ at $\rho=0.5$; centroid $\le10^{-7}\rho$ for $\rho\le0.1$. JAX cost 3.95 → 1.12 µs per epoch (4× the uniform source). Two observations from the scan: quadratic grading of smooth integrands hurts (it raises the polynomial degree), and graded nodes are only needed where there is a kink.
 
 *FSBL contour tier (not adopted).* The 25-disk rule (3 intervals split at caustic-tangency radii × 8 smoothstep-graded nodes) was scanned against a 73-disk reference on the central, resonant and planetary tracks ($\Gamma=0.6$, 40 epochs each). Ungraded nodes cut the *median* error from ~1e-3 to 1e-11 at 10 disks (grading spoils the smooth epochs, as for FSPL), but the *maximum*, at epochs where a disk edge is tangent to a caustic, converges slowly whatever the grading or the number of split slots: at 13–21 disks it is 2e-4–8e-4 (central), 5e-5–1e-4 (resonant), 1e-6–6e-5 (planetary), against 5.4e-4, 1.8e-5 and 2e-7 for the current 25 disks. The current rule stays; a cheaper one needs a better treatment of the tangency singularity (or Wang's adaptive splitting).
 

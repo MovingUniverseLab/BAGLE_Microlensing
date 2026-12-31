@@ -15,7 +15,7 @@ pytest.importorskip("jax")
 
 import jax
 import bagle.model_jax as model_jax
-from bagle.jax.fspl import fspl_images_amps, fspl_magnification
+from bagle.kernels.fspl_jax import fspl_images_amps, fspl_magnification
 from bagle.model_fitter_jax import (
     MicrolensSolver,
     build_explicit_jax_loglik_fn,

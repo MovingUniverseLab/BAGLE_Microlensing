@@ -5,9 +5,9 @@ import os
 import numpy as np
 import pytest
 
-from bagle import jax_physics
+from bagle.kernels import jax_physics
 from bagle import model_jax as model
-from bagle.jax.geometry import derive_psbl_photastrom_param1
+from bagle.kernels.geometry import derive_psbl_photastrom_param1
 from bagle.model_fitter_jax import (
     MicrolensSolver,
     build_explicit_jax_loglik_fn,

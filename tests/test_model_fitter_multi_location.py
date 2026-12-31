@@ -525,7 +525,7 @@ def test_joint_context_reads_each_filter_origin():
     origin is the fixed value. The context likelihood matches
     the NumPy likelihood.
     """
-    from bagle import jax_physics
+    from bagle.kernels import jax_physics
     from bagle import model_fitter_jax
 
     data = make_data(

@@ -16,7 +16,7 @@ jax = pytest.importorskip("jax")
 jax.config.update("jax_enable_x64", True)
 
 from bagle import frame_convert
-from bagle import jax_physics
+from bagle.kernels import jax_physics
 from bagle import model
 from bagle import model_jax
 from bagle.model_fitter_jax import MicrolensSolver, build_explicit_jax_loglik_fn

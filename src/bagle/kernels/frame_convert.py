@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from functools import partial
 
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.frame_convert')
+
 import jax
 import jax.numpy as jnp
 import numpy as np

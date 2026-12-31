@@ -51,10 +51,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from scipy.integrate import quad
 
-from bagle import fsbl_contour
-from bagle import fspl_contour
-from bagle.jax import fsbl_contour as fsbl_jax
-from bagle.jax import fspl as fspl_jax
+from bagle.kernels import fsbl as fsbl_np
+from bagle.kernels import fspl as fspl_np
+from bagle.kernels import fsbl_jax
+from bagle.kernels import fspl_jax
 
 OUT_DIR = Path(__file__).resolve().parents[1]
 
@@ -216,7 +216,7 @@ def fspl_codes(u, rho):
     mags, cens = {}, {}
 
     # BAGLE NumPy: branch-split kernel (sum of the two images).
-    images, amps = fspl_contour.green_limb_images_amps(u + 0j, rho, N_FSPL)
+    images, amps = fspl_np.green_limb_images_amps(u + 0j, rho, N_FSPL)
     mags['BAGLE NumPy'] = amps.sum(axis=1)
     cens['BAGLE NumPy'] = ((images[:, :, 0] * amps).sum(axis=1)
                               / mags['BAGLE NumPy'])
@@ -375,7 +375,7 @@ def run_fspl_resolved():
         amps_ref, pos_ref = fspl_branch_reference(u, rho)
 
         # BAGLE per-image values; image x positions are column 0.
-        images_n, amps_n = fspl_contour.green_limb_images_amps(u + 0j, rho,
+        images_n, amps_n = fspl_np.green_limb_images_amps(u + 0j, rho,
                                                                N_FSPL)
         u_vec = jnp.stack([jnp.asarray(u), jnp.zeros(u.size)], axis=-1)
         images_j, amps_j = fspl_jax.fspl_images_amps(u_vec, rho, N_FSPL)
@@ -449,10 +449,10 @@ def fsbl_track(s, q, offset, angle, half, n=None):
     zeta : ndarray, complex, shape (n,)
         Source centres in the centre-of-mass frame.
     lens : tuple
-        ``(z1, z2, m1, m2)`` from :func:`bagle.fsbl_contour.lens_positions_cm`.
+        ``(z1, z2, m1, m2)`` from :func:`bagle.kernels.fsbl.lens_positions_cm`.
     """
     n = N_TRACK if n is None else n
-    z1, z2, m1, m2 = fsbl_contour.lens_positions_cm(s, q)
+    z1, z2, m1, m2 = fsbl_np.lens_positions_cm(s, q)
     x = np.linspace(-half, half, n)
     zeta = complex(z1) + offset + x * np.exp(1j * angle)
 
@@ -541,7 +541,7 @@ def fsbl_codes(zeta, s, q, rho, lens):
     mags, cens = {}, {}
 
     # BAGLE NumPy: host adaptive contour (centroid columns [E, N]).
-    cen_h, mag_h = fsbl_contour.adaptive_limb_images_amps(
+    cen_h, mag_h = fsbl_np.adaptive_limb_images_amps(
         zeta, rho, s, q, n_init=64, tol=1e-4, max_pts=1024)
     mags['BAGLE NumPy'], cens['BAGLE NumPy'] = mag_h, cen_h
 
@@ -774,7 +774,7 @@ def run_resolved():
     summary : dict
         Epochs compared and maximum relative per-image difference.
     """
-    from bagle import fsbl_resolved
+    from bagle.kernels import fsbl_resolved
 
     name, s, q, rho, offset, angle, half = TRACKS[2]
     zeta, (z1, z2, m1, m2) = fsbl_track(s, q, offset, angle, half, n=60)
@@ -902,7 +902,7 @@ def run_timing():
             print(f'  timing {code} N={n}: {entry[n]}')
 
         # Host codes: value only.
-        t_host = best_time(lambda: fsbl_contour.adaptive_limb_images_amps(
+        t_host = best_time(lambda: fsbl_np.adaptive_limb_images_amps(
             zeta, rho, s, q, n_init=64, tol=1e-4, max_pts=1024), n_repeat=1)
         summary.setdefault('BAGLE NumPy', {})[n] = {'value': 1e6 * t_host / n}
         t_vbm = best_time(lambda: vbm_fsbl(zeta, s, q, rho, tol=1e-4),

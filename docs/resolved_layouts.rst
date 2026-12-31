@@ -427,13 +427,13 @@ There is no per-image parity for the integrated FSBL image. For the
 individual image outlines and their parities, use
 ``FSBL._image_outline`` or ``get_resolved_astrometry_outline``.
 
-The legacy per-epoch limb pipeline that predates :mod:`bagle.fsbl_contour`
+The legacy per-epoch limb pipeline that predates :mod:`bagle.kernels.fsbl`
 is removed from ``FSBL`` in ``bagle.model_jax``: ``magnification_one``,
 ``images_on_source_limb``, the segment/contour helpers it used
 (``get_segments``, ``permute_images``, ``merge_open_segments``,
 ``integrate_unif``, ``polygonal_area_with_parity`` and the rest) and the
 ``fsbl_niter`` attribute. Nothing in BAGLE called them; the JAX ports in
-:mod:`bagle.jax.fsbl` are unchanged.
+:mod:`bagle.kernels.fsbl_jax` are unchanged.
 
 6. Resolved photometry no longer includes the blend
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -32,9 +32,9 @@ from astropy.coordinates import SkyCoord
 import astropy.units as u
 
 from bagle import frame_convert as fc
-from bagle import fspl_contour
+from bagle.kernels import fspl as fspl_np
 from bagle import model
-from bagle.jax.fspl import (fspl_images_amps, fspl_magnification,
+from bagle.kernels.fspl_jax import (fspl_images_amps, fspl_magnification,
                             fspl_magnification_centroid)
 
 # ---------------------------------------------------------------------------
@@ -1383,14 +1383,14 @@ def test_fspl_contour_derivatives_match_finite_differences():
     """
     Analytic image derivative and Eq. 14 wedge vs finite differences.
 
-    Checks :func:`bagle.fspl_contour.point_lens_image_derivatives` for both
+    Checks :func:`bagle.kernels.fspl.point_lens_image_derivatives` for both
     images along an off-centre source limb.
     """
     zeta_c, rho, h = 0.3 - 0.2j, 0.5, 1e-4
     theta = np.linspace(0.1, 6.0, 9)
 
     def limb_images(th):
-        return fspl_contour.point_lens_images(zeta_c + rho * np.exp(1j * th))
+        return fspl_np.point_lens_images(zeta_c + rho * np.exp(1j * th))
 
     for k in range(2):
         z0 = limb_images(theta)[k]
@@ -1402,7 +1402,7 @@ def test_fspl_contour_derivatives_match_finite_differences():
         fd2 = (z_p - 2 * z0 + z_m) / h ** 2
         fd_wedge = (np.conjugate(fd1) * fd2).imag
 
-        dz, wedge = fspl_contour.point_lens_image_derivatives(
+        dz, wedge = fspl_np.point_lens_image_derivatives(
             z0, 1j * rho * np.exp(1j * theta), rho)
 
         assert np.max(np.abs(dz / fd1 - 1)) < 1e-6
@@ -1445,7 +1445,7 @@ def test_fspl_centroid_rotation_invariant(rho):
 
         along_by_code = {}
         for name, (img, amp) in [
-            ("njx", fspl_contour.limb_images_amps(
+            ("njx", fspl_np.limb_images_amps(
                 zeta_c, rho, theta, np.full(tau.size, n_pts))),
             ("jax", fspl_images_amps(u_vec, rho, n_pts)),
         ]:
@@ -1679,7 +1679,7 @@ def test_fspl_limb_njx_jax_vs_quad_and_vbm(u0, rho, gamma):
     # VBM ESPL with the matching linear coefficient.
     vbm = VBMicrolensing.VBMicrolensing()
     vbm.Tol, vbm.RelTol, vbm.astrometry = 1e-6, 1e-7, True
-    vbm.a1 = float(fspl_contour.gamma_to_u(gamma))
+    vbm.a1 = float(fspl_np.gamma_to_u(gamma))
     a_vbm = np.zeros(u_amp.size)
     shift_vbm = np.zeros(u_amp.size)
     for i, x in enumerate(u_amp):
@@ -1781,7 +1781,7 @@ def test_fspl_limb_jax_likelihood_vs_njx():
     None
     """
     from bagle import model_jax
-    from bagle.jax_physics import (gaussian_astrometry_log_likelihood_sum,
+    from bagle.kernels.jax_physics import (gaussian_astrometry_log_likelihood_sum,
                                    gaussian_log_likelihood_sum)
 
     u0, rho, gamma = 0.02, 0.05, 0.6

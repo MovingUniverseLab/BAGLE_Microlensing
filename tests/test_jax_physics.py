@@ -1,9 +1,10 @@
-"""Tests for stateless PSBL JAX physics in bagle.jax_physics."""
+"""Tests for stateless PSBL JAX physics in bagle.kernels.jax_physics."""
 import jax
 import numpy as np
 import pytest
 
-from bagle import jax_physics, model_jax as model
+from bagle import model_jax as model
+from bagle.kernels import jax_physics
 
 
 def _sort_roots(z_row):

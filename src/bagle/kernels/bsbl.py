@@ -4,11 +4,14 @@ Traced point-source binary-lens, binary-source likelihoods (BSBL).
 The host evaluates each source with the binary-lens image solver and
 flux-weights the two sources. These kernels do the same thing from a packed
 parameter vector, for the static, linear, accelerated and Keplerian
-families. Finite-source BFSBL stays in :mod:`bagle.jax.bfs`.
+families. Finite-source BFSBL stays in :mod:`bagle.kernels.bfs`.
 """
+from bagle._optional import require_packages
+require_packages(('jax', 'jaxlib'), 'bagle.kernels.bsbl')
+
 import jax.numpy as jnp
 
-from bagle.jax.geometry import (
+from bagle.kernels.geometry import (
     _DAYS_PER_YEAR,
     _EINSTEIN_M_PER_MSUN,
     _KAPPA_MAS_MSUN,
@@ -18,9 +21,9 @@ from bagle.jax.geometry import (
     _RAD_TO_MAS,
     u0_hat_from_thetaE_hat_jax,
 )
-from bagle.jax.orbits import oal2xy
-from bagle.jax.fsbl import resolved_lens_fluxes_jax
-from bagle.jax_physics import (
+from bagle.kernels.orbits import oal2xy
+from bagle.kernels.fsbl_jax import resolved_lens_fluxes_jax
+from bagle.kernels.jax_physics import (
     flux2mag_jax,
     gaussian_astrometry_log_likelihood_sum,
     gaussian_log_likelihood_sum,
@@ -563,7 +566,7 @@ def bsbl_log_likely_astrometry(p, t, x_obs, y_obs, x_err, y_err, b_sff,
     scan_angle : array_like or None, optional
         Gaia scan angle per epoch (degrees) for along-scan-only data
         (``y_obs`` and ``y_err`` None); see
-        :func:`bagle.jax_physics.astrometry_in_data_frame`.
+        :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
     Returns
     -------
@@ -653,7 +656,7 @@ class _BSBLLnL:
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------

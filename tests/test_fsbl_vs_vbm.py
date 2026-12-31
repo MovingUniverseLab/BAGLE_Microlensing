@@ -1,5 +1,5 @@
 """
-Validate ``bagle.fsbl_contour`` against VBMicrolensing BinaryMag2.
+Validate ``bagle.kernels.fsbl`` against VBMicrolensing BinaryMag2.
 
 Photometry and astrometry (uniform and limb-darkened) on caustic-crossing
 and off-caustic tracks. Plots go under ``tests/plots/fsbl_vs_vbm/``.
@@ -22,9 +22,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import VBMicrolensing as VBM
 
-from bagle import fsbl_contour as fc
-from bagle import psbl
-from bagle.fspl_contour import gamma_to_u
+from bagle.kernels import fsbl as fc
+from bagle.kernels import psbl
+from bagle.kernels.fspl import gamma_to_u
 
 PLOT_DIR = Path(__file__).resolve().parent / "plots" / "fsbl_vs_vbm"
 PLOT_DIR.mkdir(parents=True, exist_ok=True)
@@ -243,7 +243,7 @@ def test_fsbl_image_derivatives_finite_diff():
 def test_bfspl_matches_two_fspl_sources():
     """BFSPL contour rebuild equals flux-weighted sum of two FSPL sources."""
     from bagle import model_jax as mj
-    from bagle import fspl_contour
+    from bagle.kernels import fspl as fspl_np
 
     kw = dict(
         mL=1.0, t0=57000.0, beta=0.8, dL=4000.0, dL_dS=0.5,
@@ -258,9 +258,9 @@ def test_bfspl_matches_two_fspl_sources():
     u = bf.get_u(t)
     rho_pri = bf.radiusS_pri * 1e3 / bf.thetaE_amp
     rho_sec = bf.radiusS_sec * 1e3 / bf.thetaE_amp
-    _, a1 = fspl_contour.adaptive_limb_images_amps(
+    _, a1 = fspl_np.adaptive_limb_images_amps(
         u[:, 0, 0] + 1j * u[:, 0, 1], rho_pri)
-    _, a2 = fspl_contour.adaptive_limb_images_amps(
+    _, a2 = fspl_np.adaptive_limb_images_amps(
         u[:, 1, 0] + 1j * u[:, 1, 1], rho_sec)
     assert np.max(np.abs(amp[:, 0].sum(axis=1) - a1.sum(axis=1))) < 2e-6
     assert np.max(np.abs(amp[:, 1].sum(axis=1) - a2.sum(axis=1))) < 2e-6

@@ -30,7 +30,7 @@ import matplotlib.pyplot as plt
 import jax
 
 import test_model_vs_vbm as T
-from bagle.jax.fspl import fspl_magnification_centroid
+from bagle.kernels.fspl_jax import fspl_magnification_centroid
 
 N_REPEAT = 5
 

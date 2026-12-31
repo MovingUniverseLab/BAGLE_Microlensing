@@ -2,7 +2,8 @@
 import numpy as np
 import pytest
 
-from bagle import jax_physics, model_jax as model
+from bagle import model_jax as model
+from bagle.kernels import jax_physics
 from bagle.model_fitter_jax import (
     LogLikelihoodOp,
     MicrolensSolver,
@@ -454,8 +455,8 @@ def _fspl_phot_host_and_vec(n_outline=_FSPL_N_OUTLINE):
 
 def test_A09_fspl_traced_mag_matches_host():
     """A-09: traced FSPL magnitudes vs host get_photometry."""
-    from bagle.jax.fspl import fspl_photometry
-    from bagle.jax.geometry import derive_pspl_static_geometry
+    from bagle.kernels.fspl_jax import fspl_photometry
+    from bagle.kernels.geometry import derive_pspl_static_geometry
 
     inst, t, _vec, kw = _fspl_phot_host_and_vec()
     host = np.asarray(inst.get_photometry(t), dtype=np.float64)
@@ -494,8 +495,8 @@ def test_G01_fspl_loglik_grad_t0_tE_radiusS():
     jax = pytest.importorskip("jax")
     import jax.numpy as jnp
 
-    from bagle.jax.fspl import fspl_log_likely_photometry
-    from bagle.jax.geometry import derive_pspl_static_geometry
+    from bagle.kernels.fspl_jax import fspl_log_likely_photometry
+    from bagle.kernels.geometry import derive_pspl_static_geometry
 
     inst, t, vec, kw = _fspl_phot_host_and_vec(n_outline=200)
     mag_obs = np.asarray(inst.get_photometry(t), dtype=np.float64) + 0.02

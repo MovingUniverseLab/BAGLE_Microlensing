@@ -9,7 +9,7 @@ Two methods live here.
    summed on fixed limb nodes. Gives the total magnification and centroid
    and the per-image values of the *branch split*: light outside (+) and
    inside (-) the Einstein ring, both non-negative. The JAX twin is
-   :func:`bagle.jax.fspl.fspl_images_amps`. The derivation, accuracy and
+   :func:`bagle.kernels.fspl_jax.fspl_images_amps`. The derivation, accuracy and
    timing are in ``docs/dev/finite_source_kernels.md``.
 
 2. :func:`adaptive_limb_images_amps`, :func:`uniform_limb_images_amps` and
@@ -30,7 +30,7 @@ _EPS = 1e-15
 
 # ---------------------------------------------------------------------------
 # Constants of the production (limb-integral) kernel. The JAX twin in
-# bagle.jax.fspl uses the same values.
+# bagle.kernels.fspl_jax uses the same values.
 # ---------------------------------------------------------------------------
 
 # Limb nodes used when a model does not set n_outline.
@@ -760,7 +760,7 @@ def green_limb_images_amps(zeta_c, rho, n_nodes=DEFAULT_N_NODES):
     FSPL branch-split images and magnifications of uniform disks.
 
     Production kernel of the NumPy model paths; the JAX twin is
-    :func:`bagle.jax.fspl.fspl_images_amps`. Its call signature matches the
+    :func:`bagle.kernels.fspl_jax.fspl_images_amps`. Its call signature matches the
     ``disk_images_amps`` callables used by :func:`ld_images_amps`, which
     sums nested disks for limb darkening.
 

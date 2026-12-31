@@ -392,14 +392,14 @@ Every change above is made in both `bagle.model` (NumPy reference) and
   `lens-linacc-flip` task). Option C means that any future Keplerian
   kernel can work in the CoM frame with no root solve inside the traced
   function.
-* **`src/bagle/jax/`:**
-  * `jax/orbits.py`: give `oal2xy` the same angle-convention docstring
+* **`src/bagle/kernels/`** (`src/bagle/jax/` when this was written):
+  * `kernels/orbits.py`: give `oal2xy` the same angle-convention docstring
     as `orbits.Orbit.oal2xy` (Omega from North through East, ω from the
     shared ascending node along the motion, the secondary at ω + 180).
-  * `jax/geometry.py`: no change. Its PSBL derivations are for static
+  * `kernels/geometry.py`: no change. Its PSBL derivations are for static
     classes, which keep the midpoint frame; its `geom` variables mean
     "geometry tuple", not midpoint.
-  * `jax/bspl.py`: no change here. It reads `t0_pri` / `t0_sec` /
+  * `kernels/bspl.py`: no change here. It reads `t0_pri` / `t0_sec` /
     `u0_sec`, which belong to the `bsource-alongtrack` task.
   * `jax/bsbl.py`: an orphaned stub. It imports the removed
     `bagle.jax.layout_registry`, fails on import, and nothing imports

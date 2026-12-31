@@ -1,5 +1,5 @@
 """
-Traced binary-source finite-source likelihoods (:mod:`bagle.jax.bfs`).
+Traced binary-source finite-source likelihoods (:mod:`bagle.kernels.bfs`).
 
 Checks the BFSPL and BFSBL Param1 ``jax_log_likely_*`` methods against the
 host photometry and astrometry, and that their gradients are finite.
@@ -13,7 +13,7 @@ jax = pytest.importorskip("jax")
 
 import jax.numpy as jnp
 
-from bagle import jax_physics
+from bagle.kernels import jax_physics
 from bagle import model_jax as mj
 
 # Per-filter parameters (lists on the host model).

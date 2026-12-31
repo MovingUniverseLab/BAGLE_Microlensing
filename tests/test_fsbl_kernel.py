@@ -10,7 +10,7 @@ jnp = pytest.importorskip("jax.numpy")
 jax.config.update("jax_enable_x64", True)
 
 from bagle import model_jax as mj
-from bagle.jax import fsbl_contour as fsbl_jax
+from bagle.kernels import fsbl_jax
 
 
 def _wide_fsbl_setup(radiusS=2e-4, n_outline=120, beta=2.0):

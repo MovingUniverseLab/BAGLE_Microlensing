@@ -523,7 +523,7 @@ import jax.numpy as jnp
 from jax import vmap, jit, lax
 jax.config.update('jax_enable_x64', True)
 
-from bagle import jax_physics
+from bagle.kernels import jax_physics
 
 
 # Concrete classes whose jax_log_likely_* methods have been checked
@@ -923,10 +923,10 @@ JAX_LIKELIHOOD_CLASSES = frozenset([
 from bagle import frame_convert as fc
 from bagle.binary_frames import (BinaryFramesMixin, KeplerianFrame,
                                  clear_lazy_frames)
-from bagle import fspl_contour
-from bagle import fsbl_contour
-from bagle import fsbl_resolved
-from bagle import psbl
+from bagle.kernels import fspl
+from bagle.kernels import fsbl
+from bagle.kernels import fsbl_resolved
+from bagle.kernels import psbl
 from bagle import orbits as orbits
 from bagle import parallax
 from bagle.model import (
@@ -3248,14 +3248,14 @@ class PSPL_AstromParam3(PSPL_Param):
             Precomputed parallax table for this data set's observer.
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data;
-            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            see :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
         lnL : float
             Summed astrometric log-likelihood.
         """
-        from bagle.jax.geometry import derive_pspl_photastrom_log10_thetaE
+        from bagle.kernels.geometry import derive_pspl_photastrom_log10_thetaE
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_pspl_photastrom_log10_thetaE(
@@ -3589,7 +3589,7 @@ class PSPL_PhotParam1(PSPL_Param):
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True):
         """Evaluate this parameterization's photometric likelihood."""
-        from bagle.jax.geometry import derive_pspl_static_geometry
+        from bagle.kernels.geometry import derive_pspl_static_geometry
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         u0, thetaE_hat, _ = derive_pspl_static_geometry(
@@ -3717,7 +3717,7 @@ class PSPL_PhotParam2(PSPL_Param):
                                   mag_base, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True):
         """Evaluate this parameterization's photometric likelihood."""
-        from bagle.jax.geometry import derive_pspl_static_geometry
+        from bagle.kernels.geometry import derive_pspl_static_geometry
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         u0, thetaE_hat, _ = derive_pspl_static_geometry(
@@ -3850,7 +3850,7 @@ class PSPL_PhotParam3(PSPL_Param):
                                   mag_base, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True):
         """Evaluate this parameterization's photometric likelihood."""
-        from bagle.jax.geometry import derive_pspl_phot_log
+        from bagle.kernels.geometry import derive_pspl_phot_log
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         u0, thetaE_hat, tE, piE_E, piE_N = derive_pspl_phot_log(
@@ -4016,7 +4016,7 @@ class PSPL_PhotParam4(PSPL_Param):
         lnL : float
             Summed photometric log-likelihood.
         """
-        from bagle.jax.geometry import _piE_EN
+        from bagle.kernels.geometry import _piE_EN
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
 
@@ -4344,8 +4344,8 @@ class PSPL_PhotParam1_geoproj(PSPL_PhotParam1):
         lnL : float
             Summed photometric log-likelihood.
         """
-        from bagle.jax.frame_convert import geo_phot_to_helio_jax
-        from bagle.jax.geometry import derive_pspl_static_geometry
+        from bagle.kernels.frame_convert import geo_phot_to_helio_jax
+        from bagle.kernels.geometry import derive_pspl_static_geometry
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
 
@@ -4509,7 +4509,7 @@ class PSPL_PhotAstromParam1(PSPL_Param):
             Precomputed parallax table for this data set's observer.
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data;
-            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            see :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -4707,7 +4707,7 @@ class PSPL_PhotAstromParam2(PSPL_Param):
 
     @classmethod
     def _jax_geometry(cls, vec):
-        from bagle.jax.geometry import derive_pspl_photastrom_reduced
+        from bagle.kernels.geometry import derive_pspl_photastrom_reduced
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_pspl_photastrom_reduced(
@@ -4758,7 +4758,7 @@ class PSPL_PhotAstromParam2(PSPL_Param):
             Precomputed parallax table for this data set's observer.
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data;
-            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            see :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -4958,7 +4958,7 @@ class PSPL_PhotAstromParam3(PSPL_Param):
 
     @classmethod
     def _jax_geometry(cls, vec):
-        from bagle.jax.geometry import derive_pspl_photastrom_log10_thetaE
+        from bagle.kernels.geometry import derive_pspl_photastrom_log10_thetaE
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_pspl_photastrom_log10_thetaE(
@@ -5010,7 +5010,7 @@ class PSPL_PhotAstromParam3(PSPL_Param):
             Precomputed parallax table for this data set's observer.
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data;
-            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            see :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -5205,7 +5205,7 @@ class PSPL_PhotAstromParam3_RefPar(PSPL_PhotAstromParam3):
         geom : tuple
             Shared PSPL geometry, including source and lens positions.
         """
-        from bagle.jax.geometry import derive_pspl_photastrom_log10_thetaE
+        from bagle.kernels.geometry import derive_pspl_photastrom_log10_thetaE
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_pspl_photastrom_log10_thetaE(
@@ -5278,7 +5278,7 @@ class PSPL_PhotAstromParam3_RefPar(PSPL_PhotAstromParam3):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -5581,7 +5581,7 @@ class PSPL_PhotAstromParam4_RefPar(PSPL_PhotAstromParam4):
         geom : tuple
             Shared PSPL geometry, including source and lens positions.
         """
-        from bagle.jax.geometry import derive_pspl_photastrom_reduced
+        from bagle.kernels.geometry import derive_pspl_photastrom_reduced
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_pspl_photastrom_reduced(
@@ -5654,7 +5654,7 @@ class PSPL_PhotAstromParam4_RefPar(PSPL_PhotAstromParam4):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -6436,7 +6436,7 @@ class PSPL_PhotAstromParam8(PSPL_PhotAstromParam7):
     """
 
     # Trajectory-relative u0_amp sign; read by the traced likelihood
-    # (bagle.jax.pspl_reduced._PSPLReducedLnL).
+    # (bagle.kernels.pspl_reduced._PSPLReducedLnL).
     u0_perp = True
 
     def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
@@ -8248,7 +8248,7 @@ class PSBL(PSPL, BinaryFramesMixin):
         Binary lens image positions (production path).
 
         Same NumPy solver as ``bagle.model``
-        (:func:`bagle.psbl.binary_images`).
+        (:func:`bagle.kernels.psbl.binary_images`).
 
         Parameters
         ----------
@@ -8635,7 +8635,7 @@ class PSBL(PSPL, BinaryFramesMixin):
 
     def get_image_pos_arr_jax(self, w, z1, z2, m1, m2, check_sols=False):
         """
-        JAX version of get_image_pos_arr (delegates to ``bagle.jax_physics``).
+        JAX version of get_image_pos_arr (delegates to ``bagle.kernels.jax_physics``).
 
         Parameters
         ----------
@@ -9914,7 +9914,7 @@ root_tol : float
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True):
         """Evaluate static PSBL photometry for this parameterization."""
-        from bagle.jax.geometry import derive_psbl_photastrom_param1
+        from bagle.kernels.geometry import derive_psbl_photastrom_param1
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_psbl_photastrom_param1(
@@ -9963,14 +9963,14 @@ root_tol : float
             Precomputed parallax table for this data set's observer.
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data;
-            see :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            see :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
         lnL : float
             Summed astrometric log-likelihood.
         """
-        from bagle.jax.geometry import derive_psbl_photastrom_param1
+        from bagle.kernels.geometry import derive_psbl_photastrom_param1
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_psbl_photastrom_param1(
@@ -10117,12 +10117,12 @@ class _PSBLOrbitTracedParam1:
             Parameter name -> traced value.
         args : tuple
             ``(t0, xS0, xL0, muS, muL, thetaE_amp, off1, off2, m1, m2)`` for
-            :func:`bagle.jax_physics.psbl_sky_images`; ``off1`` and ``off2``
+            :func:`bagle.kernels.jax_physics.psbl_sky_images`; ``off1`` and ``off2``
             have shape ``(N_times, 2)``.
         piS, piL : jnp.ndarray, float, shape = ()
             Source and lens parallax (mas).
         """
-        from bagle.jax.geometry import derive_psbl_photastrom_param1
+        from bagle.kernels.geometry import derive_psbl_photastrom_param1
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
 
@@ -10200,7 +10200,7 @@ class _PSBLOrbitTracedParam1:
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -18630,7 +18630,7 @@ class _PSTLKeplerTraced:
     Traced likelihoods for Keplerian PSTL PhotAstrom (EllOrbs) Params.
 
     Each Param class supplies ``_jax_kepler_geom(p, t)``, returning the
-    tuple from :func:`bagle.jax.geometry.derive_pstl_photastrom_ellorbs_param1`.
+    tuple from :func:`bagle.kernels.geometry.derive_pstl_photastrom_ellorbs_param1`.
     Lens offsets change every epoch; the triple-lens solver is the same as
     the static PSTL path.
     """
@@ -18638,7 +18638,7 @@ class _PSTLKeplerTraced:
     @classmethod
     def _jax_kepler_tracks(cls, vec, t):
         """
-        Sky-track arguments for :func:`bagle.jax.pstl.pstl_sky_images`.
+        Sky-track arguments for :func:`bagle.kernels.pstl.pstl_sky_images`.
 
         Parameters
         ----------
@@ -18688,7 +18688,7 @@ class _PSTLKeplerTraced:
         lnL : jnp.ndarray
             Gaussian photometric log-likelihood.
         """
-        from bagle.jax.pstl import pstl_log_likely_photometry_tracks
+        from bagle.kernels.pstl import pstl_log_likely_photometry_tracks
 
         args, piS, piL = cls._jax_kepler_tracks(vec, t)
         lnL = pstl_log_likely_photometry_tracks(
@@ -18718,14 +18718,14 @@ class _PSTLKeplerTraced:
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
         lnL : jnp.ndarray
             Gaussian astrometric log-likelihood.
         """
-        from bagle.jax.pstl import pstl_log_likely_astrometry
+        from bagle.kernels.pstl import pstl_log_likely_astrometry
 
         args, piS, piL = cls._jax_kepler_tracks(vec, t)
         lnL = pstl_log_likely_astrometry(
@@ -18935,9 +18935,9 @@ class PSTL_PhotAstrom_EllOrbs_Param1(_PSTLKeplerTraced,
         Returns
         -------
         tuple
-            See :func:`bagle.jax.geometry.derive_pstl_photastrom_ellorbs_param1`.
+            See :func:`bagle.kernels.geometry.derive_pstl_photastrom_ellorbs_param1`.
         """
-        from bagle.jax.geometry import derive_pstl_photastrom_ellorbs_param1
+        from bagle.kernels.geometry import derive_pstl_photastrom_ellorbs_param1
 
         return derive_pstl_photastrom_ellorbs_param1(
             t, p['mLp'], p['mLs'], p['mLt'], p['t0_com'], p['xS0_E'],
@@ -19134,9 +19134,9 @@ class PSTL_PhotAstrom_EllOrbs_Param2(_PSTLKeplerTraced,
         Returns
         -------
         tuple
-            See :func:`bagle.jax.geometry.derive_pstl_photastrom_ellorbs_param2`.
+            See :func:`bagle.kernels.geometry.derive_pstl_photastrom_ellorbs_param2`.
         """
-        from bagle.jax.geometry import derive_pstl_photastrom_ellorbs_param2
+        from bagle.kernels.geometry import derive_pstl_photastrom_ellorbs_param2
 
         return derive_pstl_photastrom_ellorbs_param2(
             t, p['t0'], p['u0_amp'], p['tE'], p['thetaE'], p['piS'],
@@ -19242,8 +19242,8 @@ class PSTL_PhotAstromParam1(PSBL_PhotAstromParam1):
         lnL : jnp.ndarray
             Gaussian photometric log-likelihood.
         """
-        from bagle.jax.geometry import derive_pstl_photastrom_param1
-        from bagle.jax.pstl import pstl_log_likely_photometry_tracks
+        from bagle.kernels.geometry import derive_pstl_photastrom_param1
+        from bagle.kernels.pstl import pstl_log_likely_photometry_tracks
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_pstl_photastrom_param1(
@@ -19280,15 +19280,15 @@ class PSTL_PhotAstromParam1(PSBL_PhotAstromParam1):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
         lnL : jnp.ndarray
             Gaussian astrometric log-likelihood.
         """
-        from bagle.jax.geometry import derive_pstl_photastrom_param1
-        from bagle.jax.pstl import pstl_log_likely_astrometry
+        from bagle.kernels.geometry import derive_pstl_photastrom_param1
+        from bagle.kernels.pstl import pstl_log_likely_astrometry
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_pstl_photastrom_param1(
@@ -19657,7 +19657,7 @@ class PSTL_PhotParam1(PSPL_Param):
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True):
         """Evaluate static PSTL photometry for this parameterization."""
-        from bagle.jax.pstl import (
+        from bagle.kernels.pstl import (
             derive_pstl_static_geometry, pstl_log_likely_photometry)
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
@@ -20771,7 +20771,7 @@ class BSPL_PhotParam1(PSPL_Param):
                                   mag_src, parallax_vectors=None,
                                   gp_params=None, fixed_jitter=True):
         """Evaluate static BSPL photometry for this parameterization."""
-        from bagle.jax.geometry import derive_pspl_static_geometry
+        from bagle.kernels.geometry import derive_pspl_static_geometry
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         u0_pri, thetaE_hat, _ = derive_pspl_static_geometry(
@@ -21009,7 +21009,7 @@ class BSPL_PhotAstromParam1(PSPL_Param):
         -------
         lnL : float
         """
-        from bagle.jax.bspl import bspl_photastrom_log_likely_photometry
+        from bagle.kernels.bspl import bspl_photastrom_log_likely_photometry
 
         # Param8 sets u0_perp = True (trajectory-relative u0_amp sign).
         u0_perp = getattr(cls, 'u0_perp', False)
@@ -21040,13 +21040,13 @@ class BSPL_PhotAstromParam1(PSPL_Param):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
         lnL : float
         """
-        from bagle.jax.bspl import bspl_photastrom_log_likely_astrometry
+        from bagle.kernels.bspl import bspl_photastrom_log_likely_astrometry
 
         # Param8 sets u0_perp = True (trajectory-relative u0_amp sign).
         u0_perp = getattr(cls, 'u0_perp', False)
@@ -21736,7 +21736,7 @@ class BSPL_PhotAstromParam8(PSPL_Param):
     orbitFlag = False
 
     # Trajectory-relative u0_amp sign; read by the shared BSPL traced
-    # likelihood (bagle.jax.bspl._primary_geometry).
+    # likelihood (bagle.kernels.bspl._primary_geometry).
     u0_perp = True
 
     def __init__(self, t0, u0_amp, tE, log10_thetaE, piS,
@@ -29325,8 +29325,8 @@ class FSPL(PSPL):
 
     # Limb-darkening remainder disks per side of the limb-crossing kink
     # (2 * ld_n_nodes + 1 limb sums per epoch); see
-    # bagle.fspl_contour.green_ld_images_amps.
-    ld_n_nodes = fspl_contour.LD_N_REM
+    # bagle.kernels.fspl.green_ld_images_amps.
+    ld_n_nodes = fspl.LD_N_REM
 
     def limb_gamma(self, filt_idx=0):
         """
@@ -29374,10 +29374,10 @@ class FSPL(PSPL):
 
         # Uniform source: one disk per epoch.
         if gamma == 0:
-            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
+            return fspl.green_limb_images_amps(zeta_c, rho, n_nodes)
 
         # Linear limb darkening: brightness-weighted sum over nested disks.
-        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+        return fspl.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
                                                  n_rem=self.ld_n_nodes)
 
     def source_radius_thetaE_units(self):
@@ -29522,7 +29522,7 @@ class FSPL(PSPL):
         """
         Real-valued FSPL image centroids and amplifications (host path).
 
-        The JAX limb-integral kernel (:func:`bagle.jax.fspl.fspl_images_amps`)
+        The JAX limb-integral kernel (:func:`bagle.kernels.fspl_jax.fspl_images_amps`)
         on this model's ``n_outline`` limb nodes, the same kernel the traced
         likelihood uses. :meth:`get_all_arrays_CI` is its NumPy twin.
 
@@ -29540,7 +29540,7 @@ class FSPL(PSPL):
         amps : ndarray, shape (len(t), 2)
             Image magnifications ``[+, -]`` (branch split).
         """
-        from bagle.jax.fspl import fspl_images_amps, static_n_outline
+        from bagle.kernels.fspl_jax import fspl_images_amps, static_n_outline
 
         t = np.atleast_1d(np.asarray(t, dtype=float))
         u = np.asarray(self.get_u(t, filt_idx=filt_idx), dtype=float)
@@ -29589,7 +29589,7 @@ class FSPL(PSPL):
         Notes
         -----
         Each uniform disk is integrated with the source-plane limb integral
-        of :func:`bagle.fspl_contour.green_limb_images_amps` on
+        of :func:`bagle.kernels.fspl.green_limb_images_amps` on
         ``n_outline`` fixed limb nodes (the elliptic-integral subtraction
         makes the remainder smooth, so no adaptive mesh is needed).
         Per-image values use the branch split: light outside (+) and
@@ -29603,7 +29603,7 @@ class FSPL(PSPL):
         zeta_c = self.get_fspl_source_center(t, filt_idx=filt_idx)
 
         # Uniform disks integrated on n_outline fixed limb nodes.
-        n_nodes = fspl_contour.limb_node_count(getattr(self, 'n_outline', None))
+        n_nodes = fspl.limb_node_count(getattr(self, 'n_outline', None))
 
         # Lens-relative images (Einstein radii) and branch magnifications.
         images, amps = self.fspl_disk_images_amps(
@@ -30477,8 +30477,8 @@ class FSPL_PhotParam1(PSPL_Param):
         else:
             n_outline = int(n_outline)
 
-        from bagle.jax.fspl import fspl_log_likely_photometry
-        from bagle.jax.geometry import derive_pspl_static_geometry
+        from bagle.kernels.fspl_jax import fspl_log_likely_photometry
+        from bagle.kernels.geometry import derive_pspl_static_geometry
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         u0, thetaE_hat, _ = derive_pspl_static_geometry(
@@ -30629,8 +30629,8 @@ class FSPL_PhotParam2(PSPL_Param):
         else:
             n_outline = int(n_outline)
 
-        from bagle.jax.fspl import fspl_log_likely_photometry
-        from bagle.jax.geometry import derive_pspl_static_geometry
+        from bagle.kernels.fspl_jax import fspl_log_likely_photometry
+        from bagle.kernels.geometry import derive_pspl_static_geometry
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         u0, thetaE_hat, _ = derive_pspl_static_geometry(
@@ -30846,7 +30846,7 @@ class FSPL_PhotAstromParam1(PSPL_Param):
         else:
             n_outline = int(n_outline)
 
-        from bagle.jax.fspl import fspl_log_likely_photometry
+        from bagle.kernels.fspl_jax import fspl_log_likely_photometry
 
         p, geom = cls._jax_geometry(vec)
         (u0, thetaE_hat, tE, piE_E, piE_N, _, _, _, _, thetaE, _,
@@ -30885,7 +30885,7 @@ class FSPL_PhotAstromParam1(PSPL_Param):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -30899,7 +30899,7 @@ class FSPL_PhotAstromParam1(PSPL_Param):
         else:
             n_outline = int(n_outline)
 
-        from bagle.jax.fspl import fspl_log_likely_astrometry
+        from bagle.kernels.fspl_jax import fspl_log_likely_astrometry
 
         p, geom = cls._jax_geometry(vec)
         (_, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS,
@@ -31119,7 +31119,7 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
         geom : tuple
             Output of ``derive_pspl_photastrom_reduced``.
         """
-        from bagle.jax.geometry import derive_pspl_photastrom_reduced
+        from bagle.kernels.geometry import derive_pspl_photastrom_reduced
 
         # Parent Param2 geometry ignores radiusS; unpack it separately.
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
@@ -31162,7 +31162,7 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
         else:
             n_outline = int(n_outline)
 
-        from bagle.jax.fspl import fspl_log_likely_photometry
+        from bagle.kernels.fspl_jax import fspl_log_likely_photometry
 
         p, geom = cls._jax_geometry(vec)
         (u0, thetaE_hat, tE, piE_E, piE_N, _, _, _, _, thetaE, _,
@@ -31199,7 +31199,7 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -31213,7 +31213,7 @@ class FSPL_PhotAstromParam2(PSPL_PhotAstromParam2):
         else:
             n_outline = int(n_outline)
 
-        from bagle.jax.fspl import fspl_log_likely_astrometry
+        from bagle.kernels.fspl_jax import fspl_log_likely_astrometry
 
         p, geom = cls._jax_geometry(vec)
         (_, _, _, _, _, xS0, xL0, muS, muL, thetaE, piS,
@@ -31262,9 +31262,9 @@ class FSPL_Limb(FSPL):
     (Yoo et al. 2004), which conserves the total source flux for any
     :math:`\\Gamma`. The equivalent central-intensity coefficient is
     :math:`u = 3\\Gamma / (2 + \\Gamma)` (VBMicrolensing ``a1``); see
-    :func:`bagle.fspl_contour.gamma_to_u`. Images, magnifications and
+    :func:`bagle.kernels.fspl.gamma_to_u`. Images, magnifications and
     centroids are integrated over nested uniform disks
-    (:func:`bagle.fspl_contour.ld_images_amps`).
+    (:func:`bagle.kernels.fspl.ld_images_amps`).
     """
 
     def limb_gamma(self, filt_idx=0):
@@ -31658,14 +31658,14 @@ class FSBL(PSBL):
     """
     Finite-source binary lens models.
 
-    The NumPy host path uses :mod:`bagle.fsbl_contour` (VBBL / Bozza-style
+    The NumPy host path uses :mod:`bagle.kernels.fsbl` (VBBL / Bozza-style
     contour integrals with adaptive limb sampling and optional linear limb
     darkening). Legacy caustics-style helpers remain for debugging and the
     JAX kernel port.
     """
 
 
-    # Adaptive limb sampling; see bagle.fsbl_contour.adaptive_limb_images_amps.
+    # Adaptive limb sampling; see bagle.kernels.fsbl.adaptive_limb_images_amps.
     amg_tol = 1e-4
     amg_n_init = 64
     amg_max_pts = 1024
@@ -31903,7 +31903,7 @@ class FSBL(PSBL):
 
         Each image contour is labelled by the host contour integrator and
         the light of positive and of negative parity is reported separately
-        (:mod:`bagle.fsbl_resolved`): a contour that crosses the critical
+        (:mod:`bagle.kernels.fsbl_resolved`): a contour that crosses the critical
         curve is split along it, and a ring image gives up the region inside
         its critical loop to its inner (negative) image. The per-image
         values sum to the totals of :meth:`get_all_arrays`. Not used in
@@ -32112,7 +32112,7 @@ class FSBL(PSBL):
 
     def get_all_arrays_CI(self, t, filt_idx=0):
         """
-        FSBL images and magnifications via :mod:`bagle.fsbl_contour`.
+        FSBL images and magnifications via :mod:`bagle.kernels.fsbl`.
 
         Source and lens positions are expressed relative to the binary
         origin used by :meth:`get_u` (geometric centre for static models).
@@ -32138,11 +32138,11 @@ class FSBL(PSBL):
         gamma = float(self.limb_gamma(filt_idx))
 
         if gamma == 0:
-            images, amps = fsbl_contour.adaptive_limb_images_amps(
+            images, amps = fsbl.adaptive_limb_images_amps(
                 zeta_c, rho, s=1.0, q=1.0, n_init=n_init, tol=self.amg_tol,
                 max_pts=self.amg_max_pts, z1=z1, z2=z2, m1=m1, m2=m2)
         else:
-            images, amps = fsbl_contour.ld_images_amps(
+            images, amps = fsbl.ld_images_amps(
                 zeta_c, rho, gamma, s=1.0, q=1.0, n_ld=self.ld_n_nodes,
                 n_init=n_init, tol=self.amg_tol, max_pts=self.amg_max_pts,
                 z1=z1, z2=z2, m1=m1, m2=m2)
@@ -32296,7 +32296,7 @@ class FSBL(PSBL):
 
         # Limb angles: the integrator's adaptive choice, or a uniform grid.
         if adaptive:
-            _img, _amp, theta, counts = fsbl_contour.adaptive_limb_images_amps(
+            _img, _amp, theta, counts = fsbl.adaptive_limb_images_amps(
                 zeta_c, rho, s=1.0, q=1.0, n_init=self._contour_n_init(),
                 tol=self.amg_tol, max_pts=self.amg_max_pts, z1=z1, z2=z2,
                 m1=m1, m2=m2, return_theta=True)
@@ -33019,7 +33019,7 @@ class FSBL_PhotAstrom(FSBL, PSPL_PhotAstrom):
         """
         Position of the observed (unresolved) source+lens centroid in arcsec.
 
-        Uses the flux-weighted image centroid from :mod:`bagle.fsbl_contour`
+        Uses the flux-weighted image centroid from :mod:`bagle.kernels.fsbl`
         (via :meth:`get_all_arrays`, already on the sky) and blends it with
         the luminous lenses.
 
@@ -33321,7 +33321,7 @@ class FSBL_PhotParam1(PSBL_PhotParam1):
         lnL : float
             Summed photometric log-likelihood.
         """
-        from bagle.jax.fsbl import fsbl_log_likely_photometry
+        from bagle.kernels.fsbl_jax import fsbl_log_likely_photometry
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = jax_physics.derive_psbl_static_geometry(
@@ -33483,8 +33483,8 @@ class FSBL_PhotAstromParam1(PSPL_Param):
         lnL : float
             Summed photometric log-likelihood.
         """
-        from bagle.jax.fsbl import fsbl_log_likely_photometry
-        from bagle.jax.geometry import derive_psbl_photastrom_param1
+        from bagle.kernels.fsbl_jax import fsbl_log_likely_photometry
+        from bagle.kernels.geometry import derive_psbl_photastrom_param1
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_psbl_photastrom_param1(
@@ -33540,15 +33540,15 @@ class FSBL_PhotAstromParam1(PSPL_Param):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
         lnL : float
             Summed astrometric log-likelihood.
         """
-        from bagle.jax.fsbl import fsbl_log_likely_astrometry
-        from bagle.jax.geometry import derive_psbl_photastrom_param1
+        from bagle.kernels.fsbl_jax import fsbl_log_likely_astrometry
+        from bagle.kernels.geometry import derive_psbl_photastrom_param1
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
         geom = derive_psbl_photastrom_param1(
@@ -33698,7 +33698,7 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
             Parameter name -> traced value.
         args : tuple
             ``(t0, xS0, xL0, muS, muL, thetaE_amp, off1, off2, m1, m2, rho)``
-            for :func:`bagle.jax.fsbl.fsbl_photometry_tracks`; ``off1`` and
+            for :func:`bagle.kernels.fsbl_jax.fsbl_photometry_tracks`; ``off1`` and
             ``off2`` have shape ``(N_times, 2)``.
         piS, piL : jnp.ndarray, float, shape = ()
             Source and lens parallax (mas).
@@ -33745,7 +33745,7 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
         lnL : float
             Summed photometric log-likelihood.
         """
-        from bagle.jax.fsbl import fsbl_log_likely_photometry_tracks
+        from bagle.kernels.fsbl_jax import fsbl_log_likely_photometry_tracks
 
         p, args, piS, piL = cls._jax_fsbl_orbit_args(vec, t)
 
@@ -33784,14 +33784,14 @@ class _FSBLOrbitTracedParam1(_PSBLOrbitTracedParam1):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
         lnL : float
             Summed astrometric log-likelihood.
         """
-        from bagle.jax.fsbl import fsbl_log_likely_astrometry
+        from bagle.kernels.fsbl_jax import fsbl_log_likely_astrometry
 
         p, args, piS, piL = cls._jax_fsbl_orbit_args(vec, t)
 
@@ -37688,7 +37688,7 @@ class FSBL_Limb(FSBL):
     Linear limb-darkened FSBL mixin (Gamma law, one coefficient per filter).
 
     Images, magnifications and centroids use nested uniform disks via
-    :func:`bagle.fsbl_contour.ld_images_amps`.
+    :func:`bagle.kernels.fsbl.ld_images_amps`.
     """
 
     def limb_gamma(self, filt_idx=0):
@@ -39108,7 +39108,7 @@ class BFSBL(BSBL):
     """
     Binary-source finite-source binary-lens models.
 
-    Each source is integrated with :mod:`bagle.fsbl_contour`. Photometry
+    Each source is integrated with :mod:`bagle.kernels.fsbl`. Photometry
     and astrometry are the flux-weighted sum of the two sources (plus
     luminous lenses for astrometry).
     """
@@ -39232,10 +39232,10 @@ class BFSBL(BSBL):
 
         def one_source(zeta, rho, gamma):
             if gamma == 0:
-                return fsbl_contour.adaptive_limb_images_amps(
+                return fsbl.adaptive_limb_images_amps(
                     zeta, rho, s=1.0, q=1.0, n_init=n_init, tol=self.amg_tol,
                     max_pts=self.amg_max_pts, z1=z1, z2=z2, m1=m1, m2=m2)
-            return fsbl_contour.ld_images_amps(
+            return fsbl.ld_images_amps(
                 zeta, rho, gamma, s=1.0, q=1.0, n_ld=self.ld_n_nodes,
                 n_init=n_init, tol=self.amg_tol, max_pts=self.amg_max_pts,
                 z1=z1, z2=z2, m1=m1, m2=m2)
@@ -39393,7 +39393,7 @@ class BFSBL_Limb(BFSBL):
 
     Each source has its own per-filter coefficient ``gamma_pri`` /
     ``gamma_sec``. Magnifications and centroids follow
-    :func:`bagle.fsbl_contour.ld_images_amps` for each source.
+    :func:`bagle.kernels.fsbl.ld_images_amps` for each source.
     """
 
     def limb_gamma_pri(self, filt_idx=0):
@@ -39454,7 +39454,8 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
     Binary-source FSBL model for photometry and astrometry.
 
     Same as :class:`BSBL_PhotAstromParam1`, but each source is a uniform finite disk
-    integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here are documented
+    integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here are documented
     in :class:`BSBL_PhotAstromParam1`.
 
     Parameters
@@ -39499,12 +39500,12 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
         args : tuple
             Positional ``(t0, xS0, dxS, xL0, muS, muL, thetaE_amp,
             xL1_over_theta, xL2_over_theta, m1, m2, rho_pri, rho_sec)`` for
-            :mod:`bagle.jax.bfs`.
+            :mod:`bagle.kernels.bfs`.
         kw : dict
             Limb darkening, parallax and limb-sampling keywords.
         """
-        from bagle.jax.bfs import binary_source_offset
-        from bagle.jax.geometry import derive_psbl_photastrom_param1
+        from bagle.kernels.bfs import binary_source_offset
+        from bagle.kernels.geometry import derive_psbl_photastrom_param1
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
 
@@ -39563,7 +39564,7 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
         lnL : float
             Summed photometric log-likelihood.
         """
-        from bagle.jax.bfs import bfsbl_log_likely_photometry
+        from bagle.kernels.bfs import bfsbl_log_likely_photometry
 
         p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline,
                                           k_contour=k_contour)
@@ -39607,14 +39608,14 @@ class BFSBL_PhotAstromParam1(BSBL_PhotAstromParam1):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
         lnL : float
             Summed astrometric log-likelihood.
         """
-        from bagle.jax.bfs import bfsbl_log_likely_astrometry
+        from bagle.kernels.bfs import bfsbl_log_likely_astrometry
 
         p, args, kw = cls._jax_bfsbl_args(vec, parallax_vectors, n_outline,
                                           k_contour=k_contour)
@@ -39703,7 +39704,8 @@ class BFSBL_PhotAstromParam2(BSBL_PhotAstromParam2):
     Binary-source FSBL model for photometry and astrometry.
 
     Same as :class:`BSBL_PhotAstromParam2`, but each source is a uniform finite disk
-    integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here are documented
+    integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here are documented
     in :class:`BSBL_PhotAstromParam2`.
 
     Parameters
@@ -39803,7 +39805,8 @@ class BFSBL_PhotAstrom_AccOrbs_Param1(BSBL_PhotAstrom_AccOrbs_Param1):
     motion.
 
     Same as :class:`BSBL_PhotAstrom_AccOrbs_Param1`, but each source is a uniform finite
-    disk integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here are
+    disk integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here are
     documented in :class:`BSBL_PhotAstrom_AccOrbs_Param1`.
 
     Parameters
@@ -39912,7 +39915,8 @@ class BFSBL_PhotAstrom_CircOrbs_Param1(BSBL_PhotAstrom_CircOrbs_Param1):
     Binary-source FSBL model for photometry and astrometry, with circular binary orbits.
 
     Same as :class:`BSBL_PhotAstrom_CircOrbs_Param1`, but each source is a uniform
-    finite disk integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here
+    finite disk integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here
     are documented in :class:`BSBL_PhotAstrom_CircOrbs_Param1`.
 
     Parameters
@@ -40018,7 +40022,8 @@ class BFSBL_PhotAstrom_CircOrbs_Param2(BSBL_PhotAstrom_CircOrbs_Param2):
     Binary-source FSBL model for photometry and astrometry, with circular binary orbits.
 
     Same as :class:`BSBL_PhotAstrom_CircOrbs_Param2`, but each source is a uniform
-    finite disk integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here
+    finite disk integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here
     are documented in :class:`BSBL_PhotAstrom_CircOrbs_Param2`.
 
     Parameters
@@ -40125,7 +40130,8 @@ class BFSBL_PhotAstrom_CircOrbs_Param3(BSBL_PhotAstrom_CircOrbs_Param3):
     Binary-source FSBL model for photometry and astrometry, with circular binary orbits.
 
     Same as :class:`BSBL_PhotAstrom_CircOrbs_Param3`, but each source is a uniform
-    finite disk integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here
+    finite disk integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here
     are documented in :class:`BSBL_PhotAstrom_CircOrbs_Param3`.
 
     Parameters
@@ -40232,7 +40238,8 @@ class BFSBL_PhotAstrom_EllOrbs_Param1(BSBL_PhotAstrom_EllOrbs_Param1):
     orbits.
 
     Same as :class:`BSBL_PhotAstrom_EllOrbs_Param1`, but each source is a uniform finite
-    disk integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here are
+    disk integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here are
     documented in :class:`BSBL_PhotAstrom_EllOrbs_Param1`.
 
     Parameters
@@ -40339,7 +40346,8 @@ class BFSBL_PhotAstrom_EllOrbs_Param2(BSBL_PhotAstrom_EllOrbs_Param2):
     orbits.
 
     Same as :class:`BSBL_PhotAstrom_EllOrbs_Param2`, but each source is a uniform finite
-    disk integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here are
+    disk integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here are
     documented in :class:`BSBL_PhotAstrom_EllOrbs_Param2`.
 
     Parameters
@@ -40447,7 +40455,8 @@ class BFSBL_PhotAstrom_EllOrbs_Param3(BSBL_PhotAstrom_EllOrbs_Param3):
     orbits.
 
     Same as :class:`BSBL_PhotAstrom_EllOrbs_Param3`, but each source is a uniform finite
-    disk integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here are
+    disk integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here are
     documented in :class:`BSBL_PhotAstrom_EllOrbs_Param3`.
 
     Parameters
@@ -40554,7 +40563,8 @@ class BFSBL_PhotAstrom_LinOrbs_Param1(BSBL_PhotAstrom_LinOrbs_Param1):
     Binary-source FSBL model for photometry and astrometry, with linear orbital motion.
 
     Same as :class:`BSBL_PhotAstrom_LinOrbs_Param1`, but each source is a uniform finite
-    disk integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here are
+    disk integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here are
     documented in :class:`BSBL_PhotAstrom_LinOrbs_Param1`.
 
     Parameters
@@ -40660,7 +40670,8 @@ class BFSBL_PhotParam1(BSBL_PhotParam1):
     Binary-source FSBL model for photometry only.
 
     Same as :class:`BSBL_PhotParam1`, but each source is a uniform finite disk
-    integrated with :mod:`bagle.fsbl_contour`. Parameters not listed here are documented
+    integrated with :mod:`bagle.kernels.fsbl`.
+    Parameters not listed here are documented
     in :class:`BSBL_PhotParam1`.
 
     Parameters
@@ -40759,15 +40770,15 @@ class BFSPL(PSPL):
     Binary Finite-Source, Point-Lens models.
 
     Each source is integrated with the point-lens contour code in
-    :mod:`bagle.fspl_contour` (uniform or adaptive limb, optional linear
+    :mod:`bagle.kernels.fspl` (uniform or adaptive limb, optional linear
     limb darkening via nested disks). Photometry and astrometry are the
     flux-weighted sum of the two sources.
     """
 
     # Limb-darkening remainder disks per side of the limb-crossing kink
     # (2 * ld_n_nodes + 1 limb sums per epoch); see
-    # bagle.fspl_contour.green_ld_images_amps.
-    ld_n_nodes = fspl_contour.LD_N_REM
+    # bagle.kernels.fspl.green_ld_images_amps.
+    ld_n_nodes = fspl.LD_N_REM
 
     def limb_gamma_pri(self, filt_idx=0):
         """
@@ -40869,10 +40880,10 @@ class BFSPL(PSPL):
         """
         # Uniform source: one disk per epoch.
         if gamma == 0:
-            return fspl_contour.green_limb_images_amps(zeta_c, rho, n_nodes)
+            return fspl.green_limb_images_amps(zeta_c, rho, n_nodes)
 
         # Linear limb darkening: brightness-weighted sum over nested disks.
-        return fspl_contour.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
+        return fspl.green_ld_images_amps(zeta_c, rho, gamma, n_nodes,
                                                  n_rem=self.ld_n_nodes)
 
     def _bfspl_one_source(self, zeta_c, rho, gamma, n_outline):
@@ -40905,7 +40916,7 @@ class BFSPL(PSPL):
         Image centroids and amplifications for both finite sources.
 
         Each source uses the JAX limb-integral kernel
-        (:func:`bagle.jax.fspl.fspl_images_amps`) on that source's
+        (:func:`bagle.kernels.fspl_jax.fspl_images_amps`) on that source's
         ``n_outline`` limb nodes. Limb darkening sums nested uniform disks inside
         the kernel.
 
@@ -40928,7 +40939,7 @@ class BFSPL(PSPL):
         t = np.atleast_1d(np.asarray(t, dtype=float))
         n_t = t.size
 
-        from bagle.jax.fspl import fspl_images_amps
+        from bagle.kernels.fspl_jax import fspl_images_amps
 
         rho_pri = self._bfspl_rho('pri')
         rho_sec = self._bfspl_rho('sec')
@@ -41406,7 +41417,7 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
             ``rho_sec``, ``gamma_pri`` and ``gamma_sec`` (``None`` when the
             class has no limb darkening).
         """
-        from bagle.jax.bfs import binary_source_offset
+        from bagle.kernels.bfs import binary_source_offset
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
 
@@ -41462,8 +41473,8 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
             Summed photometric log-likelihood.
         """
 
-        from bagle.jax.bfs import bfspl_log_likely_photometry
-        from bagle.jax.fspl import static_n_outline
+        from bagle.kernels.bfs import bfspl_log_likely_photometry
+        from bagle.kernels.fspl_jax import static_n_outline
 
         p, g = cls._jax_bfspl_geometry(vec)
 
@@ -41508,7 +41519,7 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
         scan_angle : array_like or None, optional
             Gaia scan angle per epoch (degrees) for along-scan-only data
             (``y_obs`` and ``y_err`` None); see
-            :func:`bagle.jax_physics.astrometry_in_data_frame`.
+            :func:`bagle.kernels.jax_physics.astrometry_in_data_frame`.
 
         Returns
         -------
@@ -41516,8 +41527,8 @@ class BFSPL_PhotAstromParam1(PSPL_Param):
             Summed astrometric log-likelihood.
         """
 
-        from bagle.jax.bfs import bfspl_log_likely_astrometry
-        from bagle.jax.fspl import static_n_outline
+        from bagle.kernels.bfs import bfspl_log_likely_astrometry
+        from bagle.kernels.fspl_jax import static_n_outline
 
         p, g = cls._jax_bfspl_geometry(vec)
 
@@ -41677,7 +41688,7 @@ class BFSPL_Limb(BFSPL):
 
     Each source has its own per-filter coefficient ``gamma_pri`` /
     ``gamma_sec``. Magnifications and centroids follow
-    :func:`bagle.fspl_contour.ld_images_amps` for each source.
+    :func:`bagle.kernels.fspl.ld_images_amps` for each source.
     """
 
     def limb_gamma_pri(self, filt_idx=0):
@@ -41883,7 +41894,7 @@ class BFSPL_PhotParam1(BSPL_PhotParam1):
             ``u0_pri``, ``u0_sec``, ``thetaE_hat``, ``rho_pri``, ``rho_sec``,
             ``gamma_pri`` and ``gamma_sec`` (``None`` when absent).
         """
-        from bagle.jax.geometry import derive_pspl_static_geometry
+        from bagle.kernels.geometry import derive_pspl_static_geometry
 
         p = dict(zip(cls.fitter_param_names, jnp.asarray(vec)))
 
@@ -41941,8 +41952,8 @@ class BFSPL_PhotParam1(BSPL_PhotParam1):
             Summed photometric log-likelihood.
         """
 
-        from bagle.jax.bfs import bfspl_log_likely_photometry
-        from bagle.jax.fspl import static_n_outline
+        from bagle.kernels.bfs import bfspl_log_likely_photometry
+        from bagle.kernels.fspl_jax import static_n_outline
 
         p, g = cls._jax_bfspl_phot_geometry(vec)
 
@@ -47202,7 +47213,8 @@ def u0_hat_perp_from_thetaE_hat(thetaE_hat, beta):
 
     Notes
     -----
-    Traced counterpart: :func:`bagle.jax_physics.u0_hat_perp_from_thetaE_hat_jax`.
+    Traced counterpart:
+    :func:`bagle.kernels.jax_physics.u0_hat_perp_from_thetaE_hat_jax`.
     """
     thetaE_hat = np.asarray(thetaE_hat, dtype=float)
 
@@ -47256,7 +47268,7 @@ def get_uhat(thetaE_hat, beta):
 
 # Keplerian PSBL / FSBL likelihoods. The descriptor is copied so ``cls`` is
 # the class the fitter calls and each parameterization reads its own names.
-from bagle.jax.binary_kepler import _KeplerBinaryLnL
+from bagle.kernels.binary_kepler import _KeplerBinaryLnL
 
 _kep_phot = _KeplerBinaryLnL.__dict__['jax_log_likely_photometry']
 _kep_ast = _KeplerBinaryLnL.__dict__['jax_log_likely_astrometry']
@@ -47276,7 +47288,7 @@ for _kep_name, _kep_cls in list(globals().items()):
 
 
 # BSBL likelihoods, copied the same way so each parameterization is ``cls``.
-from bagle.jax.bsbl import _BSBLLnL
+from bagle.kernels.bsbl import _BSBLLnL
 
 _bsbl_phot = _BSBLLnL.__dict__['jax_log_likely_photometry']
 _bsbl_ast = _BSBLLnL.__dict__['jax_log_likely_astrometry']
@@ -47298,7 +47310,7 @@ for _bsbl_name, _bsbl_cls in list(globals().items()):
 
 
 # BFSBL likelihoods. Static Param1 already defines its own methods.
-from bagle.jax.bfsbl import _BFSBLLnL
+from bagle.kernels.bfsbl import _BFSBLLnL
 
 _bfsbl_phot = _BFSBLLnL.__dict__['jax_log_likely_photometry']
 _bfsbl_ast = _BFSBLLnL.__dict__['jax_log_likely_astrometry']
@@ -47322,7 +47334,7 @@ for _bfsbl_name, _bfsbl_cls in list(globals().items()):
 
 
 # Reduced PSPL PhotAstrom (Param4 to Param8) and Astrom Param4.
-from bagle.jax.pspl_reduced import _PSPLGeoLnL, _PSPLReducedLnL
+from bagle.kernels.pspl_reduced import _PSPLGeoLnL, _PSPLReducedLnL
 
 _pspl_phot = _PSPLReducedLnL.__dict__['jax_log_likely_photometry']
 _pspl_ast = _PSPLReducedLnL.__dict__['jax_log_likely_astrometry']
@@ -47355,7 +47367,7 @@ for _pspl_name, _pspl_cls in list(globals().items()):
 
 
 # Static PSTL Param2 and Param3. Keplerian PSTL already has its own methods.
-from bagle.jax.pstl_reduced import _PSTLReducedLnL
+from bagle.kernels.pstl_reduced import _PSTLReducedLnL
 
 _pstl_phot = _PSTLReducedLnL.__dict__['jax_log_likely_photometry']
 _pstl_ast = _PSTLReducedLnL.__dict__['jax_log_likely_astrometry']
@@ -47367,7 +47379,7 @@ for _pstl_name in ('PSTL_PhotAstromParam2', 'PSTL_PhotAstromParam3'):
 
 # PSBL and FSBL parameterizations that had no traced likelihood.
 # Keplerian classes and Param1 already define their own methods.
-from bagle.jax.psbl_frames import _PSBLFrameLnL
+from bagle.kernels.psbl_frames import _PSBLFrameLnL
 
 _frame_phot = _PSBLFrameLnL.__dict__['jax_log_likely_photometry']
 _frame_ast = _PSBLFrameLnL.__dict__['jax_log_likely_astrometry']
@@ -47396,7 +47408,7 @@ for _frame_name, _frame_cls in list(globals().items()):
 
 
 # PSBL GP Param2 uses the reduced GP kernel, not the frame kernel above.
-from bagle.jax.psbl_reduced import _PSBLReducedLnL
+from bagle.kernels.psbl_reduced import _PSBLReducedLnL
 
 _psbl_gp_phot = _PSBLReducedLnL.__dict__['jax_log_likely_photometry']
 _psbl_gp_ast = _PSBLReducedLnL.__dict__['jax_log_likely_astrometry']

@@ -1,7 +1,7 @@
 """
-Traced FSBL contour integrator (:mod:`bagle.jax.fsbl_contour`) tests.
+Traced FSBL contour integrator (:mod:`bagle.kernels.fsbl_jax`) tests.
 
-Checks the JAX port against the host :mod:`bagle.fsbl_contour` integrator
+Checks the JAX port against the host :mod:`bagle.kernels.fsbl` integrator
 (same limb grid and refined limb), against VBMicrolensing BinaryMag2 on
 caustic-crossing tracks, gradients against finite differences, and the
 traced FSBL Param-class likelihoods against host photometry.
@@ -15,9 +15,9 @@ jax = pytest.importorskip("jax")
 
 import jax.numpy as jnp
 
-from bagle import fsbl_contour as fc
-from bagle import psbl
-from bagle.jax import fsbl_contour as jfc
+from bagle.kernels import fsbl as fc
+from bagle.kernels import psbl
+from bagle.kernels import fsbl_jax as jfc
 
 TOL_PHOT = 1.0e-4
 TOL_AST = 1.0e-4
@@ -308,7 +308,7 @@ def test_traced_likelihood_matches_host(limb):
                                       (True, False)])
 def test_traced_astrometry_matches_host(limb, par):
     """FSBL(_Limb)_PhotAstrom Param1 traced astrometry equals host astrometry."""
-    from bagle import jax_physics
+    from bagle.kernels import jax_physics
     from bagle import model_jax as mj
 
     # Caustic-crossing event (peak A ~ 10) with blended, luminous lenses.
@@ -402,7 +402,7 @@ def test_orbit_host_frame_matches_psbl(orb):
                                           ("LinOrbs", False, True)])
 def test_traced_orbit_matches_host(orb, par, limb):
     """Orbital FSBL(_Limb) Param1 traced photometry/astrometry equal host."""
-    from bagle import jax_physics
+    from bagle.kernels import jax_physics
     from bagle import model_jax as mj
 
     # Caustic-crossing event with an orbiting secondary and luminous lenses.

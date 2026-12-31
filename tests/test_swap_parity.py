@@ -799,7 +799,7 @@ def _vbm_curve(inst, t):
     vbm_mod.Tol = 1e-6
     vbm_mod.RelTol = 1e-7
     if "Limb" in inst.__class__.__name__:
-        from bagle.fspl_contour import gamma_to_u
+        from bagle.kernels.fspl import gamma_to_u
 
         gamma = getattr(inst, "gamma", None)
         if gamma is None:
@@ -851,7 +851,7 @@ def _vbm_shift_norm(inst, y1, y2):
     vbm.RelTol = 1e-7
     vbm.astrometry = True
     if "Limb" in inst.__class__.__name__ and hasattr(inst, "gamma"):
-        from bagle.fspl_contour import gamma_to_u
+        from bagle.kernels.fspl import gamma_to_u
         gamma = float(np.asarray(inst.gamma).reshape(-1)[0])
         vbm.a1 = float(gamma_to_u(gamma))
 
@@ -883,7 +883,7 @@ def _bfsbl_amp(inst, t):
     vbm.Tol = 1e-6
     vbm.RelTol = 1e-7
     if "Limb" in inst.__class__.__name__:
-        from bagle.fspl_contour import gamma_to_u
+        from bagle.kernels.fspl import gamma_to_u
         vbm.a1 = float(gamma_to_u(
             float(np.asarray(inst.gamma_pri).reshape(-1)[0])))
 

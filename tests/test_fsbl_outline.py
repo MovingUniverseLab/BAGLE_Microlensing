@@ -13,8 +13,8 @@ import pytest
 
 pytest.importorskip("jax")
 
-from bagle import fsbl_contour
-from bagle import psbl
+from bagle.kernels import fsbl as fsbl_np
+from bagle.kernels import psbl
 from bagle import model as m_np
 from bagle import model_jax as m_jx
 
@@ -131,9 +131,9 @@ def test_adaptive_outline_reproduces_integrator(fsbl):
     for i in range(t.size):
         # Re-integrate on exactly the returned angles.
         th = theta[i, :counts[i]]
-        z_img, par, dz, wedge, jac, _n = fsbl_contour._limb_sample_images(
-            zeta_c[i], rho, th, z1[i], z2[i], m1, m2, fsbl_contour._ROOT_TOL)
-        area, mx, my, _err = fsbl_contour._integrate_epoch(
+        z_img, par, dz, wedge, jac, _n = fsbl_np._limb_sample_images(
+            zeta_c[i], rho, th, z1[i], z2[i], m1, m2, fsbl_np._ROOT_TOL)
+        area, mx, my, _err = fsbl_np._integrate_epoch(
             th, z_img, par, dz, wedge, jac, rho)
 
         # Same magnification and centroid as the integrator.
@@ -183,7 +183,7 @@ def test_limb_darkened_adaptive_outline_uses_outer_disk():
 
     # Uniform-disk adaptive integrator at r = rho (first disk of the LD sum).
     zeta_c, z1, z2, m1, m2, rho, _shift = mod._contour_frame(t)
-    _img, _amp, th_ref, n_ref = fsbl_contour.adaptive_limb_images_amps(
+    _img, _amp, th_ref, n_ref = fsbl_np.adaptive_limb_images_amps(
         zeta_c, rho, s=1.0, q=1.0, n_init=mod._contour_n_init(),
         tol=mod.amg_tol, max_pts=mod.amg_max_pts, z1=z1, z2=z2, m1=m1, m2=m2,
         return_theta=True)

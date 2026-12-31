@@ -22,9 +22,16 @@ fit results from BAGLE 1.x, see `docs/migration.rst`.
   and BSBL models no longer lose images for wide binaries and small mass
   ratios. The old solver could drop real images, up to a magnification of
   zero (e.g. near the planet for `s` = 10, `q` = 1e-4). The new solver
-  (`bagle.psbl`) always keeps 3 or 5 images, agrees with 60-digit arithmetic
-  to 1e-9, and is about 3 times faster. `root_tol` no longer affects the
-  images from these calls.
+  (`bagle.kernels.psbl`) always keeps 3 or 5 images, agrees with 60-digit
+  arithmetic to 1e-9, and is about 3 times faster. `root_tol` no longer
+  affects the images from these calls.
+
+### Package layout
+
+- The numerical code behind the model classes moved to the new sub-package
+  `bagle.kernels`, so the top level holds only user-facing modules. Scripts
+  written for the development branches need new import paths; see "Package
+  layout" in `docs/changelog.rst`.
 - Binary-lens (PSBL, BSBL) root finding rescaled coordinates with values
   from the wrong epochs; each epoch now uses its own scale.
 - Zoomed astrometry plots in `model_fitter` and `model_fitter_jax`.
@@ -46,7 +53,7 @@ fit results from BAGLE 1.x, see `docs/migration.rst`.
   the binary axis has an along-track component. Attribute `u0_sec` is the
   snapshot at `t0_pri`; `u0_amp_sec` / `get_t0_sec()` remain derived
   closest-approach diagnostics only (`model.py`, `model_jax.py`,
-  `jax/geometry.py`, `jax/bspl.py`).
+  `kernels/geometry.py`, `kernels/bspl.py`).
 
 ### LinOrbs / AccOrbs lens placement
 
@@ -108,7 +115,7 @@ input frame exactly and fill every frame consistently. See
 - **Fitter:** priors for `xS0_com_E/N`, `xS0_p_E/N` (data-driven, like
   `xS0_E/N`) and `qS` (`make_gen`, 0-10); the unused `xS0_system_E/N`
   priors are retired.
-- **Docs:** `Orbit.oal2xy` and `bagle.jax.orbits.oal2xy` document the angle
+- **Docs:** `Orbit.oal2xy` and `bagle.kernels.orbits.oal2xy` document the angle
   conventions (Omega from North through East, shared ascending node, omega
   along the motion, secondary at omega + 180).
 - Removed the orphaned `bagle/jax/bsbl.py` (imported a module that no

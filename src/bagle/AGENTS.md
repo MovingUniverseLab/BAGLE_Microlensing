@@ -49,9 +49,14 @@ Use NumPy docstring style.
 
 - **`bagle.model`**: NumPy reference physics (`origin/main`); used by fitter, fake_data, plots.
 - **`bagle.model_jax`**: JAX-first implementation; forward methods call
-  `jax_physics` kernels. JAX fitter likelihoods call explicit Param-mixin
+  `bagle.kernels` functions. JAX fitter likelihoods call explicit Param-mixin
   methods via `bagle.model_fitter_jax.build_explicit_jax_loglik_fn`
-  (also exposed as `jax_physics.build_jax_loglik_fn`).
+  (also exposed as `kernels.jax_physics.build_jax_loglik_fn`).
+- **`bagle.kernels`**: internal numerical code behind the model classes. Keep
+  the top level for user-facing modules. NumPy: `psbl`, `fspl`, `fsbl`,
+  `fsbl_resolved`. Everything else there is JAX (`fspl_jax`, `fsbl_jax`,
+  `jax_physics`, ...); `bagle.model` must never import those.
+- **`bagle.jax`**: samplers used only by `model_fitter_jax`.
 - **`bagle.model_fitter_jax`**: MultiNest, PyMC, and NumPyro solvers.
   `MicrolensSolverNumPyro` supports `sampler='nuts'` (NumPyro NUTS) or
   `sampler='jaxns'` (`numpyro.contrib.nested_sampling`, jaxns under the hood).

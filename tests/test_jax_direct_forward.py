@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from bagle import jax_physics
+from bagle.kernels import jax_physics
 from bagle import model as model_np
 from bagle import model_jax as model
 

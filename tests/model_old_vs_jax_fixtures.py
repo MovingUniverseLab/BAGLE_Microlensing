@@ -4395,7 +4395,7 @@ _COMPANION_INIT_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 def _init_value_for_base_name(v, init_names: tuple[str, ...], base_name: str):
-    from bagle.jax.geometry import derive_psbl_param4_heliocentric
+    from bagle.kernels.geometry import derive_psbl_param4_heliocentric
 
     # Prefer exact init match before COM heliocentric derivation.
     if base_name in init_names:
@@ -4464,7 +4464,7 @@ def _init_param(v, init_names: tuple[str, ...], name: str, default=None):
 
 
 def _mag_from_init(v, init_names: tuple[str, ...], layout, b_sff):
-    from bagle.jax.geometry import mag_src_from_fitter
+    from bagle.kernels.geometry import mag_src_from_fitter
 
     b_sff_j = jnp.asarray(b_sff, dtype=jnp.float64)
     if layout.mag_fitter == "mag_base" and "mag_base" in init_names:
@@ -4529,7 +4529,7 @@ def _obs_location(instance) -> str:
 def _parallax_vectors(jax_inst, t: np.ndarray):
     if not getattr(jax_inst, "parallaxFlag", False):
         return None
-    from bagle.jax_physics import precompute_parallax_vectors
+    from bagle.kernels.jax_physics import precompute_parallax_vectors
 
     return precompute_parallax_vectors(
         float(jax_inst.raL),
@@ -4540,7 +4540,7 @@ def _parallax_vectors(jax_inst, t: np.ndarray):
 
 
 def _mag_scalar(jax_inst, layout) -> float:
-    from bagle.jax.geometry import mag_src_from_fitter
+    from bagle.kernels.geometry import mag_src_from_fitter
 
     b_sff = float(np.asarray(jax_inst.b_sff).reshape(-1)[0])
     if layout.mag_fitter == "mag_base" or (
@@ -4556,7 +4556,7 @@ def _mag_scalar(jax_inst, layout) -> float:
 
 
 def _bspl_mags_from_init(v, init_names: tuple[str, ...], layout, b_sff):
-    from bagle.jax.geometry import mag_src_from_fitter
+    from bagle.kernels.geometry import mag_src_from_fitter
 
     b_sff_j = jnp.asarray(b_sff, dtype=jnp.float64)
     mag_pri = _init_param(v, init_names, "mag_src_pri", None)
@@ -4585,8 +4585,8 @@ _DAYS_PER_YEAR = 365.25
 
 def _psbl_reduced_static_geom(base, base_names: tuple[str, ...]) -> dict:
     """Static PSBL reduced fitter (Param2/4/GP) geometry for JAX grad smoke."""
-    from bagle.jax.geometry import unpack_base_params
-    from bagle.jax_physics import derive_psbl_static_geometry
+    from bagle.kernels.geometry import unpack_base_params
+    from bagle.kernels.jax_physics import derive_psbl_static_geometry
 
     p = unpack_base_params(base_names, base)
     phi_key = "phi" if "phi" in p else "alpha"
@@ -4634,7 +4634,7 @@ def _psbl_reduced_static_geom(base, base_names: tuple[str, ...]) -> dict:
 
 
 def _psbl_param1_geom(base, base_names: tuple[str, ...]) -> dict:
-    from bagle.jax.geometry import derive_psbl_photastrom_param1, unpack_base_params
+    from bagle.kernels.geometry import derive_psbl_photastrom_param1, unpack_base_params
 
     p = unpack_base_params(base_names, base)
     (
@@ -4701,8 +4701,8 @@ def _psbl_geom_from_base(base, base_names: tuple[str, ...]) -> dict:
 
 def _bspl_param1_geom_from_base(base, base_names: tuple[str, ...]) -> dict:
     """BSPL PhotAstrom Param1 physical base (mL, beta, dL, sep, alpha)."""
-    from bagle.jax.geometry import unpack_base_params
-    from bagle.jax_physics import derive_pspl_photastrom_param1_geometry
+    from bagle.kernels.geometry import unpack_base_params
+    from bagle.kernels.jax_physics import derive_pspl_photastrom_param1_geometry
 
     p = unpack_base_params(base_names, base)
     (
@@ -4751,8 +4751,8 @@ def _bspl_param1_geom_from_base(base, base_names: tuple[str, ...]) -> dict:
 
 
 def _bspl_phot_geom_from_base(base, base_names: tuple[str, ...]) -> dict:
-    from bagle.jax.geometry import unpack_base_params
-    from bagle.jax_physics import u0_hat_from_thetaE_hat_jax
+    from bagle.kernels.geometry import unpack_base_params
+    from bagle.kernels.jax_physics import u0_hat_from_thetaE_hat_jax
 
     p = unpack_base_params(base_names, base)
     piE = jnp.stack([p["piE_E"], p["piE_N"]])
@@ -4992,7 +4992,7 @@ def _fd_grad_jax_eval(
 
 
 def _unpack_pspl_geom(eval_kind: str, names: tuple[str, ...], v):
-    from bagle.jax.geometry import derive_geometry_from_layout
+    from bagle.kernels.geometry import derive_geometry_from_layout
 
     out = derive_geometry_from_layout("", eval_kind, v, names)
     if isinstance(out[0], str) and out[0] == "pspl_phot":
@@ -5057,7 +5057,7 @@ def _linear_astrometry_jax(t_j, t0, x0, mu, parallax_vectors, pi):
 
 
 def _pspl_astrom_forward(method_name: str, geom: dict, t_j, t0, b_sff, pvec):
-    from bagle.jax_physics import pspl_astrometry_param1
+    from bagle.kernels.jax_physics import pspl_astrometry_param1
 
     xS0 = geom["xS0"]
     xL0 = geom["xL0"]
@@ -5111,7 +5111,7 @@ def _helio_geom_names(base_names: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def _base_vec_geoproj(v, init_names: tuple[str, ...], base_names: tuple[str, ...], ra, dec):
-    from bagle.jax.frame_convert import geo_phot_to_helio_jax
+    from bagle.kernels.frame_convert import geo_phot_to_helio_jax
 
     p = {init_names[i]: v[i] for i in range(len(init_names))}
     geo = jnp.stack(
@@ -5172,9 +5172,9 @@ def grad_smoke_jax(
     import jax
 
     from _layout_shim import resolve_layout
-    from bagle.jax.geometry import derive_geometry_from_layout
-    from bagle.jax.bspl import bspl_photometry_jax
-    from bagle.jax_physics import (
+    from bagle.kernels.geometry import derive_geometry_from_layout
+    from bagle.kernels.bspl import bspl_photometry_jax
+    from bagle.kernels.jax_physics import (
         gaussian_chi2_astrometry,
         gaussian_chi2_photometry,
         gaussian_log_likelihood_astrometry_each,
@@ -5311,7 +5311,7 @@ def grad_smoke_jax(
         or _static_psbl_photastrom
         or _bspl_photastrom_static_jax
     ):
-        from bagle.jax.gp import _GP_QUALITY, _gp_has_fixed_jitter
+        from bagle.kernels.gp import _GP_QUALITY, _gp_has_fixed_jitter
         import tinygp
         from tinygp.kernels import quasisep as qk
 
