@@ -36,6 +36,11 @@ _N_IMG = 5
 # and differentiable, unlike a cut), with J_P = _J_PARABOLIC.
 _J_PARABOLIC = 1e-6
 
+# The correction is also tapered once the tangent step h |dz/dtheta| at a
+# segment end passes _TANGENT_MAX chords |z_b - z_a|: next to a caustic
+# crossing dz/dtheta diverges and the correction can exceed the whole image.
+_TANGENT_MAX = 10.0
+
 # Limb darkening: Gauss-Legendre nodes per radial interval, caustic-tangency
 # split points per epoch, and critical-curve phase samples.
 _N_LD = 8
@@ -538,8 +543,13 @@ def physical_root_mask(z, w, z1, z2, m1, m2, tol):
 
         # Newton step length onto the lens equation, relative to max(1, |z|).
         step = np.abs((delta - np.conj(kappa) * np.conj(delta)) / jac)
+
+        # A false root on top of a lens has a step about as long as its
+        # lens distance; a true image near a lens has a much shorter one.
+        on_lens = step > 0.1 * np.minimum(np.abs(d1), np.abs(d2))
+
         step = step / np.maximum(1.0, np.abs(z))
-    step = np.where(np.isfinite(step), step, np.inf)
+    step = np.where(np.isfinite(step) & ~on_lens, step, np.inf)
 
     # Rank the roots: three best always physical, the last two as a pair.
     order = np.argsort(step, axis=1)
@@ -637,6 +647,38 @@ def _parabolic_taper(jac):
     j4 = np.asarray(jac, dtype=float) ** 4
 
     return j4 / (j4 + _J_PARABOLIC ** 4)
+
+
+def _tangent_taper(z_a, z_b, dz, step):
+    """
+    Weight that removes parabolic corrections with a runaway tangent.
+
+    NumPy twin of :func:`bagle.jax.fsbl_contour._tangent_taper`.
+
+    Parameters
+    ----------
+    z_a, z_b : complex or ndarray
+        Image positions at the segment ends.
+    dz : complex or ndarray
+        ``dz / dtheta`` at one end.
+    step : float or ndarray
+        Limb-angle step.
+
+    Returns
+    -------
+    weight : float or ndarray
+        1 for a smooth segment, falling to 0 when the tangent step exceeds
+        :data:`_TANGENT_MAX` chords.
+    """
+    # Squared ratio of the tangent step to _TANGENT_MAX chords, capped.
+    chord2 = np.abs(z_b - z_a) ** 2
+    tangent2 = step ** 2 * np.abs(dz) ** 2
+    r2_max = 1.0e6
+    zero = chord2 < 1.0e-60
+    r2 = tangent2 / (_TANGENT_MAX ** 2 * np.where(zero, 1.0, chord2))
+    r2 = np.where(zero, r2_max, np.minimum(r2, r2_max))
+
+    return 1.0 / (1.0 + r2 ** 4)
 
 
 def _segment_area_moments(z0, z1, dz0, dz1, wp0, wp1, step, parabolic):
@@ -930,7 +972,9 @@ def _integrate_epoch(theta, z_img, parity, dz, wedge, jac, rho):
             matched_b.append(ib)
             # Parabolic weight, tapered to 0 at the critical curve.
             parabolic = (_parabolic_taper(jac[i, ia])
-                         * _parabolic_taper(jac[j, ib]))
+                         * _parabolic_taper(jac[j, ib])
+                         * _tangent_taper(z_a[ia], z_b[ib], dz[i, ia], step)
+                         * _tangent_taper(z_a[ia], z_b[ib], dz[j, ib], step))
             a, mx, my = _segment_area_moments(
                 z_a[ia], z_b[ib], dz[i, ia], dz[j, ib],
                 wedge[i, ia], wedge[j, ib], step, parabolic)

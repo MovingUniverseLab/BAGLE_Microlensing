@@ -121,6 +121,32 @@ def test_psbl_ellorbs_photastrom_matches_kepler():
     return None
 
 
+@pytest.mark.parametrize('u0', [0.4, -0.4])
+@pytest.mark.parametrize('piE', [(0.08, -0.06), (0.08, 0.06),
+                                 (-0.08, 0.06), (-0.08, -0.06)])
+def test_kepler_u0_sign_follows_source_motion(u0, piE):
+    """VBM's signed u0 is right for both u0 signs and all proper motions."""
+    phot = model.PSBL_Phot_noPar_EllOrbs_Param1(
+        57100.0, u0, 60.0, piE[0], piE[1], 0.5, 1.1, 35.0,
+        1.0, 2.0, -1.5, 0.5, 1.4, [1.0], [19.0],
+        raL=268.0, decL=-29.0, root_tol=1e-4)
+    ast = model.PSBL_PhotAstrom_noPar_EllOrbs_Param1(
+        mLp=3.0, mLs=1.5, t0_com=57100.0, xS0_com_E=[0.001],
+        xS0_com_N=[-0.002], beta_com=2.0 * u0, muL_E=50.0 * piE[0],
+        muL_N=50.0 * piE[1], omega_pri=40.0, big_omega_sec=110.0, i=60.0,
+        e=0.3, tp=56200.0, a=2.0, muS_E=0.0, muS_N=0.0, dL=2400.0,
+        dS=8000.0, b_sff=[1.0], mag_src=[19.0], dmag_Lp_Ls=[20.0],
+        raL=268.0, decL=-29.0)
+
+    for inst in (phot, ast):
+        t = np.linspace(inst.t0_com - 40.0, inst.t0_com + 40.0, 21)
+        amp, _y1, _y2, _sep = fc.vbm_light_curve(inst, t)
+        frac = np.abs(amp / inst.get_amplification(t) - 1.0)
+        assert np.max(frac) < 1e-6
+
+    return None
+
+
 def test_multilens_parallax_is_rejected():
     """Parallax binary and triple models are not silently treated as PSPL."""
     inst = model.PSBL_Phot_Par_Param1(
@@ -152,26 +178,20 @@ def test_fsbl_phot_and_ellorbs_use_source_radius():
     assert sep is None
     assert np.median(frac) < 2e-2
 
-    # Same orbit as a point-source EllOrbs model, with rho = radiusS.
-    # Compare VBM to that point-source light curve away from the caustic:
-    # BAGLE's own FSBL Keplerian magnification does not match it.
+    # Keplerian FSBL: the full light curve, caustic crossing included.
     kep = mj.FSBL_Phot_noPar_EllOrbs_Param1(
         t0=57100.0, u0_amp=0.5, tE=60.0, piE_E=0.08, piE_N=-0.06,
         q=0.5, sep=1.1, phi=35.0, v_para=1.0, v_perp=2.0, v_rad=-1.5,
         r_s=0.5, a_s=1.4, radiusS=0.01, b_sff=[1.0], mag_src=[19.0],
         raL=268.0, decL=-29.0)
-    point = mj.PSBL_Phot_noPar_EllOrbs_Param1(
-        57100.0, 0.5, 60.0, 0.08, -0.06, 0.5, 1.1, 35.0,
-        1.0, 2.0, -1.5, 0.5, 1.4, [1.0], [19.0], raL=268.0, decL=-29.0)
     _vbm, par_k = fc.get_vbm_model(kep)
     assert len(par_k) == 14
     assert np.exp(par_k[4]) == pytest.approx(0.01)
 
     t_k = np.linspace(kep.t0_com - 40.0, kep.t0_com + 40.0, 21)
     amp_k, _y1, _y2, sep_k = fc.vbm_light_curve(kep, t_k)
-    wing = np.abs(t_k - kep.t0_com) > 25.0
-    frac_k = np.abs(amp_k[wing] / point.get_amplification(t_k)[wing] - 1.0)
+    frac_k = np.abs(amp_k / np.ravel(kep.get_amplification(t_k)) - 1.0)
 
     assert sep_k.shape == t_k.shape
-    assert np.max(frac_k) < 1e-3
+    assert np.max(frac_k) < 1e-4
     return None

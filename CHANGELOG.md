@@ -5,16 +5,21 @@
 The complete list of changes is in `docs/changelog.rst`. To move scripts and
 fit results from BAGLE 1.x, see `docs/migration.rst`.
 
-### Known limitations
-
-- The JAX likelihood of the limb-darkened FSBL models (`FSBL_Limb_*` with
-  `LinOrbs` / `AccOrbs`) can differ from `get_photometry` at isolated epochs
-  when the source is about as large as the Einstein radius: 0.1 to 2.4 mmag
-  at one epoch of the test light curves with `rho` = 1.3. `get_photometry`
-  is the accurate value there (it agrees with VBMicrolensing).
-
 ### Late fixes
 
+- Photometry-only FSBL models with circular or elliptical orbits
+  (`FSBL_Phot_*` and `FSBL_Limb_Phot_*` with `CircOrbs` / `EllOrbs`) placed
+  the source in the wrong frame, so the light curve was wrong by up to tens
+  of percent (`get_photometry` and the JAX likelihood). Redo fits made with
+  these classes.
+- The finite-source binary-lens (FSBL, BFSBL) JAX likelihood could be wrong
+  at an isolated epoch, by 1 to 170 mmag in about 1 of 10,000 epochs with
+  sources larger than about 0.1 Einstein radii. The causes were a false
+  image accepted when a limb sample fell on a lens, and a diverging
+  correction term next to a caustic crossing.
+- `frame_convert.get_vbm_model` gave orbiting binaries the wrong sign of
+  `u0` for some proper-motion directions, so the VBMicrolensing light curve
+  passed the lens on the wrong side. BAGLE models are not affected.
 - Binary-lens (PSBL, BSBL) root finding rescaled coordinates with values
   from the wrong epochs; each epoch now uses its own scale.
 - Zoomed astrometry plots in `model_fitter` and `model_fitter_jax`.

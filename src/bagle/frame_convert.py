@@ -687,8 +687,9 @@ def _kepler_binary_params(bagle_model):
 
     ``t0`` is ``t0_com - VBM_ORBIT_TIME_SHIFT``. Pass light-curve times
     through that same shift. Parallax components are zero: this path is
-    for no-parallax Keplerian models. ``u0`` is the absolute CoM impact
-    parameter. ``alpha`` is measured from the primary-to-secondary axis.
+    for no-parallax Keplerian models. ``u0`` is the signed CoM impact
+    parameter in the VBM convention (from the source position and motion).
+    ``alpha`` is measured from the primary-to-secondary axis.
 
     Parameters
     ----------
@@ -739,8 +740,18 @@ def _kepler_binary_params(bagle_model):
     alpha = float(np.arctan2(-v[1], -v[0]))
     rho = _vbm_rho(bagle_model, bagle_model.tE, bagle_model.tE)
 
+    # Signed impact parameter from the source position relative to the lens
+    # CoM. VBM's sign is the side of the lens the source passes on relative
+    # to its motion; BAGLE's u0_amp_com sign is that of u0_E, so it cannot be
+    # used directly.
+    src, lenses, _tE = _einstein_source_lenses(bagle_model, np.array([tc]), 2)
+    mass = _mass_fractions(bagle_model, 2)
+    com = (mass[0] * lenses[0, 0] + mass[1] * lenses[0, 1]) / (mass[0] + mass[1])
+    y = np.array([(src[0] - com) @ ex, (src[0] - com) @ ey])
+    u0 = float(y[0] * np.sin(alpha) - y[1] * np.cos(alpha))
+
     vbm_par = [math.log(s), math.log(float(bagle_model.q)),
-               abs(float(bagle_model.u0_amp_com)), alpha, math.log(rho),
+               u0, alpha, math.log(rho),
                math.log(float(bagle_model.tE)), tc - VBM_ORBIT_TIME_SHIFT,
                0.0, 0.0, w1, w2, z_dot / s, z / s, ar]
 

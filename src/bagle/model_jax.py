@@ -32207,7 +32207,8 @@ class FSBL(PSBL):
         # get_u is relative to the lens origin, which drifts away from the
         # lens midpoint when the lenses orbit. Integrate in the midpoint
         # frame, then shift the centroid back (zero shift when static).
-        shift = np.zeros(t.size, dtype=complex)
+        # Photometry-only lens tables are already relative to that origin.
+        shift = z_geo * np.ones(t.size)
         if self.astrometryFlag:
             xL0 = np.asarray(self.get_lens_origin_astrometry(t, filt_idx=filt_idx))
             xL0 = xL0 / self.thetaE_amp * 1e3
