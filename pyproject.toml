@@ -1,7 +1,7 @@
 [project]
 name = "BAGLE"
 description = "BAGLE (Bayesian Analysis of Gravitational Lensing Events) is a package to model and fit microlensing events."
-version = "1.0.5"
+version = "2.0.0"
 authors = [
     {name = "Jessica R. Lu", email = "jlu.astro@berkeley.edu"},
     {name = "T. Dex Bhadra"},
@@ -19,13 +19,17 @@ readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE*"]
 
+# Core dependencies: enough for the NumPy models and fitter
+# (bagle.model, bagle.model_fitter).
 dependencies = ["numpy>=1.24",
                 "pymultinest",
                 "matplotlib",
                 "astropy>=5.3",
                 "celerite",
-                "scipy>=1.10",
-                "jplephem"]
+                "jplephem",
+                "joblib",
+                "astroquery>=0.4.7",
+                "scipy>=1.10"]
 
 classifiers = [
     "Development Status :: 5 - Production/Stable",
@@ -34,6 +38,21 @@ classifiers = [
     "Intended Audience :: Developers"
 ]
 
+[project.optional-dependencies]
+# The JAX models and fitter (bagle.model_jax, bagle.model_fitter_jax).
+jax = ["jax>=0.4",
+       "jaxlib>=0.4",
+       "numpyro>=0.15",
+       "tinygp>=0.3",
+       "pymc>=5.0",
+       "pytensor>=2.18",
+       "arviz>=0.16"]
+# Extra samplers for the JAX fitter; each brings in the jax extra.
+jaxns = ["BAGLE[jax]", "jaxns>=2.5", "tensorflow-probability>=0.24"]
+nautilus = ["BAGLE[jax]", "nautilus-sampler>=1.0"]
+pocomc = ["BAGLE[jax]", "pocomc>=1.2"]
+blackjax = ["BAGLE[jax]", "blackjax>=1.6,<1.7"]
+all = ["BAGLE[jax,jaxns,nautilus,pocomc,blackjax]"]
 
 [project.urls]
 Homepage = "https://github.com/MovingUniverseLab/BAGLE_Microlensing"
@@ -48,3 +67,15 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = ["-m", "not slow"]
+markers = [
+    "slow: expensive or release-only tests. Skipped by default; run with pytest -m slow or pytest -o addopts=.",
+]
+
+[tool.basedpyright]
+include = ["src", "tests"]
+pythonVersion = "3.11"
+stubPath = "typings"
+reportMissingModuleSource = false

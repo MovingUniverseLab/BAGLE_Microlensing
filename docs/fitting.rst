@@ -12,6 +12,10 @@ The key model fitting object is ``MicrolensSolver``, which is a
 python object used to organize the data, define the likelihoods and
 prior distributions, and call solvers.
 
+The same fits can also be run with JAX likelihoods and gradient-based,
+sequential Monte Carlo, or other nested samplers (NumPyro, BlackJAX,
+PyMC, jaxns, nautilus, pocoMC); see :doc:`fitting_jax`.
+
 First, to show an example of model fitting, we need to load up some
 data. BAGLE provides some useful routines for generating fake data.
 The routine below provide fake data and the input parameters used
@@ -50,8 +54,11 @@ problem. Below, we provide a very small prior range for each parameter
 to speed up the fitting process just for a quick-running example::
                        
   fitter.priors['t0'] = model_fitter.make_gen(p_in['t0']-5, p_in['t0']+5)
-  fitter.priors['xS0_E'] = model_fitter.make_gen(p_in['xS0_E']-1e-3, p_in['xS0_E']+1e-3)
-  fitter.priors['xS0_N'] = model_fitter.make_gen(p_in['xS0_N']-1e-3, p_in['xS0_N']+1e-3)
+  # The cube name is suffixed. The constructor argument is the array.
+  fitter.priors['xS0_E1'] = model_fitter.make_gen(
+      p_in['xS0_E'] - 1e-3, p_in['xS0_E'] + 1e-3)
+  fitter.priors['xS0_N1'] = model_fitter.make_gen(
+      p_in['xS0_N'] - 1e-3, p_in['xS0_N'] + 1e-3)
   fitter.priors['beta'] = model_fitter.make_gen(p_in['beta']-0.1, p_in['beta']+0.1)
   fitter.priors['muL_E'] = model_fitter.make_gen(p_in['muL_E']-0.1, p_in['muL_E']+0.1)
   fitter.priors['muL_N'] = model_fitter.make_gen(p_in['muL_N']-0.1, p_in['muL_N']+0.1)
@@ -80,14 +87,14 @@ and generate the best-fit output model::
                                               best['beta'],
                                               best['dL'],
                                               best['dL_dS'],
-                                              best['xS0_E'],
-                                              best['xS0_N'],
-                                              best['muL_E'],
-                                              best['muL_N'],
-                                              best['muS_E'],
-                                              best['muS_N'],
-                                              [best['b_sff1']],
-                                              [best['mag_src1']],
+                                              xS0_E=[best['xS0_E1']],
+                                              xS0_N=[best['xS0_N1']],
+                                              muL_E=best['muL_E'],
+                                              muL_N=best['muL_N'],
+                                              muS_E=best['muS_E'],
+                                              muS_N=best['muS_N'],
+                                              b_sff=[best['b_sff1']],
+                                              mag_src=[best['mag_src1']],
                                               raL=p_in['raL'],
                                               decL=p_in['decL'])
 
@@ -98,14 +105,14 @@ For comparison, we will also make a model with the input parameters::
                                              p_in['beta'],
                                              p_in['dL'],
                                              p_in['dL'] / p_in['dS'],
-                                             p_in['xS0_E'],
-                                             p_in['xS0_N'],
-                                             p_in['muL_E'],
-                                             p_in['muL_N'],
-                                             p_in['muS_E'],
-                                             p_in['muS_N'],
-                                             p_in['b_sff'],
-                                             p_in['mag_src'],
+                                             xS0_E=[p_in['xS0_E']],
+                                             xS0_N=[p_in['xS0_N']],
+                                             muL_E=p_in['muL_E'],
+                                             muL_N=p_in['muL_N'],
+                                             muS_E=p_in['muS_E'],
+                                             muS_N=p_in['muS_N'],
+                                             b_sff=p_in['b_sff'],
+                                             mag_src=p_in['mag_src'],
                                              raL=p_in['raL'],
                                              decL=p_in['decL'])
 
@@ -153,6 +160,34 @@ input model within some tolerance.::
   np.testing.assert_array_almost_equal(pos_out, pos_in, 4)
 
 
+
+Finite-source models
+--------------------
+
+Finite-source point-lens (FSPL, BFSPL) and binary-lens (FSBL, BFSBL)
+models need two optional settings in the ``data`` dictionary passed to the
+JAX solvers:
+
+* ``data['n_outline']`` (default 50): number of fixed limb nodes of the
+  FSPL kernel. The default is accurate to about 1e-9 in magnification for
+  source radii up to 0.1 Einstein radii.
+* ``data['k_contour']`` (FSBL only): how many epochs per data set get the
+  full contour integral. Every other epoch uses the hexadecapole
+  approximation, which is checked against its own error estimate. The
+  default, ``'auto'``, chooses the number when the likelihood is built,
+  from the epochs that fail the hexadecapole test at the prior median and
+  at eight prior draws (the chosen values are in
+  ``fitter.k_contour_estimates``). Set an integer to fix it, or ``'full'``
+  to integrate every epoch (slower, no approximation).
+
+After a fit, check that no epoch needed the contour without getting it::
+
+  from bagle.model_fitter_jax import k_contour_overflow
+  k_contour_overflow(fitter, best_fit_params)   # {'phot1': 0, ...}
+
+A positive count means the fit should be repeated with a larger
+``data['k_contour']``. The methods and their accuracy are described in
+``docs/dev/finite_source_kernels.md``.
 
 .. toctree::
    :maxdepth: 3

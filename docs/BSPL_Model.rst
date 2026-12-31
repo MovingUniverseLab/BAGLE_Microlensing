@@ -33,6 +33,16 @@ BSPL Photometry + Astrometry with Static Lens Secondary
     :inherited-members:
     :show-inheritance:
 
+.. autoclass:: model.BSPL_PhotAstrom_Par_Param8
+    :members:
+    :inherited-members:
+    :show-inheritance:
+
+.. autoclass:: model.BSPL_PhotAstrom_noPar_Param8
+    :members:
+    :inherited-members:
+    :show-inheritance:
+
 
 BSPL Photometry Only, Static Lens Secondary
 -------------------------------------------

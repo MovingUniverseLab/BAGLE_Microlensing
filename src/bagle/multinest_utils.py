@@ -514,12 +514,11 @@ def onedee_posterior(tab, colname, log = False, nbin = 50):
         bins = np.linspace(xliml, xlimu, nbin)
 
         
-    n, foo, patch = plt.hist(tab[colname], normed=True,
+    n, foo, patch = plt.hist(tab[colname], density=True,
                              histtype='step', weights=tab['weights'],
                              bins=bins, linewidth=1.5)
     bin_centers = (bins[:-1] + bins[1:]) / 2
-    plt.xlabel(colname)
-    plt.xlabel(xtitle, fontsize=fontsize1, labelpad=10)
+    plt.xlabel(colname, fontsize=fontsize1, labelpad=10)
     plt.xlim(xliml, xlimu)
     plt.ylabel('Relative probability', fontsize=fontsize1, labelpad=10)
     plt.xticks(fontsize=fontsize2)

@@ -23,7 +23,6 @@ import bagle.model as mmodel
 import bagle.frame_convert as fconv
 from astropy.table import Table
 from astropy.table import Row
-from astropy import units
 from astropy.stats import sigma_clipped_stats
 import json
 from string import digits
@@ -32,7 +31,6 @@ import pdb
 from datetime import date
 import yaml
 from scipy.stats import norm
-import matplotlib.patches as mpatches
 import pickle
 
 import logging
@@ -40,13 +38,13 @@ import types
 from matplotlib.ticker import MaxNLocator, NullLocator
 from matplotlib.colors import LinearSegmentedColormap, colorConverter
 from matplotlib.ticker import ScalarFormatter
-from scipy import spatial
 from scipy.ndimage import gaussian_filter as norm_kde
 from scipy.stats import gaussian_kde
 import warnings
 from bagle.dynesty.utils import resample_equal, unitcheck
 from bagle.dynesty.utils import quantile as _quantile
-import re
+from itertools import groupby
+from bagle.parallax import get_horizons_mjd_range
 
 from matplotlib import logging
 logging.getLogger('matplotlib.font_manager').disabled = True
@@ -64,10 +62,113 @@ muS_scale_factor = 100.0
 
 # Global variable to define all array-style parameters (i.e. multiple filters).
 multi_filt_params = ['b_sff', 'mag_src', 'mag_base', 'add_err', 'mult_err',
-                     'mag_src_pri', 'mag_src_sec', 'fratio_bin', 'dmag_Lp_Ls',
+                     'gamma', 'gamma_pri', 'gamma_sec', 'mag_src_pri', 'mag_src_sec', 'fratio_bin', 'dmag_Lp_Ls',
+                     'dmag_Lp_Lt',
+                     'xS0_E', 'xS0_N', 'xS0_com_E', 'xS0_com_N',
+                     'xS0_p_E', 'xS0_p_N', 'pi_ref_frame',
                      'gp_log_sigma', 'gp_log_rho', 'gp_log_S0', 'gp_log_omega0', 'gp_rho',
                      'gp_log_omega0_S0', 'gp_log_omega04_S0', 'gp_log_omega0', 'gp_log_jit_sigma',
                      'add_err', 'mult_err']
+
+
+# Fixed value written into a filter slot that is not fitted.
+FIXED_VALUE = 0.0
+
+# One warning per legacy column name in this process.
+_LEGACY_COLUMN_WARNED = set()
+
+# Sidecar layout written next to MultiNest results.
+RESULTS_SCHEMA = 2
+
+# Observers whose ephemerides cover a finite date range (JPL Horizons).
+_FINITE_EPHEM_OBSERVERS = ('Gaia', 'Roman', 'HST', 'JWST')
+
+# Ephemeris date ranges (MJD, TDB), filled on first use so that importing
+# this module needs no network. A pre-filled entry skips the query.
+t_lim_obsLocation = {}
+
+
+def _observer_mjd_range(observer):
+    """
+    Date range of an observer's ephemeris, looked up on first use.
+
+    Parameters
+    ----------
+    observer : str
+        One of ``_FINITE_EPHEM_OBSERVERS``.
+
+    Returns
+    -------
+    min_mjd, max_mjd : float or None
+        Covered range (MJD, TDB); ``(None, None)`` if Horizons cannot be
+        reached. Failures are cached too, so an offline session warns once
+        per observer instead of timing out on every plot.
+    """
+    if observer not in t_lim_obsLocation:
+        try:
+            t_lim_obsLocation[observer] = get_horizons_mjd_range(observer)
+        except Exception as exc:
+            warnings.warn(f'Could not retrieve {observer} ephemeris date '
+                          f'range: {exc}', RuntimeWarning, stacklevel=2)
+            t_lim_obsLocation[observer] = (None, None)
+
+    return t_lim_obsLocation[observer]
+
+
+def _observer_limited_plot_times(t_mod, baseline, obs_location, step=1):
+    """Keep extended plot dates inside finite-coverage observer ephemerides."""
+    start = t_mod.min() - baseline
+    stop = t_mod.max() + baseline
+    # Earth and other unlimited observers: no clipping, no query.
+    obs_location = str(obs_location).casefold()
+    range_key = next((observer for observer in _FINITE_EPHEM_OBSERVERS
+                      if observer.casefold() == obs_location), None)
+    if range_key is None:
+        return np.arange(start, stop, step)
+
+    # First use for this observer triggers the (cached) Horizons lookup.
+    min_mjd, max_mjd = _observer_mjd_range(range_key)
+    if min_mjd is None or max_mjd is None:
+        return t_mod
+
+    # The observer interpolation requests two days of Horizons support.
+    start = max(start, min_mjd + 3)
+    stop = min(stop, max_mjd - 3)
+    return np.arange(start, stop, step)
+
+
+
+
+def _model_astrometry_in_data_frame(pos_model, y_obs, scan_angle):
+    """
+    Model astrometry in the frame of the astrometric data.
+
+    Two-dimensional data (``y_obs`` given) are East / North offsets. Gaia
+    one-dimensional data (no ``y_obs``) are along-scan positions, so the
+    model is rotated into the scan frame first
+    (:func:`bagle.frame_convert.convert_astrometry_to_scan_frame`).
+
+    Parameters
+    ----------
+    pos_model : ndarray, shape (N, 2)
+        Model East / North positions (arcsec).
+    y_obs : ndarray or None
+        Observed North positions; None for along-scan-only data.
+    scan_angle : ndarray or None
+        Gaia scan angle (degrees) per epoch, for along-scan data.
+
+    Returns
+    -------
+    x_mod, y_mod : ndarray, shape (N,)
+        Model positions to compare with ``x_obs`` and ``y_obs``.
+    """
+    # East / North data, or 1-D data without a scan angle.
+    if y_obs is not None or scan_angle is None:
+        return pos_model[:, 0], pos_model[:, 1]
+
+    # Along-scan (w) and across-scan (z) model positions.
+    return fconv.convert_astrometry_to_scan_frame(pos_model[:, 0],
+                                                  pos_model[:, 1], scan_angle)
 
 
 class MicrolensSolver(Solver):
@@ -121,7 +222,7 @@ class MicrolensSolver(Solver):
         along with extensive documentation as to their content and
         construction in the file's docstring. The model can support either
 
-        1.  PSPL, PSBL, BSPL, BSBL, or FSPL (FSPL implementation in-progress);
+        1.  PSPL, PSBL, PSTL, BSPL, BSBL, FSPL, FSBL, BFSPL, or BFSBL;
         2.  photometric data only, photometric and astrometric data, or
             astrometric data only;
         3.  parallax or no parallax; and
@@ -170,14 +271,22 @@ class MicrolensSolver(Solver):
         'mL': ('make_gen', 0, 100),
         'mLp': ('make_gen', 0, 100),
         'mLs': ('make_gen', 0, 100),
+        'mSp': ('make_gen', 0, 100),
+        'mSs': ('make_gen', 0, 100),
+        'mLt': ('make_gen', 0, 100),
         't0': ('make_t0_gen', None, None),
         't0_prim': ('make_t0_gen', None, None),
         't0_p': ('make_t0_gen', None, None),
         'xS0_E': ('make_xS0_gen', None, None),
         'xS0_N': ('make_xS0_gen', None, None),
+        'xS0_com_E': ('make_xS0_gen', None, None),
+        'xS0_com_N': ('make_xS0_gen', None, None),
+        'xS0_p_E': ('make_xS0_gen', None, None),
+        'xS0_p_N': ('make_xS0_gen', None, None),
         'u0_amp': ('make_gen', -1, 1),
         'u0_amp_prim': ('make_gen', -1, 1),
         'beta': ('make_gen', -2, 2),
+        'beta_com': ('make_gen', -2, 2),
         'beta_p': ('make_gen', -2, 2),
         'muL_E': ('make_gen', -20, 20),
         'muL_N': ('make_gen', -20, 20),
@@ -186,29 +295,47 @@ class MicrolensSolver(Solver):
         'dL': ('make_gen', 1000, 8000),
         'dS': ('make_gen', 100, 10000),
         'dL_dS': ('make_gen', 0.01, 0.99),
-        'b_sff': ('make_gen', 0.0, 1.5),
+        # Astrometry clips a negative lens flux, so b_sff stays at most 1.
+        'b_sff': ('make_gen', 0.0, 1.0),
         'mag_src': ('make_mag_src_gen', None, None),
         'mag_src_pri': ('make_mag_src_gen', None, None),
         'mag_src_sec': ('make_mag_src_gen', None, None),
         'mag_base': ('make_mag_base_gen', None, None),
         'dmag_Lp_Ls': ('make_gen', -20, 20),
+        'dmag_Lp_Lt': ('make_gen', -20, 20),
         'tE': ('make_gen', 1, 400),
+        'log_tE': ('make_truncnorm_gen', -0.2, 0.3, -4, 4),
         'piE_E': ('make_gen', -1, 1),
         'piE_N': ('make_gen', -1, 1),
         'piEN_piEE' : ('make_gen', -10, 10),
         'thetaE': ('make_lognorm_gen', 0, 1),
-        'log10_thetaE': ('make_truncnorm_gen', -0.2, 0.3, -4, 4),
+        'log10_thetaE': ('make_truncnorm_gen', 0.02, 0.35, -4, 4), #Updated prior from PopSyCLE runs in Abrams+ 2025
         'log_piE': ('make_truncnorm_gen', -0.2, 0.3, -4, 4),
+        'log10_piE': ('make_truncnorm_gen', -0.2, 0.3, -4, 4),
         'pi_ref_frame': ('make_norm_gen', 0.0, 1.0),
         'q': ('make_gen', 0.001, 1),
+        'q_12': ('make_gen', 0.001, 1),
+        'q_13': ('make_gen', 0.001, 1),
         'alpha': ('make_gen', 0, 360),
+        'alpha12': ('make_gen', 0, 360),
+        'alpha13': ('make_gen', 0, 360),
         'phi': ('make_gen', 0, 360),
         'phi_muRel': ('make_gen', 0, 360),
         'sep': ('make_gen', 1e-4, 2e-2),
+        'sep12': ('make_gen', 1e-4, 2e-2),
+        'sep13': ('make_gen', 1e-4, 2e-2),
         'piS': ('make_piS', None, None),
         'add_err': ('make_gen', 0, 0.3),
         'mult_err': ('make_gen', 1.0, 3.0),
+        # Phot-only FSPL: Einstein radii. Phot+astrom (arcsec) uses a
+        # tighter range in ``make_default_priors`` when ``paramAstromFlag``.
         'radiusS': ('make_gen', 1E-4, 1E-2),
+        'radiusS_pri': ('make_gen', 1E-4, 1E-2),
+        'radiusS_sec': ('make_gen', 1E-4, 1E-2),
+        # Linear limb darkening (Gamma convention), one per filter.
+        'gamma': ('make_gen', 0.0, 1.0),
+        'gamma_pri': ('make_gen', 0.0, 1.0),
+        'gamma_sec': ('make_gen', 0.0, 1.0),
         'fratio_bin': ('make_gen', 0, 1),
         # We really need to make some normal distributions. All these are junk right now.
         # TODO: I don't think the above comment is accurate any more
@@ -227,8 +354,7 @@ class MicrolensSolver(Solver):
         't0_com': ('make_t0_gen', None, None),
         'u0_amp_com': ('make_gen', -1, 1),
         'thetaE_amp': ('make_lognorm_gen', 0, 1),
-        'xS0_system_E': ('make_gen', -10, 10),
-        'xS0_system_N': ('make_gen', -10, 10),
+        'qS': ('make_gen', 0, 10),
         'muS_system_E': ('make_gen', -10, 10),
         'muS_system_N': ('make_gen', -10, 10),
         'accS_E': ('make_gen', -10, 10),
@@ -242,17 +368,27 @@ class MicrolensSolver(Solver):
         'omega': ('make_gen', -180, 180),
         'big_omega': ('make_gen', -180, 180),
         'omega_pri': ('make_gen', -180, 180),
+        'omega_sec': ('make_gen', -180, 180),
         'big_omega_sec': ('make_gen', -180, 180),
+        'big_omega_ter': ('make_gen', -180, 180),
         'i':('make_gen', -90, 90),
+        'i_12':('make_gen', -90, 90),
+        'i_23':('make_gen', -90, 90),
         'e':('make_gen', 0, 0.9),
+        'e_12':('make_gen', 0, 0.9),
+        'e_23':('make_gen', 0, 0.9),
         'p': ('make_gen', 0, 10000),
         'tp': ('make_gen', 0, 10000),
+        'tp_12': ('make_gen', 0, 10000),
+        'tp_23': ('make_gen', 0, 10000),
         'aleph': ('make_gen', 1, 10),
         'aleph_sec':('make_gen', 1, 10),
         'alphaL': ('make_gen', 0, 360),
         'sepS': ('make_gen', 1e-4, 2e-2),
         'sepL': ('make_gen', 1e-4, 2e-2),
         'a': ('make_gen', 1e-4, 2e-2),
+        'a_12': ('make_gen', 1e-4, 2e-2),
+        'a_23': ('make_gen', 1e-4, 2e-2),
         'aL': ('make_gen', 1e-4, 2e-2),
         'alphaS': ('make_gen', 0, 360),
         'omegaL': ('make_gen', -180, 180),
@@ -278,6 +414,10 @@ class MicrolensSolver(Solver):
         'gp_log_omega0':('make_norm_gen', 0, 5),
         'gp_log_jit_sigma':('make_norm_gen', 0, 5)
     }
+
+    # LogLikelihood writes the derived parameters into the MultiNest cube.
+    # Solvers that skip this get them from add_derived_params on load.
+    derived_in_cube = True
 
     def __init__(self, data, model_class,
                  custom_additional_param_names=None,
@@ -311,7 +451,10 @@ class MicrolensSolver(Solver):
         Set as true if there are multiple datasets but only a single set
         of gp parameters.
 
-        
+        seed : int, optional
+            Passed to pymultinest.run. The default -1 seeds MultiNest
+            from the clock. Tests pass a fixed integer.
+
         """
 
         # Set the data, model, and error modes
@@ -394,6 +537,719 @@ class MicrolensSolver(Solver):
 
         return
 
+    def to_param_dict(self, params):
+        """Return the fitted parameters as a dict keyed by fitted name.
+
+        Parameters
+        ----------
+        params : dict, astropy.table.Row, or sequence
+            A mapping (or results-table row) keyed by fitted names, or
+            values in ``self.fitter_param_names`` order (list, array, or
+            the ctypes cube PyMultiNest passes). A sequence may be longer
+            than the cube (derived parameters appended); the extra
+            entries are ignored.
+
+        Returns
+        -------
+        param_dict : dict
+            Fitted name to value, in ``self.fitter_param_names`` order.
+
+        Raises
+        ------
+        KeyError
+            A mapping is missing a fitted parameter name.
+
+        Notes
+        -----
+        Pass ``xS0_E`` and ``xS0_N`` as arrays with one entry per
+        filter. Element ``k`` is suffix ``k + 1``. Suffixed names
+        such as ``xS0_E1`` are accepted directly.
+        """
+        # Positional cube: the first n_dims entries, in fitter order.
+        if not isinstance(params, (dict, Row)):
+            return {name: params[i] for i, name in enumerate(self.fitter_param_names)}
+
+        # A Row's ``in`` tests values, not column names, so use a dict.
+        if isinstance(params, Row):
+            params = dict(zip(params.colnames, params))
+
+        param_dict = {}
+        for name in self.fitter_param_names:
+            # Suffixed (or shared) name present: use it directly.
+            if name in params:
+                param_dict[name] = params[name]
+                continue
+
+            # Otherwise fall back to the unsuffixed base, e.g. xS0_E3 -> xS0_E.
+            base, filt_index = split_param_filter_index1(name)
+            if filt_index is None or base not in params:
+                raise KeyError(name)
+
+            # A scalar is shared by every filter; a vector is one per filter.
+            value = np.asarray(params[base], dtype=float).reshape(-1)
+            param_dict[name] = float(value[0] if value.size == 1
+                                     else value[filt_index - 1])
+
+        return param_dict
+
+    def to_param_vector(self, param_dict):
+        """Return fitted values as a float vector in ``fitter_param_names`` order.
+
+        Parameters
+        ----------
+        param_dict : dict
+            Output of ``to_param_dict``.
+
+        Returns
+        -------
+        vec : numpy.ndarray, shape (n_dims,)
+            Fitted values as float64, the layout the JAX likelihood takes.
+        """
+        return np.array([param_dict[name] for name in self.fitter_param_names],
+                        dtype=np.float64)
+
+    def get_derived_param_values(self, model):
+        """Return the derived (additional) parameters of a model.
+
+        Parameters
+        ----------
+        model : object
+            Model instance from ``get_model``.
+
+        Returns
+        -------
+        values : list
+            One value per name in ``self.additional_param_names``. A name
+            with a filter suffix reads that filter's element of the model
+            attribute.
+        """
+        values = []
+        for name in self.additional_param_names:
+            base, filt_index = split_param_filter_index1(name)
+            value = getattr(model, base)
+            values.append(value if filt_index is None else value[filt_index - 1])
+        return values
+
+    def add_derived_params(self, tab):
+        """Fill the derived (additional) parameter columns of a results table.
+
+        Parameters
+        ----------
+        tab : astropy.table.Table
+            Results table with one column per name in
+            ``self.fitter_param_names``.
+
+        Returns
+        -------
+        tab : astropy.table.Table
+            The same table, with one column per name in
+            ``self.additional_param_names`` computed from the model built
+            at each row. Rows whose model cannot be built get NaN.
+        """
+        derived = np.full((len(tab), len(self.additional_param_names)), np.nan)
+
+        # One model per sample; values in additional_param_names order.
+        for ii, row in enumerate(tab):
+            try:
+                derived[ii] = self.get_derived_param_values(self.get_model(row))
+            except Exception:
+                continue
+
+        for jj, name in enumerate(self.additional_param_names):
+            tab[name] = derived[:, jj]
+
+        return tab
+
+    def expand_fitter_names(self):
+        """Expand contiguous filter-indexed runs, index-major.
+
+        Uses ``self.model_class.fitter_param_names`` (unsuffixed class
+        order), ``self.model_class.filt_param_names`` (names that take
+        one value per filter), and ``self.n_filters`` (length of the
+        unified filter list; zero yields only shared names).
+
+        Returns
+        -------
+        expanded : list of str
+            Shared names once, and each filter run as ``name1`` .. ``nameN``
+            with the names of the run cycling inside a filter.
+        """
+        expanded = []
+
+        # Split the class order into contiguous runs of shared or
+        # filter-indexed names. Runs are never merged across a shared name.
+        for is_filt, run in groupby(
+                self.model_class.fitter_param_names,
+                key=lambda n: n in self.model_class.filt_param_names):
+            if is_filt:
+                # Index-major: the whole run for filter 1, then filter 2, ...
+                # e.g. [b_sff, mag_src] -> b_sff1, mag_src1, b_sff2, mag_src2.
+                run = list(run)
+                expanded += [f'{name}{k}' for k in range(1, self.n_filters + 1)
+                             for name in run]
+            else:
+                # Shared names appear once, unsuffixed.
+                expanded += run
+
+        return expanded
+
+    def fixed_slots(self):
+        """Drop suffixed names the filter's data do not use.
+
+        Starts from ``expand_fitter_names()`` and uses
+        ``self.model_class.filt_param_usage`` together with
+        ``self.has_phot`` and ``self.has_ast`` to decide which filter
+        slots have no data behind them.
+
+        Returns
+        -------
+        fit_names : list of str
+            Names that remain in the cube. Suffixes are not renumbered.
+        fixed : dict
+            Suffixed name to the fixed value (0).
+        """
+        # Map each base name to the data type it needs ('phot', 'astrom', ...).
+        usage = dict(zip(self.model_class.filt_param_names,
+                         self.model_class.filt_param_usage))
+        fit_names = []
+        fixed = {}
+
+        for name in self.expand_fitter_names():
+            # Shared names and names without a usage tag are always fitted.
+            base, filt_index = split_param_filter_index1(name)
+            if filt_index is None or base not in usage:
+                fit_names.append(name)
+                continue
+
+            # Suffixes are 1-based; has_phot / has_ast are 0-based.
+            k = filt_index - 1
+            use = usage[base]
+
+            # Drop astrometric slots for filters without a track, and
+            # photometric slots for filters without a light curve.
+            drop = False
+            if use == 'astrom' and not bool(self.has_ast[k]):
+                drop = True
+            elif use == 'phot' and not bool(self.has_phot[k]):
+                drop = True
+
+            # Dropped slots are held at FIXED_VALUE; the rest stay in the cube.
+            if drop:
+                fixed[name] = FIXED_VALUE
+            else:
+                fit_names.append(name)
+
+        return fit_names, fixed
+
+    def build_filt_index(self, phot_data, ast_data):
+        """Join photometric and astrometric names into one filter list.
+
+        Parameters
+        ----------
+        phot_data : sequence of str
+            Names in ``t_phot`` order. May be empty.
+        ast_data : sequence of str
+            Names in ``t_ast`` order. May be empty.
+
+        Returns
+        -------
+        None
+            Sets ``self.filt_names`` (photometric names, then
+            astrometry-only names), ``self.n_filters``, ``self.has_phot``
+            and ``self.has_ast`` (bool arrays, shape (n_filters,)), and
+            ``self.phot_series`` and ``self.ast_series`` (index into
+            ``phot_data`` / ``ast_data`` for each filter, or None).
+
+        Raises
+        ------
+        ValueError
+            A name is repeated inside one list.
+        """
+        phot_data = list(phot_data)
+        ast_data = list(ast_data)
+
+        # A name may appear once per list (it can appear in both lists).
+        if len(phot_data) != len(set(phot_data)):
+            raise ValueError('phot_data has a repeated name')
+        if len(ast_data) != len(set(ast_data)):
+            raise ValueError('ast_data has a repeated name')
+
+        # Unified order: all photometric names, then astrometry-only names.
+        filt_names = list(phot_data)
+        for name in ast_data:
+            if name not in filt_names:
+                filt_names.append(name)
+
+        # Per-filter flags and back-pointers into the original lists.
+        # Shapes: has_phot, has_ast, phot_series, ast_series: [n_filters]
+        n_filters = len(filt_names)
+        has_phot = np.zeros(n_filters, dtype=bool)
+        has_ast = np.zeros(n_filters, dtype=bool)
+        phot_series = [None] * n_filters
+        ast_series = [None] * n_filters
+
+        # Photometric data set i lives at unified slot k (t_phot{i+1}).
+        for i, name in enumerate(phot_data):
+            k = filt_names.index(name)
+            has_phot[k] = True
+            phot_series[k] = i
+
+        # Astrometric data set j lives at unified slot k (t_ast{j+1}).
+        for j, name in enumerate(ast_data):
+            k = filt_names.index(name)
+            has_ast[k] = True
+            ast_series[k] = j
+
+        # Store the unified layout on the solver.
+        self.filt_names = filt_names
+        self.n_filters = n_filters
+        self.has_phot = has_phot
+        self.has_ast = has_ast
+        self.phot_series = phot_series
+        self.ast_series = ast_series
+
+        return None
+
+    def resolve_obs_locations(self):
+        """Turn ``data['obsLocation']`` into one body name per filter.
+
+        ``data['obsLocation']`` may be a string, a sequence of str, a
+        dict, or missing / None. ``None`` and a missing key both mean
+        Earth for every filter. A string is repeated. A dict is keyed by
+        filter name. A list is in unified filter order
+        (``self.filt_names``).
+
+        Returns
+        -------
+        None
+            Sets ``self.obs_locations``: body name for each filter.
+            Length is ``self.n_filters``, or ``['earth']`` when there are
+            no filters.
+
+        Raises
+        ------
+        ValueError
+            The list length is wrong, or a dict is missing a filter.
+        """
+        obs_location = self.data.get('obsLocation', None)
+        filt_names = self.filt_names
+        n_filters = len(filt_names)
+
+        # No filters at all: keep a single Earth entry for the model.
+        if n_filters == 0:
+            self.obs_locations = ['earth']
+
+        # Default: every filter is observed from Earth.
+        elif obs_location is None:
+            self.obs_locations = ['earth'] * n_filters
+
+        # One body name shared by every filter.
+        elif isinstance(obs_location, str):
+            self.obs_locations = [obs_location] * n_filters
+
+        # Dict keyed by filter name; every filter must be present.
+        elif isinstance(obs_location, dict):
+            missing = [name for name in filt_names if name not in obs_location]
+            if missing:
+                raise ValueError(
+                    'obsLocation is missing filters: ' + ', '.join(missing)
+                )
+            self.obs_locations = [str(obs_location[name]) for name in filt_names]
+
+        # Otherwise a sequence in unified filter order; length must match.
+        else:
+            locations = list(obs_location)
+            if len(locations) != n_filters:
+                raise ValueError(
+                    f'obsLocation has length {len(locations)}; expected {n_filters}'
+                )
+            self.obs_locations = [str(item) for item in locations]
+
+        return None
+
+    def pack_constructor_params(self, params):
+        """Merge fitted values and fixed slots into constructor arguments.
+
+        Parameters
+        ----------
+        params : dict
+            Fitted name to value, from ``to_param_dict``.
+
+        Returns
+        -------
+        arguments : list
+            Positional constructor values, in
+            ``self.model_class.fitter_param_names`` order. Filter-indexed
+            entries are lists of length ``self.n_filters``.
+
+        Notes
+        -----
+        Each filter slot is taken from ``params``, then from
+        ``self.tied_params`` (suffixed target to suffixed source), then
+        from ``self.fixed_dataset_params``. A shared parameter is taken
+        from ``params``, or from ``self.fixed_dataset_params`` when
+        ``fix_fit_param`` removed it from the fit. A missing name raises
+        ``KeyError``.
+        """
+        fixed = self.fixed_dataset_params
+        arguments = []
+
+        # Build one constructor argument per class name, in constructor order.
+        for name in self.model_class.fitter_param_names:
+            # Shared parameter: fitted, or held by fix_fit_param.
+            if name not in self.model_class.filt_param_names:
+                arguments.append(params[name] if name in params else fixed[name])
+                continue
+
+            # Filter-indexed parameter: a list of length n_filters.
+            sequence = []
+            for filt in range(1, self.n_filters + 1):
+                suffixed = f'{name}{filt}'
+
+                # Priority: fitted, then tied to another fitted slot,
+                # then fixed. A slot with none of these is an error.
+                if suffixed in params:
+                    sequence.append(params[suffixed])
+                elif suffixed in self.tied_params:
+                    sequence.append(params[self.tied_params[suffixed]])
+                else:
+                    sequence.append(fixed[suffixed])
+            arguments.append(sequence)
+
+        return arguments
+
+    def pack_optional_param_dicts(self, params):
+        """Group suffixed optional parameters into constructor dictionaries.
+
+        Parameters
+        ----------
+        params : dict
+            Fitted name to value, from ``to_param_dict``.
+
+        Returns
+        -------
+        dicts : list of dict
+            One dictionary per name in
+            ``self.model_class.phot_optional_param_names``, keyed by the
+            0-based filter index. Empty when none of those names were
+            fitted. ``add_err`` and ``mult_err`` are not in this list;
+            they are not constructor arguments.
+        """
+        # One dict per optional name, e.g. {'gp_log_rho': {0: ..., 2: ...}}.
+        grouped = {name: {} for name in
+                   getattr(self.model_class, 'phot_optional_param_names', [])}
+
+        # Route each suffixed optional value into its dict. Dict keys are
+        # 0-based filter indices; suffixes are 1-based.
+        for name, value in params.items():
+            base, filt_index = split_param_filter_index1(name)
+            if filt_index is not None and base in grouped:
+                grouped[base][filt_index - 1] = float(value)
+
+        # Nothing fitted: pass no extra arguments rather than empty dicts.
+        if not any(grouped.values()):
+            return []
+        return list(grouped.values())
+
+
+
+    def warn_unmatched_suffixed_priors(self):
+        """Warn when a suffixed prior in ``self.priors`` is not fitted.
+
+        Compares the keys of ``self.priors`` (including ones the user
+        assigned after the defaults) with ``self.fitter_param_names``.
+        
+        Returns
+        -------
+        None
+        """
+        priors = getattr(self, 'priors', None)
+        if not priors:
+            return None
+
+        fit_names = [str(name) for name in self.fitter_param_names]
+        fit_names_set = set(fit_names)
+        for name in priors:
+            # Only suffixed names that are missing from the cube matter.
+            base, filt_index = split_param_filter_index1(str(name))
+            if filt_index is None or name in fit_names_set:
+                continue
+
+            # Same base, different suffix: that is the name the user meant.
+            matches = [
+                other for other in fit_names
+                if split_param_filter_index1(other)[0] == base
+            ]
+            if matches:
+                have = ', '.join(matches)
+            else:
+                have = 'none'
+
+            # Name the ignored prior and the fitted names it likely meant.
+            warnings.warn(
+                f'Prior {name!r} is not in the fitted cube, so it is '
+                f'ignored and the default prior stays in effect. '
+                f'Fitted {base} names: {have}.',
+                UserWarning,
+                stacklevel=4,
+            )
+        return None
+
+    def longest_ast_series(self):
+        """Pick the astrometric series with the longest time baseline.
+
+        Uses ``self.ast_series`` (astrometric-list index for each unified
+        filter) and the ``t_ast{j+1}`` arrays in ``self.data``.
+
+        Returns
+        -------
+        series : int or None
+            Index into ``ast_data``. None when no astrometry is present.
+        """
+        best = None
+        best_span = -1.0
+        for series in self.ast_series:
+            # Filters without astrometry have no series.
+            if series is None:
+                continue
+
+            # Time baseline (days) of this astrometric data set.
+            times = np.asarray(self.data['t_ast' + str(int(series) + 1)],
+                               dtype=float)
+            if times.size == 0:
+                span = 0.0
+            else:
+                span = float(np.nanmax(times) - np.nanmin(times))
+
+            # Keep the first series with the longest baseline.
+            if span > best_span:
+                best_span = span
+                best = int(series)
+        return best
+
+    def adapt_legacy_filter_columns(self, table):
+        """Copy unsuffixed legacy columns onto every filter slot.
+
+        Parameters
+        ----------
+        table : astropy.table.Table
+            Chain table. May contain ``xS0_E``, ``xS0_N``, or
+            ``pi_ref_frame`` without a filter suffix.
+
+        Returns
+        -------
+        table : astropy.table.Table
+            The same table. Each legacy origin column is duplicated
+            as ``name1`` .. ``name{n_filters}``. ``pi_ref_frame`` is
+            copied only when the destination class lists it in
+            ``filt_param_names``.
+
+        Raises
+        ------
+        ValueError
+            The largest photometric suffix is not ``n_filters``, or a
+            column is both unsuffixed and suffixed.
+        """
+        # Old chains store one xS0 / pi_ref_frame for every filter.
+        n_filters = int(getattr(self, 'n_filters', 1) or 1)
+
+        # Largest 1-based suffix on the photometric columns. No such
+        # columns means there is nothing to check.
+        phot_bases = (
+            'b_sff', 'mag_src', 'mag_base', 'mag_src_pri',
+            'mag_src_sec', 'fratio_bin', 'dmag_Lp_Ls', 'dmag_Lp_Lt', 'gamma',
+            'gamma_pri', 'gamma_sec',
+        )
+        largest = 0
+        for col in table.colnames:
+            base, index = split_param_filter_index1(col)
+            if base in phot_bases and index is not None and index > largest:
+                largest = index
+        if largest and largest != n_filters:
+            raise ValueError(
+                f'photometric suffix {largest} does not match '
+                f'n_filters={n_filters}'
+            )
+
+        # pi_ref_frame is per-filter only on a RefPar class.
+        model_class = getattr(self, 'model_class', None)
+        filt_names = tuple(
+            getattr(model_class, 'filt_param_names', ()) or ()
+        )
+        bases = ['xS0_E', 'xS0_N']
+        if 'pi_ref_frame' in filt_names:
+            bases.append('pi_ref_frame')
+
+        # Only the per-filter origin and reference-frame columns changed names.
+        for base in bases:
+            suffixed = [f'{base}{k}' for k in range(1, n_filters + 1)]
+            has_plain = base in table.colnames
+            present = [name for name in suffixed if name in table.colnames]
+
+            # Both forms in one table is ambiguous, so refuse it.
+            if has_plain and present:
+                raise ValueError(
+                    f'{base} is both unsuffixed and suffixed ({present[0]})'
+                )
+
+            # Skip when there is no legacy column, or the table is already new.
+            if not has_plain or present:
+                continue
+
+            # Warn once per legacy name for this process.
+            if base not in _LEGACY_COLUMN_WARNED:
+                warnings.warn(
+                    f'Copying legacy column {base} onto every filter slot',
+                    stacklevel=2,
+                )
+                _LEGACY_COLUMN_WARNED.add(base)
+
+            # Every filter slot gets its own copy of the legacy column.
+            for name in suffixed:
+                table[name] = np.array(table[base], copy=True)
+        return table
+
+    def write_results_schema2(self, outroot):
+        """Write schema-2 JSON and FITS extensions next to a results file.
+
+        Parameters
+        ----------
+        outroot : str
+            Results path without an extension. The JSON sidecar is
+            ``outroot + '.json'`` and the FITS file is ``outroot + '.fits'``.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Records ``self.fitter_param_names`` (the chain columns),
+        ``self.fixed_dataset_params`` (held slots, not chain columns),
+        ``self.filt_names``, ``self.has_phot``, ``self.has_ast``, and
+        ``self.obs_locations``. Missing attributes are written as empty.
+        """
+        from astropy.io import fits
+        from astropy.table import Table
+
+        # Everything needed to rebuild the cube layout without the fitter.
+        fixed_dataset_params = getattr(self, 'fixed_dataset_params', {})
+        payload = {
+            'schema': RESULTS_SCHEMA,
+            'fit_param_names': list(getattr(self, 'fitter_param_names', [])),
+            'fixed': {
+                str(key): float(val)
+                for key, val in dict(fixed_dataset_params or {}).items()
+            },
+            'filt_names': list(getattr(self, 'filt_names', [])),
+            'has_phot': [bool(flag) for flag in getattr(self, 'has_phot', [])],
+            'has_ast': [bool(flag) for flag in getattr(self, 'has_ast', [])],
+            'obs_locations': [
+                str(loc) for loc in getattr(self, 'obs_locations', [])
+            ],
+        }
+
+        # JSON sidecar: always written.
+        with open(outroot + '.json', 'w', encoding='utf-8') as handle:
+            json.dump(payload, handle, indent=2)
+            handle.write('\n')
+
+        # FITS extensions: only when the results FITS file already exists.
+        fits_path = outroot + '.fits'
+        # Read fully into memory and rewrite: in-place updates need writable
+        # mmap, which some filesystems (e.g. NERSC CFS/DVS) do not support.
+        try:
+            with fits.open(fits_path, memmap=False, lazy_load_hdus=False) as src:
+                hdul = fits.HDUList([hdu.copy() for hdu in src])
+        except FileNotFoundError:
+            return None
+
+        # Drop a previous copy of these extensions before appending.
+        drop = [
+            idx for idx, hdu in enumerate(hdul)
+            if hdu.name in ('FIXED', 'FILTERS')
+        ]
+        for idx in reversed(drop):
+            del hdul[idx]
+
+        # Tag the primary header with the layout version.
+        hdul[0].header['SCHEMA'] = RESULTS_SCHEMA
+
+        # FIXED extension: one row per held filter slot.
+        fixed_tab = Table(
+            names=('name', 'value'),
+            dtype=('U64', float),
+        )
+        for key, val in payload['fixed'].items():
+            fixed_tab.add_row((key, val))
+
+        # FILTERS extension: one row per unified filter.
+        filt_tab = Table()
+        filt_tab['name'] = payload['filt_names']
+        filt_tab['has_phot'] = payload['has_phot']
+        filt_tab['has_ast'] = payload['has_ast']
+        filt_tab['obs_location'] = payload['obs_locations']
+
+        # Append both extensions and flush to disk.
+        hdul.append(fits.BinTableHDU(fixed_tab, name='FIXED'))
+        hdul.append(fits.BinTableHDU(filt_tab, name='FILTERS'))
+        hdul.writeto(fits_path, overwrite=True)
+        return None
+
+    def interleave_optional(self, fit_names, optional_by_filter, ast_optional):
+        """Insert per-filter optional names after the last filter run.
+
+        Parameters
+        ----------
+        fit_names : sequence of str
+            Expanded names after fixed slots are removed.
+        optional_by_filter : sequence of sequence of str
+            Already-suffixed optional names, one list per filter
+            (length ``self.n_filters``). Empty for a filter that has no
+            photometry.
+        ast_optional : sequence of str
+            Already-suffixed astrometric optional names, appended at the end.
+
+        Returns
+        -------
+        names : list of str
+            Fitted cube order.
+
+        Notes
+        -----
+        The last run is found in ``self.model_class.fitter_param_names``
+        using ``self.model_class.filt_param_names``; there are
+        ``self.n_filters`` filters.
+        """
+        # The last contiguous filter-indexed run (e.g. b_sff, mag_src) is
+        # where the optional photometry names sit.
+        last_run = []
+        for is_filt, run in groupby(
+                self.model_class.fitter_param_names,
+                key=lambda n: n in self.model_class.filt_param_names):
+            if is_filt:
+                last_run = list(run)
+
+        # Names outside the last run keep their order at the front;
+        # last-run names are grouped by filter index.
+        names = []
+        groups = {}
+        for name in fit_names:
+            base, filt_index = split_param_filter_index1(name)
+            if base in last_run and filt_index is not None:
+                groups.setdefault(filt_index, []).append(name)
+            else:
+                names.append(name)
+
+        # Per filter: its last-run names, then its optional names
+        # (e.g. b_sff1, mag_src1, add_err1, b_sff2, mag_src2, add_err2, ...).
+        for filt in range(1, self.n_filters + 1):
+            names += groups.get(filt, []) + list(optional_by_filter[filt - 1])
+
+        # Astrometric optional names go at the very end.
+        names += ast_optional
+        return names
+
     def check_data(self):
         if 't_ast1' in self.data.keys():
             if not self.model_class.paramAstromFlag or \
@@ -418,101 +1274,168 @@ class MicrolensSolver(Solver):
                                    'run %s' % str(self.model_class))
 
     def setup_params(self):
-        # Number of photometry sets
+        """Build the fitted cube and the unified filter index.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        ``map_phot_idx_to_ast_idx[j]`` is the unified filter index of
+        astrometric series ``j``. It matches the old photometric index
+        when that series is also in ``phot_data``. Fixed slots are
+        omitted without renumbering and stored on
+        ``fixed_dataset_params``.
+        """
+        use_phot = (
+            self.model_class.paramPhotFlag or self.model_class.photometryFlag
+        )
+        use_ast = (
+            self.model_class.paramAstromFlag or self.model_class.astrometryFlag
+        )
+
+        # Count data arrays only for the quantities this model fits.
         n_phot_sets = 0
-        # Number of astrometry sets
         n_ast_sets = 0
+        if use_phot:
+            n_phot_sets = sum(
+                1 for key in self.data.keys() if 't_phot' in key
+            )
+        if use_ast:
+            n_ast_sets = sum(
+                1 for key in self.data.keys() if 't_ast' in key
+            )
 
-        phot_params = []
+        # A string such as 'sim' is a label, not a list of catalogs.
+        phot_raw = self.data.get('phot_data') if use_phot else None
+        ast_raw = self.data.get('ast_data') if use_ast else None
+        phot_labeled = isinstance(phot_raw, (list, tuple))
+        ast_labeled = isinstance(ast_raw, (list, tuple))
+        if use_phot:
+            if isinstance(phot_raw, (str, bytes)) or phot_raw is None:
+                phot_names = [
+                    'phot%d' % (i + 1) for i in range(n_phot_sets)
+                ]
+            else:
+                phot_names = [str(item) for item in phot_raw]
+                if len(phot_names) != n_phot_sets:
+                    raise ValueError(
+                        'phot_data length does not match the number of '
+                        't_phot arrays'
+                    )
+        else:
+            phot_names = []
+        if use_ast:
+            if isinstance(ast_raw, (str, bytes)) or ast_raw is None:
+                ast_names = [
+                    'ast%d' % (i + 1) for i in range(n_ast_sets)
+                ]
+            else:
+                ast_names = [str(item) for item in ast_raw]
+                if len(ast_names) != n_ast_sets:
+                    raise ValueError(
+                        'ast_data length does not match the number of '
+                        't_ast arrays'
+                    )
+        else:
+            ast_names = []
+
+        # Unlabeled photometry and astrometry are one event, paired
+        # in order. Named lists stay independent catalogs.
+        if (
+            use_phot and use_ast
+            and not phot_labeled and not ast_labeled
+        ):
+            for i in range(min(n_phot_sets, n_ast_sets)):
+                ast_names[i] = phot_names[i]
+
+        # Unified filter list and per-filter flags, stored on self.
+        self.build_filt_index(phot_names, ast_names)
+
+        # Unified index of each astrometric series, in ast_data order.
+        filt_for_ast = [None] * n_ast_sets
+        for k, series in enumerate(self.ast_series):
+            if series is not None:
+                filt_for_ast[series] = k
+
+        # Optional photometric names stay interleaved with the last
+        # filter run. The suffix is the unified filter index.
+        optional_by_filter = [[] for _ in range(self.n_filters)]
+        warned_phot = False
+        for i, name in enumerate(phot_names):
+            k = self.filt_names.index(name)
+            suffix = str(k + 1)
+            for opt_phot_name in self.model_class.phot_optional_param_names:
+                use = self.use_phot_optional_params
+                if isinstance(use, (list, np.ndarray)):
+                    enabled = bool(use[i])
+                else:
+                    enabled = bool(use)
+                    if (not enabled) and (not warned_phot):
+                        msg = 'WARNING: Your model supports optional '
+                        msg += 'photometric parameters; but you have '
+                        msg += 'disabled them for all filters. '
+                        msg += 'Consider using a simpler model instead.'
+                        print(msg)
+                        warned_phot = True
+                if not enabled:
+                    continue
+                if self.single_gp is True and i > 0:
+                    continue
+                optional_by_filter[k].append(opt_phot_name + suffix)
+
+            if self.add_error_on_photometry:
+                add = self.add_error_on_photometry
+                if isinstance(add, (list, np.ndarray)):
+                    if add[i]:
+                        optional_by_filter[k].append('add_err' + suffix)
+                else:
+                    optional_by_filter[k].append('add_err' + suffix)
+
+            if self.multiply_error_on_photometry:
+                mult = self.multiply_error_on_photometry
+                if isinstance(mult, (list, np.ndarray)):
+                    if mult[i]:
+                        optional_by_filter[k].append('mult_err' + suffix)
+                else:
+                    optional_by_filter[k].append('mult_err' + suffix)
+
+        # Astrometric optional suffixes stay in ast_data order.
         ast_params = []
+        warned_ast = False
+        for j in range(n_ast_sets):
+            for opt_ast_name in self.model_class.ast_optional_param_names:
+                use = self.use_ast_optional_params
+                if isinstance(use, (list, np.ndarray)):
+                    enabled = bool(use[j])
+                else:
+                    enabled = bool(use)
+                    if (not enabled) and (not warned_ast):
+                        msg = 'WARNING: Your model supports optional '
+                        msg += 'astrometric parameters; but you have '
+                        msg += 'disabled them for all filters. '
+                        msg += 'Consider using a simpler model instead.'
+                        print(msg)
+                        warned_ast = True
+                if not enabled:
+                    continue
+                ast_params.append(opt_ast_name + str(j + 1))
 
-        # The indices in map_phot_idx_to_ast_idx map phot to astrom
-        # map_phot_idx_to_ast_idx <--> [0, 1, 2, ... len(map_phot_idx_to_ast_idx)-1]
-        map_phot_idx_to_ast_idx = []
-
-        for key in self.data.keys():
-            if 't_phot' in key and (self.model_class.paramPhotFlag or self.model_class.photometryFlag):
-                n_phot_sets += 1
-
-                # Photometry parameters
-                for phot_name in self.model_class.phot_param_names:
-                    phot_params.append(phot_name + str(n_phot_sets))
-
-                # Optional photometric parameters -- not all filters
-                for opt_phot_name in self.model_class.phot_optional_param_names:
-                    if isinstance(self.use_phot_optional_params, (list, np.ndarray)):
-                        if self.use_phot_optional_params[n_phot_sets-1]:
-                            if self.single_gp is True and n_phot_sets > 1:
-                                continue
-                            else:
-                                phot_params.append(opt_phot_name + str(n_phot_sets))
-                    # Case: single value -- set for all filters.
-                    else:
-                        if self.use_phot_optional_params:
-                            if self.single_gp is True and n_phot_sets > 1:
-                                continue
-                            else:
-                                phot_params.append(opt_phot_name + str(n_phot_sets))
-                        else:
-                            msg = 'WARNING: Your model supports optional photometric parameters; '
-                            msg += 'but you have disabled them for all filters. '
-                            msg += 'Consider using a simpler model instead.'
-                            print(msg)
-                            
-                # Additive error parameters (not on the model) -- not all filters
-                if self.add_error_on_photometry:
-                    # Case: List -- control additive error on each filter.
-                    if isinstance(self.add_error_on_photometry, (list, np.ndarray)):
-                        if self.add_error_on_photometry[n_phot_sets-1]:
-                            phot_params.append('add_err' + str(n_phot_sets))
-                    # Case: single value -- set for all filters.
-                    else:
-                        phot_params.append('add_err' + str(n_phot_sets))
-                    
-                # Multiplicative error parameters (not on the model) -- not all filters
-                if self.multiply_error_on_photometry:
-                    # Case: List -- control additive error on each filter.
-                    if isinstance(self.multiply_error_on_photometry, (list, np.ndarray)):
-                        if self.multiply_error_on_photometry[n_phot_sets-1]:
-                            phot_params.append('mult_err' + str(n_phot_sets))
-                    # Case: single value -- set for all filters.
-                    else:
-                        phot_params.append('mult_err' + str(n_phot_sets))
-
-            if 't_ast' in key and (self.model_class.paramAstromFlag or self.model_class.astrometryFlag):
-                n_ast_sets += 1
-
-                # Optional astrometric parameters -- not all filters
-                for opt_ast_name in self.model_class.ast_optional_param_names:
-                    if isinstance(self.use_ast_optional_params, (list, np.ndarray)):
-                        if self.use_ast_optional_params[n_ast_sets-1]:
-                            ast_params.append(opt_ast_name + str(n_ast_sets))
-                    # Case: single value -- set for all filters.
-                    else:
-                        if self.use_ast_optional_params:
-                            ast_params.append(opt_ast_name + str(n_ast_sets))
-                        else:
-                            msg = 'WARNING: Your model supports optional astrometric parameters; '
-                            msg += 'but you have disabled them for all filters. '
-                            msg += 'Consider using a simpler model instead.'
-                            print(msg)
-                
-        # The indices in map_phot_idx_to_ast_idx map phot to astrom
-        # map_phot_idx_to_ast_idx <--> [0, 1, 2, ... len(map_phot_idx_to_ast_idx)-1]
-        if n_ast_sets > 0 and n_phot_sets > 0:
-            for aa in self.data['ast_data']:
-                try:
-                    idx = self.data['phot_data'].index(aa)
-                    map_phot_idx_to_ast_idx.append(idx)
-                except ValueError:
-                    print('*** CHECK YOUR INPUT! All astrometry data must have a corresponding photometry data set! ***')
-                    raise
+        # Expand filter runs, drop slots without data, then place the
+        # optional names to get the fitted cube order.
+        fit_names, fixed = self.fixed_slots()
+        self.fitter_param_names = self.interleave_optional(
+            fit_names, optional_by_filter, ast_params
+        )
 
         self.n_phot_sets = n_phot_sets
         self.n_ast_sets = n_ast_sets
-        self.map_phot_idx_to_ast_idx = map_phot_idx_to_ast_idx
-        self.fitter_param_names = self.model_class.fitter_param_names + \
-                                  phot_params + ast_params
+        self.fixed_dataset_params = fixed
+        self.tied_params = {}
+        self.map_phot_idx_to_ast_idx = filt_for_ast
+        self.resolve_obs_locations()
+
 
         # Is this necessary?
         if len(self.model_class.fixed_param_names) > 0:
@@ -571,6 +1494,118 @@ class MicrolensSolver(Solver):
         self.n_params = len(self.all_param_names)  # cube dimensions
         self.n_clustering_params = self.n_dims
 
+    def fix_fit_param(self, name, value):
+        """Hold one fitted parameter at a constant.
+
+        Parameters
+        ----------
+        name : str
+            A name currently in ``fitter_param_names``.
+        value : float
+            Constant stored on ``fixed_dataset_params``. A length-1
+            array is accepted as that scalar.
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        KeyError
+            ``name`` is not in the fitted cube.
+        ValueError
+            ``value`` is not a single number.
+
+        Notes
+        -----
+        Holding a suffix fixed is this method. Making two suffixes
+        share one sampled value is ``tie_fit_param``. Call this
+        before ``solve``. ``n_dims`` shrinks by one.
+        """
+        names = list(self.fitter_param_names)
+        if name not in names:
+            raise KeyError(name)
+
+        held = np.asarray(value, dtype=float)
+        if held.size == 1:
+            held = float(held.reshape(-1)[0])
+        if not isinstance(held, float):
+            raise ValueError(f'{name} fixed value must be one number')
+
+        names.remove(name)
+        self.fitter_param_names = names
+        self.fixed_dataset_params[str(name)] = held
+        if name in self.priors:
+            del self.priors[name]
+
+        self.all_param_names = (
+            list(self.fitter_param_names) + list(self.additional_param_names)
+        )
+        self.n_dims = len(self.fitter_param_names)
+        self.n_params = len(self.all_param_names)
+        self.n_clustering_params = self.n_dims
+        return None
+
+    def tie_fit_param(self, name, source):
+        """Copy one fitted suffix from another on every model build.
+
+        Parameters
+        ----------
+        name : str
+            Suffix dropped from the cube, such as ``xS0_E3``.
+        source : str
+            Fitted suffix that supplies the value, such as
+            ``xS0_E1``. It stays in the cube.
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        KeyError
+            ``name`` or ``source`` is not in the fitted cube.
+        ValueError
+            The names are not the same parameter on two filters.
+
+        Notes
+        -----
+        The target is not a fixed constant. ``get_model`` writes the
+        source slot into the target slot, so the two stay equal as
+        the source is fitted. Call this before ``solve``.
+        ``n_dims`` shrinks by one.
+        """
+        names = list(self.fitter_param_names)
+        if name not in names or source not in names:
+            raise KeyError(name if name not in names else source)
+
+        name_base, name_idx = split_param_filter_index1(str(name))
+        source_base, source_idx = split_param_filter_index1(str(source))
+        if (
+            name_base != source_base
+            or name_idx is None
+            or source_idx is None
+            or name == source
+        ):
+            raise ValueError(
+                f'Cannot tie {name} to {source}; '
+                'both must be different suffixes of one parameter'
+            )
+
+        names.remove(name)
+        self.fitter_param_names = names
+        self.tied_params[str(name)] = str(source)
+        if name in self.priors:
+            del self.priors[name]
+
+        self.all_param_names = (
+            list(self.fitter_param_names) + list(self.additional_param_names)
+        )
+        self.n_dims = len(self.fitter_param_names)
+        self.n_params = len(self.all_param_names)
+        self.n_clustering_params = self.n_dims
+        return None
+
     def make_default_priors(self):
         """
         Setup our prior distributions (i.e. random samplers). We will
@@ -581,14 +1616,6 @@ class MicrolensSolver(Solver):
         To make your own custom priors, use the make_gen() functions
         with different limits.
         """
-#        if os.path.exists("u0.txt"):
-#            os.remove("u0.txt")
-#
-#        if os.path.exists("piEE.txt"):
-#            os.remove("piEE.txt")
-#
-#        if os.path.exists("piEN.txt"):
-#            os.remove("piEN.txt")
         
         self.priors = {}
         for param_name in self.fitter_param_names:
@@ -604,6 +1631,12 @@ class MicrolensSolver(Solver):
             if prior_type == 'make_gen':
                 prior_min = foo[1]
                 prior_max = foo[2]
+                # Phot+astrom radii are arcsec; phot-only are Einstein radii.
+                if (
+                    priors_name in ('radiusS', 'radiusS_pri', 'radiusS_sec')
+                    and getattr(self.model_class, 'paramAstromFlag', False)
+                ):
+                    prior_min, prior_max = 1e-7, 1e-4
                 self.priors[param_name] = make_gen(prior_min, prior_max)
 
             if prior_type == 'make_norm_gen':
@@ -630,94 +1663,234 @@ class MicrolensSolver(Solver):
                 self.priors[param_name] = make_invgamma_gen(self.data['t_phot' + str(num)])
 
             elif prior_type == 'make_t0_gen':
-                # Hard-coded to use the first data set to set the t0 prior.
-                self.priors[param_name] = make_t0_gen(self.data['t_phot1'],
-                                                      self.data['mag1'])
+                # Photometry sets the peak-time window. An astrometry-only
+                # fit uses the time span of the first track.
+                if self.n_phot_sets:
+                    self.priors[param_name] = make_t0_gen(
+                        self.data['t_phot1'], self.data['mag1']
+                    )
+                else:
+                    times = np.asarray(self.data['t_ast1'], dtype=float)
+                    self.priors[param_name] = make_gen(
+                        float(np.min(times)), float(np.max(times))
+                    )
 
             elif prior_type == 'make_xS0_gen':
-
-                if param_name == 'xS0_E':
-                    pos = self.data['xpos1']
-
-                elif param_name == 'xS0_N':
-                    pos = self.data['ypos1']
-
+                # The suffix is the unified filter. The catalog position
+                # lives on that filter's astrometric series.
+                k = 0 if filt_index is None else int(filt_index) - 1
+                series = self.ast_series[k]
+                if series is None:
+                    raise ValueError(
+                        'xS0 prior for a filter with no astrometry: '
+                        + param_name
+                    )
+                # xS0_E, xS0_com_E and xS0_p_E all read the East positions.
+                if priors_name.endswith('_E'):
+                    pos = self.data['xpos' + str(int(series) + 1)]
+                elif priors_name.endswith('_N'):
+                    if self.data.get('scan_angle' + str(int(series) + 1)) is None:
+                        pos = self.data['ypos' + str(int(series) + 1)]
+                    # For 1-d Gaia data, just use x for both
+                    else:
+                        pos = self.data['xpos' + str(int(series) + 1)]
+                else:
+                    raise ValueError(param_name)
                 self.priors[param_name] = make_xS0_gen(pos)
 
             elif prior_type == 'make_muS_EN_gen':
-
-                if param_name == 'muS_E':
-                    pos = self.data['xpos1']
-
-                elif param_name == 'muS_N':
-                    pos = self.data['ypos1']
-
-                self.priors[param_name] = make_muS_EN_gen(self.data['t_ast1'],
-                                                          pos,
-                                                          scale_factor=muS_scale_factor)
+                # One shared proper motion. Use the longest astrometric
+                # time baseline, not always the first series.
+                series = self.longest_ast_series()
+                if series is None:
+                    series = 0
+                if self.data.get('scan_angle' + str(int(series) + 1)) is None:
+                    if param_name == 'muS_E':
+                        pos = self.data['xpos' + str(int(series) + 1)]
+                    elif param_name == 'muS_N':
+                        pos = self.data['ypos' + str(int(series) + 1)]
+                    else:
+                        raise ValueError(param_name)
+                    self.priors[param_name] = make_muS_EN_gen(
+                        self.data['t_ast' + str(int(series) + 1)],
+                        pos,
+                        scale_factor=muS_scale_factor,
+                    )
+                elif 'pmra_gaia' in self.data:
+                    if param_name == 'muS_E':
+                        pm = self.data['pmra_gaia']
+                    elif param_name == 'muS_N':
+                        pm = self.data['pmdec_gaia']
+                    else:
+                        raise ValueError(param_name+" Cannot set proper motion prior "
+                                    "for Gaia data without pmra_gaia and pmdec_gaia.")
+                    self.priors[param_name] = make_muS_EN_gen_from_pm(pm,
+                                                scale_factor=muS_scale_factor)
             elif prior_type == 'make_piS':
                 self.priors[param_name] = make_piS()
 
             elif prior_type == 'make_fdfdt':
                 self.priors[param_name] = make_fdfdt()
 
+            elif prior_type == 'make_mag_src_gen':
+                # mag_src_sec on an astrometry-only filter has no light
+                # curve to set the prior. Use a wide uniform range.
+                k = 0 if filt_index is None else int(filt_index) - 1
+                if priors_name == 'mag_src_sec' and not bool(self.has_phot[k]):
+                    self.priors[param_name] = make_gen(-5.0, 5.0)
+                else:
+                    series = self.phot_series[k]
+                    self.priors[param_name] = make_mag_src_gen(
+                        self.data['mag' + str(int(series) + 1)]
+                    )
+
             elif prior_type == 'make_mag_base_gen':
-                self.priors[param_name] = make_mag_base_gen(self.data['mag' + str(filt_index)])
+                k = 0 if filt_index is None else int(filt_index) - 1
+                series = self.phot_series[k]
+                self.priors[param_name] = make_mag_base_gen(
+                    self.data['mag' + str(int(series) + 1)]
+                )
                 
 
         return
 
     def get_model(self, params):
-        params_dict = generate_params_dict(params,
-                                           self.fitter_param_names)
-        if self.fixed_param_names is not None:
-            fixed_params_dict = generate_fixed_params_dict(self.data,
-                                                           self.fixed_param_names)
+        """Build a model from fitted values plus fixed filter slots.
 
-            mod = self.model_class(*params_dict.values(), **fixed_params_dict)
+        Parameters
+        ----------
+        params : dict, astropy.table.Row, or sequence
+            Fitted parameters; see ``to_param_dict``. Not modified.
 
-        else:
-            #print(self.fitter_param_names)
-            #print(*params_dict.values())
-            mod = self.model_class(*params_dict.values())
+        Returns
+        -------
+        mod : object
+            Model instance. Filter-indexed constructor arguments have
+            length ``n_filters``, including zeros that were not fitted.
+            ``obsLocation`` is the resolved body list.
+        """
+        # Fitted values keyed by name. A ctypes cube is indexed in
+        # fitter_param_names order; extra derived slots are ignored.
+        params = self.to_param_dict(params)
 
-        # FIXME: Why are we updating params here???
+        arguments = self.pack_constructor_params(params)
 
-        if not isinstance(params, (dict, Row)):
+        # GP hyperparameters are fitted per filter but the constructor
+        # takes one dictionary per name, keyed by the 0-based index.
+        arguments.extend(self.pack_optional_param_dicts(params))
 
-            # FIXME: is there better way to do this.
-            for i, param_name in enumerate(self.additional_param_names):
-                filt_name, filt_idx = split_param_filter_index1(param_name)
+        # Fixed constructor keywords from the data, plus the resolved observers.
+        fixed_params_dict = generate_fixed_params_dict(self.data, self.fixed_param_names)
+        fixed_params_dict['obsLocation'] = list(self.obs_locations)
 
-                if filt_idx == None:   # Not a multi-filter paramter.
-                    params[self.n_dims + i] = getattr(mod, param_name)
-                else:
-                    params[self.n_dims + i] = getattr(mod, filt_name)[filt_idx-1]
+        mod = self.model_class(*arguments, **fixed_params_dict)
 
         return mod
+
+    def _check_b_sff_upper_bound(self):
+        """Raise if a phot+astrom ``b_sff`` prior exceeds 1.
+
+        Parameters
+        ----------
+        self : MicrolensSolver
+            Solver with ``priors`` and ``map_phot_idx_to_ast_idx`` set.
+
+        Returns
+        -------
+        None
+
+        Raises
+        ------
+        ValueError
+            ``b_sffN`` for a photometry dataset paired with astrometry
+            has an upper bound above 1, or no finite upper bound.
+
+        Notes
+        -----
+        Called once at the start of ``solve``. The default prior is
+        already uniform on [0, 1]. Photometry-only fits are skipped.
+        A suffixed prior that is not a cube name is reported here,
+        after the caller has finished replacing defaults.
+        """
+        self.warn_unmatched_suffixed_priors()
+
+        n_ast = int(self.n_ast_sets or 0)
+        if n_ast == 0:
+            return None
+
+        # One photometry partner per astrometry dataset. A string-style
+        # map can run past n_ast_sets; those extra entries are ignored.
+        mapping = list(self.map_phot_idx_to_ast_idx or [])
+        n_check = min(n_ast, len(mapping))
+        for ast_i in range(n_check):
+            name = f"b_sff{int(mapping[ast_i]) + 1}"
+            if name not in self.priors:
+                continue
+
+            prior = self.priors[name]
+            # scipy make_gen: ppf(1) is the upper edge. NumPyro Uniform
+            # stores it on .high. Anything else is treated as unbounded.
+            if callable(getattr(prior, "ppf", None)):
+                upper = float(np.asarray(prior.ppf(1.0)).ravel()[0])
+            elif getattr(prior, "high", None) is not None:
+                upper = float(np.asarray(prior.high).ravel()[0])
+            else:
+                upper = np.inf
+
+            if (not np.isfinite(upper)) or upper > 1.0:
+                raise ValueError(
+                    f"{name} prior upper bound is {upper}; photometry "
+                    "paired with astrometry requires an upper bound "
+                    "of 1 or less."
+                )
+
+        return None
 
     # FIXME: Is there a reason Prior takes ndim and nparams when those aren't used?
     # Is it the same reason as LogLikelihood?
     def Prior(self, cube, ndim=None, nparams=None):
+        """Map the unit cube through each parameter's prior.
+
+        Parameters
+        ----------
+        cube : array_like
+            Unit-interval values, one per fitted name. PyMultiNest
+            passes this as a ctypes pointer.
+        ndim, nparams : int, optional
+            Unused. PyMultiNest supplies them.
+
+        Returns
+        -------
+        cube : array_like
+            The same object, with one physical value written per slot.
+        """
         for i, param_name in enumerate(self.fitter_param_names):
             cube[i] = self.priors[param_name].ppf(cube[i])
+
         return cube
 
 
     def Prior_copy(self, cube):
-        cube_copy = cube.copy()
-        for i, param_name in enumerate(self.fitter_param_names):
-            cube_copy[i] = self.priors[param_name].ppf(cube[i])
+        """Map a unit cube to physical values plus derived parameters.
 
-        # Append on additional parameters.
-        add_params = np.zeros(len(self.additional_param_names), dtype='float')
-        cube_copy = np.append(cube_copy, add_params)
-        # Strangely, get_model does the parameter updating for the additional parameters.
-        # This should really be elsewhere FIXME.
-        model = self.get_model(cube_copy)
-            
-        return cube_copy
-    
+        Parameters
+        ----------
+        cube : array_like
+            Unit-interval values, one per fitted name.
+
+        Returns
+        -------
+        physical : numpy.ndarray, shape (n_params,)
+            Fitted physical values followed by the derived parameters.
+        """
+        # Fitted physical values from each prior.
+        physical = [self.priors[name].ppf(cube[i])
+                    for i, name in enumerate(self.fitter_param_names)]
+
+        # Derived parameters come from the model built at those values.
+        model = self.get_model(physical)
+        return np.append(physical, self.get_derived_param_values(model))
+
     # FIXME: I pass in ndim and nparams since that's what's done in Prior, but I don't think they're necessary?
     def Prior_from_post(self, cube, ndim=None, nparams=None):
         """Get the bin midpoints
@@ -775,15 +1948,48 @@ class MicrolensSolver(Solver):
         return pars
 
     def LogLikelihood(self, cube, ndim=None, n_params=None):
-        """This is just a wrapper because PyMultinest requires passing in
-        the ndim and nparams.
+        """Log-likelihood callback for PyMultiNest.
+
+        Parameters
+        ----------
+        cube : ctypes pointer or array_like
+            Fitted physical values, with room for the derived parameters
+            after the first ``n_dims`` entries.
+        ndim, n_params : int, optional
+            Unused. PyMultiNest supplies them.
+
+        Returns
+        -------
+        lnL : float
+            Log-likelihood of the data for these parameters.
+
+        Notes
+        -----
+        The derived parameters are written into ``cube`` after the fitted
+        ones, which is where PyMultiNest reads them.
         """
-        lnL = self.log_likely(cube, verbose=self.verbose)
-#        lnL = self.log_likely0(cube, verbose=self.verbose)
+        # Build the model once; it gives both lnL and the derived parameters.
+        model = self.get_model(cube)
+        lnL = self.log_likely(cube, verbose=self.verbose, model=model)
+
+        for i, value in enumerate(self.get_derived_param_values(model)):
+            cube[self.n_dims + i] = value
 
         return lnL
-    
+
     def dyn_prior(self, cube):
+        """Map a dynesty unit cube through each parameter's prior.
+
+        Parameters
+        ----------
+        cube : array_like
+            Unit-interval values, one per fitted name.
+
+        Returns
+        -------
+        cube : array_like
+            The same object, with one physical value per slot.
+        """
         for i, param_name in enumerate(self.fitter_param_names):
             cube[i] = self.priors[param_name].ppf(cube[i])
 
@@ -803,10 +2009,11 @@ class MicrolensSolver(Solver):
                 for i in range(self.n_ast_sets):
                     lnL_ast_i = model.log_likely_astrometry(self.data['t_ast' + str(i+1)],
                                                             self.data['xpos' + str(i+1)],
-                                                            self.data['ypos' + str(i+1)],
+                                                            self.data.get('ypos' + str(i+1)),
                                                             self.data['xpos_err' + str(i+1)],
-                                                            self.data['ypos_err' + str(i+1)],
-                                                            filt_idx = i)
+                                                            self.data.get('ypos_err' + str(i+1)),
+                                                            filt_idx = i,
+                                                            scan_angle = self.data.get('scan_angle' + str(i+1)))
                     lnL_ast += lnL_ast_i.sum()
 
             # If photometry
@@ -814,17 +2021,32 @@ class MicrolensSolver(Solver):
                 for i in range(self.n_ast_sets):
                     lnL_ast_i = model.log_likely_astrometry(self.data['t_ast' + str(i+1)],
                                                             self.data['xpos' + str(i+1)],
-                                                            self.data['ypos' + str(i+1)],
+                                                            self.data.get('ypos' + str(i+1)),
                                                             self.data['xpos_err' + str(i+1)],
-                                                            self.data['ypos_err' + str(i+1)],
-                                                            filt_idx = self.map_phot_idx_to_ast_idx[i])
+                                                            self.data.get('ypos_err' + str(i+1)),
+                                                            filt_idx = self.map_phot_idx_to_ast_idx[i],
+                                                            scan_angle = self.data.get('scan_angle' + str(i+1)))
                     lnL_ast += lnL_ast_i.sum()
         else:
             lnL_ast = 0
 
         return lnL_ast
 
-    def log_likely_photometry(self, model, cube):
+    def log_likely_photometry(self, model, params):
+        """Photometric log-likelihood summed over the photometric data sets.
+
+        Parameters
+        ----------
+        model : object
+            Model built from ``params``.
+        params : dict
+            Fitted parameters from ``to_param_dict`` (for the error terms).
+
+        Returns
+        -------
+        lnL_phot : float
+            Photometric log-likelihood, 0 for a model without photometry.
+        """
         if model.photometryFlag:
             lnL_phot = 0.0
 
@@ -833,7 +2055,7 @@ class MicrolensSolver(Solver):
                 mag = self.data['mag' + str(i + 1)]
                 
                 # additive or multiplicative error
-                mag_err = self.get_modified_mag_err(cube, i)
+                mag_err = self.get_modified_mag_err(params, i)
 
                 lnL_phot += model.log_likely_photometry(t_phot, mag, mag_err, i)
         else:
@@ -842,54 +2064,58 @@ class MicrolensSolver(Solver):
         return lnL_phot
         
 
-    def log_likely(self, cube, verbose=False):
-        """
+    def log_likely(self, cube, verbose=False, model=None):
+        """Log-likelihood of the photometry and astrometry.
+
         Parameters
         ----------
-        cube : list or dict
-            The dictionary or cube of the model parameters.
+        cube : dict, astropy.table.Row, or sequence
+            Fitted parameters; see ``to_param_dict``.
+        verbose : bool, optional
+            Plot the model and print each parameter and lnL term.
+        model : object, optional
+            Model already built from ``cube``. Built here when None.
+
+        Returns
+        -------
+        lnL : float
+            Photometric plus astrometric log-likelihood.
         """
-        model = self.get_model(cube)
+        params = self.to_param_dict(cube)
+        if model is None:
+            model = self.get_model(params)
 
-#        # Useful for debugging the parallax cache.
-#        def get_cache_size():
-#            """Print out the cache size"""
-#            cache_file = mmodel.cache_dir + '/joblib/microlens/jlu/model/parallax_in_direction/'
-#
-#            size = 0
-#            for path, dirs, files in os.walk(cache_file):
-#                for f in files:
-#                    fp = os.path.join(path, f)
-#                    size += os.path.getsize(fp)
-#
-#            return size
-#
-#        print(f'Cache size = {get_cache_size()}')
-
-        lnL_phot = self.log_likely_photometry(model, cube)
+        lnL_phot = self.log_likely_photometry(model, params)
         lnL_ast = self.log_likely_astrometry(model)
-
         lnL = lnL_phot + lnL_ast
-            
+
         if verbose:
             self.plot_model_and_data(model)
-
-            fmt = '{0:13s} = {1:f} '
-            for ff in range(self.n_params):
-                if isinstance(cube, dict) or isinstance(cube, Row):
-                    pname = self.all_param_names[ff]
-                    if ((isinstance(cube, dict) and pname in cube) or
-                        (isinstance(cube, Row)  and pname in cube.colnames)):
-                        print(fmt.format(pname, cube[pname])),
-                    else:
-                        print(fmt.format(pname, -999.0)),
-                else:
-                    print(fmt.format(self.all_param_names[ff], cube[ff])),
-            print(fmt.format('lnL_phot', lnL_phot)),
-            print(fmt.format('lnL_ast', lnL_ast)),
-            print(fmt.format('lnL', lnL))
+            self.print_param_values(params, model, lnL_phot=lnL_phot,
+                                    lnL_ast=lnL_ast, lnL=lnL)
 
         return lnL
+
+    def print_param_values(self, params, model, **lnL_terms):
+        """Print fitted and derived parameters, then the lnL terms.
+
+        Parameters
+        ----------
+        params : dict
+            Fitted parameters from ``to_param_dict``.
+        model : object
+            Model built from ``params``; supplies the derived parameters.
+        **lnL_terms : float
+            Log-likelihood terms to print after the parameters.
+
+        Returns
+        -------
+        None
+        """
+        values = list(params.values()) + self.get_derived_param_values(model)
+        for name, value in [*zip(self.all_param_names, values), *lnL_terms.items()]:
+            print(f'{name:13s} = {value:f}')
+        return None
 
     def callback_plotter(self, nSamples, nlive, nPar,
                  physLive, posterior, stats, maxLogLike, logZ, logZerr, foo):
@@ -939,34 +2165,32 @@ class MicrolensSolver(Solver):
 #        return -1
 
 
-    def get_modified_mag_err(self, cube, filt_index):
-        mag_err = copy.deepcopy(self.data['mag_err' + str(filt_index + 1)])
+    def get_modified_mag_err(self, params, filt_index):
+        """Photometric errors with any fitted additive and multiplicative terms.
 
-        if (self.add_error_on_photometry and \
-                    not isinstance(self.add_error_on_photometry, (list, np.ndarray))) or \
-                    (isinstance(self.add_error_on_photometry, (list, np.ndarray)) \
-                    and self.add_error_on_photometry[filt_index]):
-            add_err_name = 'add_err' + str(filt_index + 1)
-            if isinstance(cube, dict) or isinstance(cube, Row):
-                add_err = cube[add_err_name]
-            else:
-                add_err_idx = self.all_param_names.index(add_err_name)
-                add_err = cube[add_err_idx]
-            mag_err = np.hypot(mag_err, add_err)
+        Parameters
+        ----------
+        params : dict
+            Fitted parameters from ``to_param_dict``.
+        filt_index : int
+            0-based photometric data set index.
 
-        if (self.multiply_error_on_photometry and \
-                    not isinstance(self.multiply_error_on_photometry, (list, np.ndarray))) or \
-                    (isinstance(self.multiply_error_on_photometry, (list, np.ndarray)) \
-                    and self.multiply_error_on_photometry[filt_index]):
-            mult_err_name = 'mult_err' + str(filt_index + 1)
-            if isinstance(cube, dict) or isinstance(cube, Row):
-                mult_err = cube[mult_err_name]
-            else:
-                mult_err_idx = self.all_param_names.index(mult_err_name)
-                mult_err = cube[mult_err_idx]
-            mag_err *= mult_err
+        Returns
+        -------
+        mag_err : numpy.ndarray
+            ``mag_err{k}`` combined in quadrature with ``add_err{k}`` and
+            then scaled by ``mult_err{k}``, for whichever of those is fitted.
+        """
+        suffix = str(filt_index + 1)
+        mag_err = self.data['mag_err' + suffix]
 
-        return mag_err    
+        if 'add_err' + suffix in params:
+            mag_err = np.hypot(mag_err, params['add_err' + suffix])
+
+        if 'mult_err' + suffix in params:
+            mag_err = mag_err * params['mult_err' + suffix]
+
+        return mag_err
 
 
     def write_params_yaml(self):
@@ -1011,6 +2235,9 @@ class MicrolensSolver(Solver):
 
         Note we will ALWAYS tell multinest to be verbose.
         """
+        # Phot+astrom datasets cannot draw b_sff above 1.
+        self._check_b_sff_upper_bound()
+
         self.write_params_yaml()
         self.write_priors_pkl()
 
@@ -1313,11 +2540,18 @@ class MicrolensSolver(Solver):
                 cc = 3 + ff
                 tab.rename_column('col{0:d}'.format(cc), self.all_param_names[ff])
 
+            # Derived parameters missing from the chains are computed here.
+            if not self.derived_in_cube:
+                tab = self.add_derived_params(tab)
+
             tab.write(outroot + '.fits', overwrite=True)
+            self.write_results_schema2(outroot)
         else:
             # Load much faster from fits file.
             tab = Table.read(outroot + '.fits')
 
+        # Old chains store one xS0 / pi_ref_frame for every filter.
+        tab = self.adapt_legacy_filter_columns(tab)
         return tab
 
     def load_mnest_summary(self, remake_fits=False):
@@ -1388,6 +2622,10 @@ class MicrolensSolver(Solver):
                 for ff in range(len(self.all_param_names)):
                     cc = 3 + ff
                     tab.rename_column('col{0:d}'.format(cc), self.all_param_names[ff])
+
+                # Derived parameters missing from the chains are computed here.
+                if not self.derived_in_cube:
+                    tab = self.add_derived_params(tab)
 
                 tab.write(mode_root + '.fits', overwrite=True)
             else:
@@ -1465,6 +2703,72 @@ class MicrolensSolver(Solver):
             results_list.append(results)
 
         return results_list
+
+    def plot_ultranest_style(self, sim_vals=None, fit_vals=None, remake_fits=False,
+                             dims=None, kde=True):
+        """Same as `plot_dynesty_style`, but make the trace plot with
+        UltraNest's plotting code instead. UltraNest's `traceplot` takes
+        the same (samples, logvol, weights) sequences that
+        `load_mnest_results_for_dynesty` already returns.
+
+        Parameters
+        ----------
+        sim_vals : dict
+            Dictionary of simulated input or comparison values to
+            overplot on posteriors.
+
+        fit_vals : str
+            Choices are 'map' (maximum a posteriori), 'mean', or
+            'maxl' (maximum likelihood)
+
+        """
+        from ultranest.plot import traceplot as un_traceplot
+
+        res = self.load_mnest_results_for_dynesty(remake_fits=remake_fits)
+        smy = self.load_mnest_summary(remake_fits=remake_fits)
+
+        truths = None
+
+        # Sort the parameters into the right order.
+        if sim_vals != None:
+            truths = []
+            for param in self.all_param_names:
+                if param in sim_vals:
+                    truths.append(sim_vals[param])
+                else:
+                    truths.append(None)
+
+        if fit_vals == 'map':
+            truths = []
+            for param in self.all_param_names:
+                truths.append(smy['MAP_' + param][0])  # global best fit.
+
+        if fit_vals == 'mean':
+            truths = []
+            for param in self.all_param_names:
+                truths.append(smy['Mean_' + param][0])  # global best fit.
+
+        if fit_vals == 'maxl':
+            truths = []
+            for param in self.all_param_names:
+                truths.append(smy['MaxLike_' + param][0])  # global best fit.
+
+        # UltraNest's traceplot has no `dims` keyword, so trim the samples.
+        if dims is not None:
+            labels = [self.all_param_names[i] for i in dims]
+            res = dict(res, samples=res['samples'][:, dims])
+            if truths is not None:
+                truths = [truths[i] for i in dims]
+        else:
+            labels = self.all_param_names
+
+        un_traceplot(results=res, labels=labels,
+                     show_titles=True, truths=truths, kde=kde)
+        plt.subplots_adjust(hspace=0.7)
+        plt.savefig(self.outputfiles_basename + 'un_trace.png')
+        plt.close()
+
+        return
 
     def plot_dynesty_style(self, sim_vals=None, fit_vals=None, remake_fits=False, dims=None,
                            traceplot=True, cornerplot=True, kde=True):
@@ -1730,119 +3034,109 @@ class MicrolensSolver(Solver):
 
         if model.astrometryFlag:
             for i in range(self.n_ast_sets):
-                # If no photometry
-                if len(self.map_phot_idx_to_ast_idx) == 0:
-                    fig_list = plot_astrometry(self.data, model,
-                                               input_model=input_model,
-                                               dense_time=True,
-                                               n_phot_sets=self.n_phot_sets,
-                                               data_filt_index=i,
-                                               filt_index=i,
-                                               mnest_results=mnest_results, fitter=fitter,
-                                               N_traces=N_traces)
-                # If photometry
-                else:
-                    fig_list = plot_astrometry(self.data, model,
-                                               input_model=input_model,
-                                               dense_time=True,
-                                               n_phot_sets=self.n_phot_sets,
-                                               data_filt_index=i,
-                                               filt_index=self.map_phot_idx_to_ast_idx[i],
-                                               mnest_results=mnest_results, fitter=fitter,
-                                               N_traces=N_traces)
+                # Check index for photometry
+                filt_index = i if (len(self.map_phot_idx_to_ast_idx) == 0) else self.map_phot_idx_to_ast_idx[i]
+                fig_list = plot_astrometry(self.data, model,
+                                           input_model=input_model,
+                                           dense_time=True,
+                                           n_phot_sets=self.n_phot_sets,
+                                           data_filt_index=i,
+                                           filt_index=filt_index,
+                                           mnest_results=mnest_results, fitter=fitter,
+                                           N_traces=N_traces)
 
+                # Save all 2-d figures
                 fig_list[0].savefig(
                     self.outputfiles_basename + 'astr_on_sky_' + str(i + 1) + suffix + '.png')
-                
-                fig_list[1].savefig(
-                    self.outputfiles_basename + 'astr_time_RA_' + str(i + 1) + suffix + '.png')
-
-                fig_list[2].savefig(
-                    self.outputfiles_basename + 'astr_time_Dec_' + str(i + 1) + suffix + '.png')
-
-                fig_list[3].savefig(
-                    self.outputfiles_basename + 'astr_time_RA_remove_pm_' + str(i + 1) + suffix + '.png')
-
-                fig_list[4].savefig(
-                    self.outputfiles_basename + 'astr_time_Dec_remove_pm_' + str(i + 1) + suffix + '.png')
-
                 fig_list[5].savefig(
                     self.outputfiles_basename + 'astr_remove_pm_' + str(i + 1) + suffix + '.png')
-
                 fig_list[6].savefig(
                     self.outputfiles_basename + 'astr_on_sky_unlensed' + str(i + 1) + suffix + '.png')
-
-                fig_list[7].savefig(
-                    self.outputfiles_basename + 'astr_longtime_RA_remove_pm' + str(i + 1) + suffix + '.png')
-
-                fig_list[8].savefig(
-                    self.outputfiles_basename + 'astr_longtime_Dec_remove_pm' + str(i + 1) + suffix + '.png')
-
                 fig_list[9].savefig(
                     self.outputfiles_basename + 'astr_longtime_remove_pm' + str(i + 1) + suffix + '.png')
+                    
+                # Standard RA/Dec 1-d plots
+                if self.data.get('scan_angle'+str(i+1)) is None:
+                    fig_list[1].savefig(
+                        self.outputfiles_basename + 'astr_time_RA_' + str(i + 1) + suffix + '.png')
+                    fig_list[2].savefig(
+                        self.outputfiles_basename + 'astr_time_Dec_' + str(i + 1) + suffix + '.png')
+                    fig_list[3].savefig(
+                        self.outputfiles_basename + 'astr_time_RA_remove_pm_' + str(i + 1) + suffix + '.png')
+                    fig_list[4].savefig(
+                        self.outputfiles_basename + 'astr_time_Dec_remove_pm_' + str(i + 1) + suffix + '.png')
+                    fig_list[7].savefig(
+                        self.outputfiles_basename + 'astr_longtime_RA_remove_pm' + str(i + 1) + suffix + '.png')
+                    fig_list[8].savefig(
+                        self.outputfiles_basename + 'astr_longtime_Dec_remove_pm' + str(i + 1) + suffix + '.png')
+                    fig_list[10].savefig(
+                        self.outputfiles_basename + 'astr_time_RA_remove_pm_keep_par_' + str(i + 1) + suffix + '.png')
+                    fig_list[11].savefig(
+                        self.outputfiles_basename + 'astr_time_Dec_remove_pm_keep_par_' + str(i + 1) + suffix + '.png')
+                    
+                # 1-d plots for scanning telescope (Gaia)
+                else:
+                    fig_list[1].savefig(
+                        self.outputfiles_basename + 'astr_time_AL_' + str(i + 1) + suffix + '.png')
+                    fig_list[3].savefig(
+                        self.outputfiles_basename + 'astr_time_AL_remove_pm_' + str(i + 1) + suffix + '.png')
+                    fig_list[10].savefig(
+                        self.outputfiles_basename + 'astr_time_AL_remove_pm_keep_par_' + str(i + 1) + suffix + '.png')
+                        
+                    # Only save across-scan plots if the data exists
+                    if self.data.get('ypos'+str(i+1)) is not None:
+                        fig_list[2].savefig(
+                            self.outputfiles_basename + 'astr_time_AC_' + str(i + 1) + suffix + '.png')
+                        fig_list[4].savefig(
+                            self.outputfiles_basename + 'astr_time_AC_remove_pm_' + str(i + 1) + suffix + '.png')
+                        fig_list[11].savefig(
+                            self.outputfiles_basename + 'astr_time_AC_remove_pm_keep_par_' + str(i + 1) + suffix + '.png')
 
                 for fig in fig_list:
-                    plt.close(fig)
+                    if fig is not None:
+                        plt.close(fig)
 
-                if (zoomx is not None) or (zoomy is not None) or (zoomy_res is not None):
-                    if zoomx is not None:
-                        zoomxi = zoomx[i]
+                # Zoom limits of this data set. The lists have one entry per
+                # photometric data set, so they can run out here.
+                zoom = {key: lims[i] for key, lims in (('zoomx', zoomx),
+                                                       ('zoomy', zoomy),
+                                                       ('zoomy_res', zoomy_res))
+                        if lims is not None and i < len(lims)}
+                if zoom:
+                    # filt_index was set above for this data set.
+                    fig_list = plot_astrometry(self.data, model,
+                                               input_model=input_model,
+                                               dense_time=True,
+                                               n_phot_sets=self.n_phot_sets,
+                                               data_filt_index=i,
+                                               filt_index=filt_index,
+                                               mnest_results=mnest_results, fitter=fitter,
+                                               N_traces=N_traces,
+                                               **zoom)
+
+                    # Zoomed 1-d figures: index in fig_list and file name.
+                    if self.data.get('scan_angle' + str(i + 1)) is None:
+                        zoom_figs = [(1, 'astr_time_RA_'),
+                                     (2, 'astr_time_Dec_'),
+                                     (3, 'astr_time_RA_remove_pm_'),
+                                     (4, 'astr_time_Dec_remove_pm_'),
+                                     (7, 'astr_longtime_RA_remove_pm'),
+                                     (8, 'astr_longtime_Dec_remove_pm')]
+                    # Scanning telescope (Gaia); across-scan only if there are data.
                     else:
-                        zoomxi = None
+                        zoom_figs = [(1, 'astr_time_AL_'),
+                                     (3, 'astr_time_AL_remove_pm_')]
+                        if self.data.get('ypos' + str(i + 1)) is not None:
+                            zoom_figs += [(2, 'astr_time_AC_'),
+                                          (4, 'astr_time_AC_remove_pm_')]
 
-                    if zoomy is not None:
-                        zoomyi = zoomy[i]
-                    else:
-                        zoomyi = None
-
-                    if zoomy_res is not None:
-                        zoomy_resi = zoomy_res[i]
-                    else:
-                        zoomy_resi = None
-
-                    # If no photometry
-                    if len(self.map_phot_idx_to_ast_idx) == 0:
-                        fig_list = plot_astrometry(self.data, model,
-                                                   input_model=input_model,
-                                                   dense_time=True,
-                                                   n_phot_sets=self.n_phot_sets,
-                                                   data_filt_index=i,
-                                                   filt_index=i,
-                                                   mnest_results=mnest_results, fitter=fitter,
-                                                   N_traces=N_traces,
-                                                   zoomx=zoomxi, zoomy=zoomyi, zoomy_res=zoomy_resi)
-                    # If photometry
-                    else:
-                        fig_list = plot_astrometry(self.data, model,
-                                                   input_model=input_model,
-                                                   dense_time=True,
-                                                   n_phot_sets=self.n_phot_sets,
-                                                   data_filt_index=i,
-                                                   filt_index=self.map_phot_idx_to_ast_idx[i],
-                                                   mnest_results=mnest_results, fitter=fitter,
-                                                   N_traces=N_traces,
-                                                   zoomx=zoomxi, zoomy=zoomyi, zoomy_res=zoomy_resi)
-
-                    fig_list[1].savefig(
-                        self.outputfiles_basename + 'astr_time_RA_' + str(i + 1) + suffix + 'zoom.png')
-
-                    fig_list[2].savefig(
-                        self.outputfiles_basename + 'astr_time_Dec_' + str(i + 1) + suffix + 'zoom.png')
-
-                    fig_list[3].savefig(
-                        self.outputfiles_basename + 'astr_time_RA_remove_pm_' + str(i + 1) + suffix + 'zoom.png')
-
-                    fig_list[4].savefig(
-                        self.outputfiles_basename + 'astr_time_Dec_remove_pm_' + str(i + 1) + suffix + 'zoom.png')
-
-                    fig_list[7].savefig(
-                        self.outputfiles_basename + 'astr_longtime_RA_remove_pm' + str(i + 1) + suffix + 'zoom.png')
-
-                    fig_list[8].savefig(
-                        self.outputfiles_basename + 'astr_longtime_Dec_remove_pm' + str(i + 1) + suffix + 'zoom.png')
+                    for idx, name in zoom_figs:
+                        fig_list[idx].savefig(self.outputfiles_basename + name
+                                              + str(i + 1) + suffix + 'zoom.png')
 
                     for fig in fig_list:
-                        plt.close(fig)
+                        if fig is not None:
+                            plt.close(fig)
 
         return
 
@@ -1955,37 +3249,69 @@ class MicrolensSolver(Solver):
 
         return
 
-    def print_likelihood(self, params='best', verbose=True):
+    def print_likelihood(self, params='best', def_best='maxl', verbose=True):
         """
+        Print the log-likelihood and chi-squared for one parameter set.
+
         Parameters
         ----------
-        model_params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-                the chi^2 based on those values. Alternatively, pass in a dictionary
-                with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Passed to ``log_likely`` and ``calc_chi2``.
+
+        Returns
+        -------
+        None
         """
-        if params == 'best':
-            params = self.get_best_fit()
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
+            params = self.get_best_fit(def_best=def_best)
 
         lnL = self.log_likely(params, verbose)
-        chi2 = self.calc_chi2(params, verbose)
+        chi2 = self.calc_chi2(params, verbose=verbose)
 
         print('logL :           {0:.1f}'.format(lnL))
         print('chi2 :           {0:.1f}'.format(chi2))
 
         return
 
-    def calc_chi2(self, params='best', verbose=False):
+    def calc_chi2(self, params='best', def_best='maxl', verbose=False):
         """
+        Chi-squared from the photometry and astrometry likelihoods.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Print the per-filter chi-squared terms.
+
+        Returns
+        -------
+        chi2 : float
+            Total chi-squared over all data sets.
         """
-        if (type(params) == 'str') and (params == 'best'):
-            params = self.get_best_fit()
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
+            params = self.get_best_fit(def_best=def_best)
+    
+        # Fitted parameters keyed by name.
+        params = self.to_param_dict(params)
 
         # Get likelihoods.
         pspl = self.get_model(params)
@@ -2002,22 +3328,25 @@ class MicrolensSolver(Solver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
                 # Calculate the lnL for just a single filter.
                 # If no photometry
                 if len(self.map_phot_idx_to_ast_idx) == 0:
-                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=nn)
+                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=nn, scan_angle=scan_angle)
                 # If photometry
                 else:
-                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=self.map_phot_idx_to_ast_idx[nn])
+                    lnL_ast_nn = pspl.log_likely_astrometry(t_ast, x, y, xerr, yerr, filt_idx=self.map_phot_idx_to_ast_idx[nn],
+                                                                scan_angle=scan_angle)
                 lnL_ast_nn = lnL_ast_nn.sum()
 
                 # Calculate the chi2 and constants for just a single filter.
                 lnL_const_ast_nn = -0.5 * np.log(2.0 * math.pi * xerr ** 2)
-                lnL_const_ast_nn += -0.5 * np.log(2.0 * math.pi * yerr ** 2)
+                if yerr is not None:
+                    lnL_const_ast_nn += -0.5 * np.log(2.0 * math.pi * yerr ** 2)
                 lnL_const_ast_nn = lnL_const_ast_nn.sum()
                 chi2_ast_nn = (lnL_ast_nn - lnL_const_ast_nn) / -0.5
                 # Save to our lists
@@ -2091,18 +3420,36 @@ class MicrolensSolver(Solver):
         return chi2
 
 
-    def calc_chi2_manual(self, params='best', verbose=False):
+    def calc_chi2_manual(self, params='best', def_best='maxl', verbose=False):
         """
+        Chi-squared from the model positions and magnitudes directly.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
-        """
-        if params == 'best':
-            params = self.get_best_fit()
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Print the per-filter chi-squared terms.
 
+        Returns
+        -------
+        chi2 : float
+            Total chi-squared over all data sets.
+        """
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
+            params = self.get_best_fit(def_best=def_best)
+
+        # Fitted parameters keyed by name.
+        params = self.to_param_dict(params)
+        
         pspl = self.get_model(params)
 
         if pspl.astrometryFlag:
@@ -2115,9 +3462,10 @@ class MicrolensSolver(Solver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
                 # NOTE: WILL BREAK FOR LUMINOUS LENS. [Is this still true? I'm not sure why it would happen.]
                 if len(self.map_phot_idx_to_ast_idx) == 0:
@@ -2125,8 +3473,12 @@ class MicrolensSolver(Solver):
                 else:
                     pos_out = pspl.get_astrometry(t_ast, filt_idx=self.map_phot_idx_to_ast_idx[nn])
 
-                chi2_ast_nn = (x - pos_out[:,0])**2/xerr**2
-                chi2_ast_nn += (y - pos_out[:,1])**2/yerr**2
+                # Model in the data frame (along-scan for 1-D Gaia data).
+                x_mod, y_mod = _model_astrometry_in_data_frame(pos_out, y,
+                                                               scan_angle)
+                chi2_ast_nn = (x - x_mod)**2/xerr**2
+                if y is not None:
+                    chi2_ast_nn += (y - y_mod)**2/yerr**2
 
                 chi2_ast_filts.append(np.nansum(chi2_ast_nn))
         else:
@@ -2168,6 +3520,11 @@ class MicrolensSolver(Solver):
 
         else:
             chi2_phot_filts = [0]
+        # Totals over the data sets.
+        chi2_phot = np.sum(chi2_phot_filts)
+        chi2_ast = np.sum(chi2_ast_filts)
+        chi2 = chi2_phot + chi2_ast
+
         if verbose:
             fmt = '{0:13s} = {1:f} '
             if pspl.photometryFlag:
@@ -2178,10 +3535,6 @@ class MicrolensSolver(Solver):
                 for ff in range(self.n_ast_sets):
                     print(fmt.format('chi2_ast' + str(ff + 1), chi2_ast_filts[ff]))
 
-            chi2_phot = np.sum(chi2_phot_filts)
-            chi2_ast = np.sum(chi2_ast_filts)
-            chi2 = chi2_phot + chi2_ast
-                
             print(fmt.format('chi2_phot', chi2_phot))
             print(fmt.format('chi2_ast', chi2_ast))
             print(fmt.format('chi2', chi2))
@@ -2273,19 +3626,34 @@ class MicrolensSolver(Solver):
                 plt.savefig(self.outputfiles_basename + 'chi_m_cdf_{0}.png'.format(ii))
                 plt.close()
 
-    def get_residual(self, params='best'):
+    def get_residual(self, params='best', def_best='maxl'):
         """
-        This is basically copied from calc_chi2.
-        
+        Normalized residuals, copied from the chi-squared data access.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+
+        Returns
+        -------
+        chi_x_list, chi_y_list, chi_m_list : list
+            Astrometric East and North residuals and photometric
+            residuals, in units of the data uncertainty.
         """
-        if params == 'best':
-            params = self.get_best_fit()
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
+            params = self.get_best_fit(def_best=def_best)
+
+        # Fitted parameters keyed by name.
+        params = self.to_param_dict(params)
 
         # Get model.
         pspl = self.get_model(params)
@@ -2299,13 +3667,20 @@ class MicrolensSolver(Solver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x_obs = self.data['xpos' + str(nn + 1)]
-                y_obs = self.data['ypos' + str(nn + 1)]
+                y_obs = self.data.get('ypos' + str(nn + 1))
                 x_err_obs = self.data['xpos_err' + str(nn + 1)]
-                y_err_obs = self.data['ypos_err' + str(nn + 1)]
+                y_err_obs = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
+                # Model in the data frame (along-scan for 1-D Gaia data).
                 pos_model = pspl.get_astrometry(t_ast, filt_idx=nn)
-                chi_x = (x_obs - pos_model[:, 0]) / x_err_obs
-                chi_y = (y_obs - pos_model[:, 1]) / y_err_obs
+                x_mod, y_mod = _model_astrometry_in_data_frame(
+                    pos_model, y_obs, scan_angle)
+                chi_x = (x_obs - x_mod) / x_err_obs
+                if y_obs is not None:
+                    chi_y = (y_obs - y_mod) / y_err_obs
+                else:
+                    chi_y = None
 
                 # Save to our lists
                 chi_x_list.append(chi_x)
@@ -2439,39 +3814,41 @@ class MicrolensSolverWeighted(MicrolensSolver):
         # All the photometry is weighted equally to the astrometry.
         # The relative weights between the photometric data sets don't change.
         #####
-        if weights == 'phot_ast_equal':
-            denom = n_ast_data * self.n_phot_sets + n_phot_data * self.n_ast_sets
+        if isinstance(weights, str):
+            if weights == 'phot_ast_equal':
+                denom = n_ast_data * self.n_phot_sets + n_phot_data * self.n_ast_sets
             
-            # Photometry weights
-            for i in range(self.n_phot_sets):
-                weights_arr[i] = n_sets * n_ast_data / denom
+                # Photometry weights
+                for i in range(self.n_phot_sets):
+                    weights_arr[i] = n_sets * n_ast_data / denom
 
-            # Astrometry weights
-            for i in range(self.n_ast_sets):
-                weights_arr[self.n_phot_sets + i] = n_sets * n_phot_data / denom
+                # Astrometry weights
+                for i in range(self.n_ast_sets):
+                    weights_arr[self.n_phot_sets + i] = n_sets * n_phot_data / denom
             
-            return weights_arr
+                return weights_arr
         
         #####
         # Each data set is given equal weights, regardless of photometry
         # or astrometry.
         #####
-        if weights == 'all_equal':
-            weights_sum = 0.0
+        if isinstance(weights, str):
+            if weights == 'all_equal':
+                weights_sum = 0.0
             
-            # Photometry weights
-            for i in range(self.n_phot_sets):
-                n_i = len(self.data['t_phot' + str(i + 1)])
-                weights_arr[i] = (1.0 / n_i)
-                weights_sum += (1.0 / n_i)
+                # Photometry weights
+                for i in range(self.n_phot_sets):
+                    n_i = len(self.data['t_phot' + str(i + 1)])
+                    weights_arr[i] = (1.0 / n_i)
+                    weights_sum += (1.0 / n_i)
                 
-            # Astrometry weight
-            for i in range(self.n_ast_sets):
-                n_i = 2*len(self.data['t_ast' + str(i + 1)])
-                weights_arr[self.n_phot_sets + i] = (1.0 / n_i)
-                weights_sum += (1.0 / n_i)
+                # Astrometry weight
+                for i in range(self.n_ast_sets):
+                    n_i = 2*len(self.data['t_ast' + str(i + 1)])
+                    weights_arr[self.n_phot_sets + i] = (1.0 / n_i)
+                    weights_sum += (1.0 / n_i)
 
-            return weights_arr * n_sets / weights_sum
+                return weights_arr * n_sets / weights_sum
 
         #####
         # Custom weights.
@@ -2489,31 +3866,77 @@ class MicrolensSolverWeighted(MicrolensSolver):
 
             
     def log_likely_astrometry(self, model):
+        """Weighted astrometric log-likelihood.
+
+        Each astrometry dataset is scaled by its weight. The filter
+        index matches ``MicrolensSolver``: the dataset index when there
+        is no photometry, and ``map_phot_idx_to_ast_idx`` when there is.
+        That index selects the filter's source flux fraction.
+
+        Parameters
+        ----------
+        model : PSPL
+            Microlensing model. Uses ``astrometryFlag``.
+
+        Returns
+        -------
+        lnL_ast : float
+            Sum of the weighted astrometric log-likelihoods.
+        """
         if model.astrometryFlag:
             lnL_ast = 0.0
 
             for i in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(i + 1)]
                 xpos = self.data['xpos' + str(i + 1)]
-                ypos = self.data['ypos' + str(i + 1)]
+                ypos = self.data.get('ypos' + str(i + 1))
                 xpos_err = self.data['xpos_err' + str(i + 1)]
-                ypos_err = self.data['ypos_err' + str(i + 1)]
+                ypos_err = self.data.get('ypos_err' + str(i + 1))
+                scan_angle = self.data.get('scan_angle' + str(i + 1))
 
                 weight = self.weights[self.n_phot_sets + i]
 
-                lnL_ast_unwgt = model.log_likely_astrometry(t_ast, xpos, ypos, xpos_err, ypos_err)
+                # Unified filter index, including astrometry-only slots.
+                if len(self.map_phot_idx_to_ast_idx) == 0:
+                    filt_idx = i
+                else:
+                    filt_idx = self.map_phot_idx_to_ast_idx[i]
+
+                lnL_ast_unwgt = model.log_likely_astrometry(
+                    t_ast, xpos, ypos, xpos_err, ypos_err, filt_idx=filt_idx,
+                    scan_angle = scan_angle
+                )
                 lnL_ast_i = lnL_ast_unwgt * weight
                 lnL_ast += lnL_ast_i
 
                 if self.verbose:
-                    print(f'lnL_ast: i = {i} L_unwgt = {lnL_ast_unwgt:15.1f}, L_wgt = {lnL_ast_i:15.1f}, weights = {weight:.1e}')
+                    print(
+                        f'lnL_ast: i = {i} '
+                        f'L_unwgt = {lnL_ast_unwgt:15.1f}, '
+                        f'L_wgt = {lnL_ast_i:15.1f}, '
+                        f'weights = {weight:.1e}'
+                    )
         else:
             lnL_ast = 0
 
         return lnL_ast
 
 
-    def log_likely_photometry(self, model, cube):
+    def log_likely_photometry(self, model, params):
+        """Photometric log-likelihood summed over the photometric data sets.
+
+        Parameters
+        ----------
+        model : object
+            Model built from ``params``.
+        params : dict
+            Fitted parameters from ``to_param_dict`` (for the error terms).
+
+        Returns
+        -------
+        lnL_phot : float
+            Photometric log-likelihood, 0 for a model without photometry.
+        """
         if model.photometryFlag:
             lnL_phot = 0.0
 
@@ -2522,7 +3945,7 @@ class MicrolensSolverWeighted(MicrolensSolver):
                 mag = self.data['mag' + str(i + 1)]
                 
                 # additive or multiplicative error
-                mag_err = self.get_modified_mag_err(cube, i)
+                mag_err = self.get_modified_mag_err(params, i)
                 
                 weight = self.weights[i]
                 lnL_phot_unwgt = model.log_likely_photometry(t_phot, mag, mag_err, i)
@@ -2538,17 +3961,32 @@ class MicrolensSolverWeighted(MicrolensSolver):
 
         return lnL_phot
         
-    def calc_chi2(self, params='best', verbose=False):
+    def calc_chi2(self, params='best', def_best='maxl', verbose=False):
         """
+        Chi-squared from the photometry and astrometry likelihoods.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Print the per-filter chi-squared terms.
+
+        Returns
+        -------
+        chi2 : float
+            Total chi-squared over all data sets.
         """
-        if params == 'best':
-            params = self.get_best_fit()
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
+            params = self.get_best_fit(def_best=def_best)
 
         # Get likelihoods.
         pspl = self.get_model(params)
@@ -2565,9 +4003,9 @@ class MicrolensSolverWeighted(MicrolensSolver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
 
                 # Calculate the lnL for just a single filter.
                 # If no photometry
@@ -2653,19 +4091,39 @@ class MicrolensSolverWeighted(MicrolensSolver):
 
         return chi2
 
-    def calc_chi2_manual(self, params='best', verbose=False):
+    def calc_chi2_manual(self, params='best', def_best='maxl', verbose=False):
         """
+        Chi-squared from the model positions and magnitudes directly.
+
         Parameters
         ----------
-        params : str or dict, optional
-            model_params = 'best' will load up the best solution and calculate
-            the chi^2 based on those values. Alternatively, pass in a dictionary
-            with the model parameters to use.
+        params : str, dict, astropy.table.Row or array_like, optional
+            ``'best'`` loads the best solution (see ``def_best``).
+            Otherwise the fitted parameters, as accepted by
+            ``to_param_dict``: a dictionary or results-table row keyed by
+            name, or values in ``fitter_param_names`` order.
+        def_best : {'maxl', 'map', 'mean', 'median'}, optional
+            Which best-fit definition ``get_best_fit`` uses when
+            ``params`` is ``'best'``.
+        verbose : bool, optional
+            Print the per-filter chi-squared terms.
+
+        Returns
+        -------
+        chi2 : float
+            Total chi-squared over all data sets.
+
+        Raises
+        ------
+        NotImplementedError
+            Always: not yet implemented for weighted fits.
         """
         raise NotImplementedError("calc_chi2_manual not yet implemented for weighted fits")
         
-        if params == 'best':
-            params = self.get_best_fit()
+        # Only the string 'best' selects the best fit; an array
+        # compared with a string would compare element by element.
+        if isinstance(params, str) and params == 'best':
+            params = self.get_best_fit(def_best=def_best)
 
         pspl = self.get_model(params)
 
@@ -2679,9 +4137,10 @@ class MicrolensSolverWeighted(MicrolensSolver):
             for nn in range(self.n_ast_sets):
                 t_ast = self.data['t_ast' + str(nn + 1)]
                 x = self.data['xpos' + str(nn + 1)]
-                y = self.data['ypos' + str(nn + 1)]
+                y = self.data.get('ypos' + str(nn + 1))
                 xerr = self.data['xpos_err' + str(nn + 1)]
-                yerr = self.data['ypos_err' + str(nn + 1)]
+                yerr = self.data.get('ypos_err' + str(nn + 1))
+                scan_angle = self.data.get('scan_angle' + str(nn + 1))
 
                 # NOTE: WILL BREAK FOR LUMINOUS LENS. [Is this still true? I'm not sure why it would happen.]
                 if len(self.map_phot_idx_to_ast_idx) == 0:
@@ -2689,8 +4148,12 @@ class MicrolensSolverWeighted(MicrolensSolver):
                 else:
                     pos_out = pspl.get_astrometry(t_ast, filt_idx=self.map_phot_idx_to_ast_idx[nn])
 
-                chi2_ast_nn = (x - pos_out[:,0])**2/xerr**2
-                chi2_ast_nn += (y - pos_out[:,1])**2/yerr**2
+                # Model in the data frame (along-scan for 1-D Gaia data).
+                x_mod, y_mod = _model_astrometry_in_data_frame(pos_out, y,
+                                                               scan_angle)
+                chi2_ast_nn = (x - x_mod)**2/xerr**2
+                if y is not None:
+                    chi2_ast_nn += (y - y_mod)**2/yerr**2
 
                 chi2_ast_filts.append(np.nansum(chi2_ast_nn))
         else:
@@ -2732,6 +4195,11 @@ class MicrolensSolverWeighted(MicrolensSolver):
 
         else:
             chi2_phot_filts = [0]
+        # Totals over the data sets (unweighted).
+        chi2_phot = np.sum(chi2_phot_filts)
+        chi2_ast = np.sum(chi2_ast_filts)
+        chi2 = chi2_phot + chi2_ast
+
         if verbose:
             fmt = '{0:13s} = {1:f} '
             if pspl.photometryFlag:
@@ -2742,10 +4210,6 @@ class MicrolensSolverWeighted(MicrolensSolver):
                 for ff in range(self.n_ast_sets):
                     print(fmt.format('chi2_ast' + str(ff + 1) + ' (unweigted)', chi2_ast_filts[ff]))
 
-            chi2_phot = np.sum(chi2_phot_filts)
-            chi2_ast = np.sum(chi2_ast_filts)
-            chi2 = chi2_phot + chi2_ast
-                
             print(fmt.format('chi2_phot (unweighted)', chi2_phot))
             print(fmt.format('chi2_ast (unweighted)', chi2_ast))
             print(fmt.format('chi2 (unweighted)', chi2))
@@ -2753,7 +4217,7 @@ class MicrolensSolverWeighted(MicrolensSolver):
         return chi2
 
 class MicrolensSolverHobsonWeighted(MicrolensSolver):
-    def log_likely(self, cube, verbose=False):
+    def log_likely(self, cube, verbose=False, model=None):
         """
         Compute a log-likelihood where there is a hyperparameter,
         alpha_k, that controls the weighting between each data k set.
@@ -2763,11 +4227,17 @@ class MicrolensSolverHobsonWeighted(MicrolensSolver):
 
         Parameters
         ----------
-        cube : list or dict
-            The dictionary or cube of the model parameters.
+        cube : dict, astropy.table.Row, or sequence
+            Fitted parameters; see ``to_param_dict``.
+        verbose : bool, optional
+            Print each parameter and lnL term.
+        model : object, optional
+            Model already built from ``cube``. Built here when None.
         """
         # Fetch the model for these parameters.
-        model = self.get_model(cube)
+        params = self.to_param_dict(cube)
+        if model is None:
+            model = self.get_model(params)
 
         # We are implementing the Hobson weighting scheme such that we
         # explore and then marginalize over the hyperparameter, alpha_k (ak),
@@ -2785,7 +4255,7 @@ class MicrolensSolverHobsonWeighted(MicrolensSolver):
                 mag = self.data['mag' + str(i + 1)]
                 
                 # additive or multiplicative error
-                mag_err = self.get_modified_mag_err(cube, i)
+                mag_err = self.get_modified_mag_err(params, i)
 
                 nk = len(mag)
                 nk21 = (nk / 2.0) + 1.0
@@ -2816,16 +4286,20 @@ class MicrolensSolverHobsonWeighted(MicrolensSolver):
 
                 t_ast = self.data['t_ast' + str(i+1)]
                 x_obs = self.data['xpos' + str(i+1)]
-                y_obs = self.data['ypos' + str(i+1)]
+                y_obs = self.data.get('ypos' + str(i+1))
                 x_err_obs = self.data['xpos_err' + str(i+1)]
-                y_err_obs = self.data['ypos_err' + str(i+1)]
+                y_err_obs = self.data.get('ypos_err' + str(i+1))
+                scan_angle = self.data.get('scan_angle' + str(i+1))
+                
+                chi2_xy = model.get_chi2_astrometry(t_ast, x_obs, y_obs, x_err_obs, y_err_obs,
+                                    filt_idx=filt_idx, scan_angle=scan_angle)
 
-                nk = len(x_obs) + len(y_obs)
+                nk = len(x_obs)
+                lnL_const_standard = model.get_lnL_constant(x_err_obs)
+                if y_obs is not None:
+                    nk += len(y_obs)
+                    lnL_const_standard += model.get_lnL_constant(y_err_obs)
                 nk21 = (nk / 2.0) + 1.0
-                    
-                chi2_xy = model.get_chi2_astrometry(t_ast, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=filt_idx)
-
-                lnL_const_standard = model.get_lnL_constant(x_err_obs) + model.get_lnL_constant(y_err_obs)
                 lnL_const_hobson = scipy.special.gammaln( nk21 ) + (nk21 * np.log(2))
                 
                 # Equation 35 from Hobson
@@ -2841,20 +4315,8 @@ class MicrolensSolverHobsonWeighted(MicrolensSolver):
             # self.plot_model_and_data(model)
             # pdb.set_trace()
             
-            fmt = '{0:13s} = {1:f} '
-            for ff in range(self.n_params):
-                if isinstance(cube, dict) or isinstance(cube, Row):
-                    pname = self.all_param_names[ff]
-                    if ((isinstance(cube, dict) and pname in cube) or
-                        (isinstance(cube, Row)  and pname in cube.colnames)):
-                        print(fmt.format(pname, cube[pname])),
-                    else:
-                        print(fmt.format(pname, -999.0)),
-                else:
-                    print(fmt.format(self.all_param_names[ff], cube[ff])),
-            print(fmt.format('lnL_phot', lnL_phot)),
-            print(fmt.format('lnL_ast', lnL_ast)),
-            print(fmt.format('lnL', lnL))
+            self.print_param_values(params, model, lnL_phot=lnL_phot,
+                                    lnL_ast=lnL_ast, lnL=lnL)
 
         return lnL
 
@@ -2915,7 +4377,8 @@ class MicrolensSolverHobsonWeighted(MicrolensSolver):
         eff_weights = np.empty(0, dtype=float)
         
         # Fetch the model for these parameters.
-        model = self.get_model(cube)
+        params = self.to_param_dict(cube)
+        model = self.get_model(params)
 
         # We are implementing the Hobson weighting scheme such that we
         # explore and then marginalize over the hyperparameter, alpha_k (ak),
@@ -2931,7 +4394,7 @@ class MicrolensSolverHobsonWeighted(MicrolensSolver):
                 mag = self.data['mag' + str(i + 1)]
                 
                 # additive or multiplicative error
-                mag_err = self.get_modified_mag_err(cube, i)
+                mag_err = self.get_modified_mag_err(params, i)
 
                 nk = len(mag)
 
@@ -2954,20 +4417,25 @@ class MicrolensSolverHobsonWeighted(MicrolensSolver):
 
                 t_ast = self.data['t_ast' + str(i+1)]
                 x_obs = self.data['xpos' + str(i+1)]
-                y_obs = self.data['ypos' + str(i+1)]
+                y_obs = self.data.get('ypos' + str(i+1))
                 x_err_obs = self.data['xpos_err' + str(i+1)]
-                y_err_obs = self.data['ypos_err' + str(i+1)]
+                y_err_obs = self.data.get('ypos_err' + str(i+1))
+                scan_angle = self.data.get('scan_angle' + str(i+1))
 
-                nk = len(x_obs) + len(y_obs)
+                nk = len(x_obs)
+                if y_obs is not None:
+                    nk += len(y_obs)
                     
-                chi2_xy = model.get_chi2_astrometry(t_ast, x_obs, y_obs, x_err_obs, y_err_obs, filt_idx=filt_idx)
-
+                chi2_xy = model.get_chi2_astrometry(t_ast, x_obs, y_obs, x_err_obs, y_err_obs,
+                                    filt_idx=filt_idx, scan_angle=scan_angle)
+                                    
                 ak_eff = nk / chi2_xy.sum()
 
                 eff_weights = np.append(eff_weights, ak_eff)
 
         return eff_weights
         
+
 #########################
 ### For backwards compatibility
 #########################
@@ -2985,7 +4453,27 @@ class PSPL_Solver_Hobson_weighted(MicrolensSolverHobsonWeighted):
 #########################
 
 def make_gen(min, max):
-    return scipy.stats.uniform(loc=min, scale=max - min)
+    """Uniform prior on ``[min, max]``.
+
+    Parameters
+    ----------
+    min, max : float or array_like
+        Inclusive bounds. A length-1 array is stored as a Python
+        float so ``ppf`` returns one scalar. A longer array stays
+        an array and builds a vectorized distribution.
+
+    Returns
+    -------
+    prior : scipy.stats.rv_frozen
+        Frozen uniform distribution.
+    """
+    lo = np.asarray(min, dtype=float)
+    hi = np.asarray(max, dtype=float)
+    if lo.size == 1:
+        lo = float(lo.reshape(-1)[0])
+    if hi.size == 1:
+        hi = float(hi.reshape(-1)[0])
+    return scipy.stats.uniform(loc=lo, scale=hi - lo)
 
 
 def make_norm_gen(mean, std):
@@ -3137,6 +4625,29 @@ def make_muS_EN_gen(t, pos, scale_factor=100.0, verbose = False):
         print('vel_hi : ', vel_hi)
         print('         ')
     return make_gen(vel_lo, vel_hi)
+    
+def make_muS_EN_gen_from_pm(pm, scale_factor=100.0, verbose = False):
+    """Get an approximate muS search range from input proper motions.
+
+    Parameters
+    ----------
+    pm :
+        array of proper motion and proper motion error
+
+    Returns
+    -------
+    gen:
+        uniform generator for velocity in mas/yr
+    """
+    vel, vel_err = pm
+    if verbose:
+        print('make_muS_EN_gen_from_pm')
+        print('vel : ', vel)
+        print('vel_1sigma : ', scale_factor * vel_err)
+        print('         ')
+    return make_norm_gen(vel, scale_factor * vel_err)
+
+
 
 def make_muS_EN_norm_gen(t, pos, n_use=None, scale_factor=10.0):
     """Get an approximate muS search range by looking at the best fit
@@ -3274,6 +4785,100 @@ def make_piS():
                                  loc=piS_mean, scale=piS_std)
 
 
+def make_sed_distance_gen(csv_file, prob_col='P_SEDdust_XP',
+                          param='dS', distance_unit='kpc'):
+    """Build a source-distance or source-parallax prior from a tabulated SED PDF.
+
+    The input CSV is the format written by declens ``sed_distance_prior.py``:
+    0.1 kpc bins with ``D_lo_kpc`` / ``D_hi_kpc`` edges and a probability
+    column (for example ``P_SEDdust_XP``) that already sums to 1 over the
+    bins. This function re-normalizes that column and returns a
+    piecewise-constant PDF whose integral is 1.
+
+    For ``param='piS'``, each distance bin is mapped to source parallax
+    with :math:`\\pi_S = 1/D` (D in kpc, :math:`\\pi_S` in mas). Bin
+    probabilities are conserved, so the Jacobian is included.
+
+    Parameters
+    ----------
+    csv_file : str
+        Path to the SED distance-prior CSV.
+    prob_col : str, optional
+        Probability column to use. Default is ``P_SEDdust_XP``.
+    param : {'dS', 'piS'}, optional
+        Parameter the returned prior is defined on. ``'dS'`` is source
+        distance; ``'piS'`` is source parallax in mas.
+    distance_unit : {'pc', 'kpc'}, optional
+        Unit of the returned distribution when ``param='dS'``. BAGLE
+        ``dS`` is in parsecs, so the default is ``'pc'``. Ignored for
+        ``param='piS'``.
+
+    Returns
+    -------
+    dist : scipy.stats.rv_histogram
+        Frozen distribution with ``pdf``, ``logpdf``, ``ppf``, and ``rvs``.
+
+    Examples
+    --------
+    Source distance (BAGLE ``dS`` in parsecs)::
+
+        fitter.priors['dS'] = model_fitter.make_sed_distance_gen(
+            'sed_distance_prior_xp.csv')
+
+    Source parallax (BAGLE ``piS`` in mas)::
+
+        fitter.priors['piS'] = model_fitter.make_sed_distance_gen(
+            'sed_distance_prior_xp.csv', param='piS')
+    """
+    tab = Table.read(csv_file, format='ascii.csv')
+    if prob_col not in tab.colnames:
+        raise ValueError(f"Column '{prob_col}' not found in {csv_file}. "
+                         f"Available columns: {tab.colnames}")
+    for edge_col in ('D_lo_kpc', 'D_hi_kpc'):
+        if edge_col not in tab.colnames:
+            raise ValueError(f"Column '{edge_col}' not found in {csv_file}.")
+    if param not in ('dS', 'piS'):
+        raise ValueError("param must be 'dS' or 'piS'.")
+
+    d_lo = np.asarray(tab['D_lo_kpc'], dtype=float)
+    d_hi = np.asarray(tab['D_hi_kpc'], dtype=float)
+    prob = np.asarray(tab[prob_col], dtype=float)
+
+    if len(prob) == 0:
+        raise ValueError(f"No rows found in {csv_file}.")
+    if np.any(~np.isfinite(prob)) or np.any(prob < 0):
+        raise ValueError(f"Column '{prob_col}' must be finite and non-negative.")
+    if np.sum(prob) <= 0:
+        raise ValueError(f"Column '{prob_col}' has zero total probability.")
+    if np.any(d_hi <= d_lo):
+        raise ValueError("Each bin must have D_hi_kpc > D_lo_kpc.")
+    if np.any(d_lo <= 0):
+        raise ValueError("Distance bins must be positive to convert to piS.")
+
+    # Contiguous edges: [D_lo_0, D_lo_1, ..., D_lo_n, D_hi_n]
+    bin_edges_kpc = np.append(d_lo, d_hi[-1])
+    if not np.allclose(d_hi[:-1], d_lo[1:]):
+        raise ValueError("Distance bins in the CSV must be contiguous.")
+
+    # Probability per bin, then convert to a density so ∫ pdf dx = 1.
+    prob = prob / prob.sum()
+
+    if param == 'piS':
+        # π_S (mas) = 1 / D (kpc). Invert and reverse so edges increase.
+        bin_edges = 1.0 / bin_edges_kpc[::-1]
+        prob = prob[::-1]
+    elif distance_unit == 'pc':
+        bin_edges = bin_edges_kpc * 1000.0
+    elif distance_unit == 'kpc':
+        bin_edges = bin_edges_kpc
+    else:
+        raise ValueError("distance_unit must be 'pc' or 'kpc'.")
+
+    density = prob / np.diff(bin_edges)
+
+    return scipy.stats.rv_histogram((density, bin_edges), density=True)
+
+
 def make_fdfdt():
     return scipy.stats.norm(loc=0, scale=1 / 365.25)
 
@@ -3346,16 +4951,27 @@ def split_param_filter_index1(s):
     param_name : str
         The name of the parameter.
     filt_index : int (or None)
-        The 1-based filter index.
-    
-    """
-    param_name = s.rstrip('123456789')
-    if len(param_name) == len(s):
-        filt_index = None
-    else:
-        filt_index = int(s[len(param_name):])
+        The 1-based filter index. A trailing integer of 1 or more
+        is the index, including 10 and 20. A trailing 0 is part of
+        the name (``t0``, ``u0``).
 
-    return param_name, filt_index
+    """
+    end = len(s)
+    while end > 0 and s[end - 1].isdigit():
+        end -= 1
+    digits = s[end:]
+    if not digits:
+        return s, None
+    # A leading 0 in the digit run is part of the name (t0, gp_log_S0).
+    # The digits after that 0 are the filter (gp_log_S01 -> S0, filter 1).
+    # 10 and 20 have no leading 0, so the whole run is the filter.
+    rest = digits.lstrip('0')
+    if not rest:
+        return s, None
+    filt_index = int(rest)
+    if filt_index < 1:
+        return s, None
+    return s[:end + (len(digits) - len(rest))], filt_index
 
 def generate_params_dict(params, fitter_param_names):
     """
@@ -3387,7 +5003,8 @@ def generate_params_dict(params, fitter_param_names):
 
     """
     skip_list = ['weights', 'logLike', 'add_err', 'mult_err']
-    multi_list = ['mag_src', 'mag_base', 'b_sff', 'mag_src_pri', 'mag_src_sec', 'fratio_bin', 'dmag_Lp_Ls']
+    multi_list = ['mag_src', 'mag_base', 'b_sff', 'mag_src_pri', 'mag_src_sec', 'fratio_bin', 'dmag_Lp_Ls',
+                  'dmag_Lp_Lt', 'gamma', 'gamma_pri', 'gamma_sec']
     multi_dict = ['gp_log_rho', 'gp_log_S0', 'gp_log_sigma', 'gp_rho', 'gp_log_omega0_S0',
                   'gp_log_omega04_S0', 'gp_log_omega0', 'gp_log_jit_sigma']
     
@@ -3431,17 +5048,29 @@ def generate_params_dict(params, fitter_param_names):
                     
 
 def generate_fixed_params_dict(data, fixed_param_names):
-    param_dict = {}
-    if ('obsLocation' in fixed_param_names) and ('obsLocation' not in data.keys()):
-        # Catch the case where we need an obsLocation; but one hasn't been provided in the
-        # data object. Assume default parameter in model.py (earth).
-        use_fixed_param_names = [item for item in fixed_param_names if not item=='obsLocation']
-    else:
-        use_fixed_param_names = fixed_param_names
-    for param in use_fixed_param_names:
-        param_dict[param] = data[param]
+    """Collect the model's fixed (not fitted) constructor keywords from the data.
 
-    return param_dict
+    Parameters
+    ----------
+    data : dict
+        Data dictionary holding one entry per fixed parameter name.
+    fixed_param_names : sequence of str or None
+        Names of the model's fixed parameters. None or empty means the
+        model has none.
+
+    Returns
+    -------
+    param_dict : dict
+        Fixed parameter name to its value in ``data``. Empty when there
+        are no fixed parameters.
+
+    Notes
+    -----
+    A missing ``obsLocation`` is skipped so the model default (Earth)
+    applies.
+    """
+    return {name: data[name] for name in (fixed_param_names or [])
+            if name != 'obsLocation' or 'obsLocation' in data}
 
 ########################################
 ### GENERAL USE AND SHARED FUNCTIONS ###
@@ -3552,24 +5181,42 @@ def plot_params(model):
 
         return pvalue
 
-    for ff in range(len(model.fitter_param_names)):
-        pname = model.fitter_param_names[ff]
-        pvalu = get_param_value(pname)
-
+    # Filter-indexed names now live in fitter_param_names, so b_sff
+    # and xS0_E are sequences. One line per filter, and a length-1
+    # sequence is still printed as a scalar.
+    filt_names = set(getattr(model, 'filt_param_names', []) or [])
+    row = 0
+    for pname in model.fitter_param_names:
         fmt_str = '{0:s} = {1:.2f}'
         if pname.startswith('x'):
             fmt_str = '{0:s} = {1:.4f}'
 
         if pname == 'thetaE':
-            fmt_str = '{0:s}'
-            ax_lab.text(x0, y0 - (ff + 1) * dy,
+            pvalu = get_param_value(pname)
+            ax_lab.text(x0, y0 - (row + 1) * dy,
                     f'thetaE = {np.around(pvalu, 2)}',
                     fontsize=10)
+            row += 1
+            continue
+
+        if pname in filt_names:
+            values = np.asarray(getattr(model, pname), dtype=float).reshape(-1)
         else:
-            ax_lab.text(x0, y0 - (ff + 1) * dy,
-                        fmt_str.format(pname, pvalu),
+            values = np.asarray(get_param_value(pname), dtype=float).reshape(-1)
+
+        if values.size == 1:
+            ax_lab.text(x0, y0 - (row + 1) * dy,
+                        fmt_str.format(pname, float(values[0])),
                         fontsize=10)
-    nrow = len(model.fitter_param_names)
+            row += 1
+            continue
+
+        for rr, value in enumerate(values):
+            ax_lab.text(x0, y0 - (row + 1) * dy,
+                        fmt_str.format(f'{pname}{rr + 1}', float(value)),
+                        fontsize=10)
+            row += 1
+    nrow = row
     for ff in range(len(model.phot_param_names)):
         pname = model.phot_param_names[ff]
         pvalu = np.array(get_param_value(pname))
@@ -3603,8 +5250,22 @@ def plot_params(model):
     
 def save_params(model, file):
     """
-    Alternative to plot_params that saves a text file
-    instead of a png.
+    Write model parameters to a text file.
+
+    Filter-indexed names in ``fitter_param_names`` (``b_sff``,
+    ``xS0_E``, ...) are written one line per filter. A length-1
+    sequence is printed as a scalar, matching :func:`plot_params`.
+
+    Parameters
+    ----------
+    model : object
+        Instantiated BAGLE model.
+    file : file-like
+        Open text file (or other writeable stream).
+
+    Returns
+    -------
+    None
     """
     
     def get_param_value(pname):
@@ -3628,19 +5289,31 @@ def save_params(model, file):
 
         return pvalue
         
-    for ff in range(len(model.fitter_param_names)):
-        pname = model.fitter_param_names[ff]
-        pvalu = get_param_value(pname)
-
+    # Filter-indexed names now live in fitter_param_names, so b_sff
+    # and xS0_E are sequences. One line per filter; a length-1
+    # sequence is still printed as a scalar.
+    filt_names = set(getattr(model, 'filt_param_names', []) or [])
+    for pname in model.fitter_param_names:
         fmt_str = '{0:s} = {1:.2f}'
         if pname.startswith('x'):
             fmt_str = '{0:s} = {1:.4f}'
 
         if pname == 'thetaE':
-            fmt_str = '{0:s}'
+            pvalu = get_param_value(pname)
             print(f'thetaE = {np.around(pvalu, 2)}', file=file)
+            continue
+
+        if pname in filt_names:
+            values = np.asarray(getattr(model, pname), dtype=float).reshape(-1)
         else:
-            print(fmt_str.format(pname, pvalu), file=file)
+            values = np.asarray(get_param_value(pname), dtype=float).reshape(-1)
+
+        if values.size == 1:
+            print(fmt_str.format(pname, float(values[0])), file=file)
+            continue
+
+        for rr, value in enumerate(values):
+            print(fmt_str.format(f'{pname}{rr + 1}', float(value)), file=file)
 
     for ff in range(len(model.phot_param_names)):
         pname = model.phot_param_names[ff]
@@ -3677,7 +5350,11 @@ def plot_photometry(data, model, input_model=None, dense_time=True, residuals=Tr
     if dense_time:
         # 1 day sampling over whole range
         #mod_t = np.arange(dat_t.min(), dat_t.max(), 0.1) #end model at last photometry data point
-        mod_t = mod_t = np.arange(dat_t.min()-2000, dat_t.max()+2000, 0.1) #begin/end model +/-2000 days after last data point (for ongoing events)
+        obs_location = getattr(model, 'obsLocation', 'earth')
+        if not isinstance(obs_location, str):
+            obs_location = obs_location[filt_index]
+        mod_t = _observer_limited_plot_times(
+            dat_t, 2000, obs_location, step=0.1)
 
     else:
         mod_t = dat_t
@@ -3820,7 +5497,11 @@ def plot_photometry_gp(data, model, input_model=None, dense_time=True, residuals
     if dense_time:
         # 1 day sampling over whole range
         #mod_t = np.arange(dat_t.min(), dat_t.max(), 1)
-        mod_t = mod_t = np.arange(dat_t.min()-2000, dat_t.max()+2000, 0.1) #+/-2000 days (for ongoing events)
+        obs_location = getattr(model, 'obsLocation', 'earth')
+        if not isinstance(obs_location, str):
+            obs_location = obs_location[filt_index]
+        mod_t = _observer_limited_plot_times(
+            dat_t, 2000, obs_location, step=0.1)
     else:
         mod_t = dat_t
 
@@ -3919,13 +5600,22 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
         Index number of the dataset.
     filt_index : int
         Filter index into the model object.
+    zoomx, zoomy, zoomy_res : [float, float], optional
+        Axis limits for the panels plotted against time: time range, position
+        range (mas) and residual range (mas).
     """
     #### Get the data out. Input data should be in arcseconds; convert to milliarcseconds.
     dat_x = data['xpos' + str(data_filt_index + 1)] * 1e3
-    dat_y = data['ypos' + str(data_filt_index + 1)] * 1e3
     dat_xe = data['xpos_err' + str(data_filt_index + 1)] * 1e3
-    dat_ye = data['ypos_err' + str(data_filt_index + 1)] * 1e3
+    if data.get('ypos' + str(data_filt_index + 1)) is not None:
+        dat_y = data['ypos' + str(data_filt_index + 1)] * 1e3
+        dat_ye = data['ypos_err' + str(data_filt_index + 1)] * 1e3
+        use_dat_y = np.any(np.isfinite(dat_y))
+    else:
+        use_dat_y=False
+        dat_y, dat_ye = np.full_like(dat_x, np.nan), np.full_like(dat_x, np.nan)
     dat_t = data['t_ast' + str(data_filt_index + 1)]
+    dat_scan_angle = data.get('scan_angle' + str(data_filt_index + 1))
 
     if (dat_xe.ndim == 2 and dat_xe.shape[0] == 1):
         dat_t = dat_t.reshape(len(dat_t[0]))
@@ -3947,9 +5637,12 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     # Long time
     # baseline = np.max((2*(dat_t.max() - dat_t.min()), 5*model.tE))
     # longtime = np.arange(model.t0 - baseline, model.t0 + baseline, 1)
+    # Note: can't use arbitrary times for scanning telescope
     baseline = 3*(dat_t.max() - dat_t.min())
-    t_long = np.arange(t_mod.min() - baseline, t_mod.max() + baseline, 1)
-
+    obs_location = getattr(model, 'obsLocation', 'earth')
+    if not isinstance(obs_location, str):
+        obs_location = obs_location[filt_index]
+    t_long = _observer_limited_plot_times(t_mod, baseline, obs_location)
 
     #### Models
     #
@@ -3961,17 +5654,62 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     p_mod_unlens_tdat = model.get_astrometry_unlensed(dat_t, filt_idx=filt_index) # arcsec
     p_mod_unlens_tmod = model.get_astrometry_unlensed(t_mod, filt_idx=filt_index)
     p_mod_unlens_tlon = model.get_astrometry_unlensed(t_long, filt_idx=filt_index)
+    
+    if dat_scan_angle is None:
+        dat_y_for_plot = dat_y
+        data_label = 'Data'
+    else:
+        scan_angle_rad = np.deg2rad(dat_scan_angle)
+        scan_sin = np.sin(scan_angle_rad)
+        scan_cos = np.cos(scan_angle_rad)
+        p_mod_lens_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(p_mod_lens_tdat[:,0],
+                            p_mod_lens_tdat[:,1], dat_scan_angle)).T
+        p_mod_unlens_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(p_mod_unlens_tdat[:,0],
+                            p_mod_unlens_tdat[:,1], dat_scan_angle)).T
+        w_unit_vector = np.column_stack((scan_sin, scan_cos))
+        z_unit_vector = np.column_stack((-scan_cos, scan_sin))
+        if use_dat_y:
+            dat_y_for_plot = dat_y
+            data_label = 'Data'
+        else:
+            dat_y_for_plot = p_mod_lens_tdat_scan[:, 1] * 1e3
+            data_label = 'Data (model AC)'
+        dat_ra = dat_x*scan_sin - dat_y_for_plot*scan_cos
+        dat_dec = dat_x*scan_cos + dat_y_for_plot*scan_sin
+
+    def plot_scan_error_segments(ax, x, y, al_err, ac_err=None, colors='k'):
+        for tt in range(len(dat_t)):
+            color = colors if isinstance(colors, str) else colors[tt]
+            for errors, unit_vectors in ((al_err, w_unit_vector),
+                                         (ac_err, z_unit_vector)):
+                if errors is None:
+                    continue
+                dx = errors[tt] * unit_vectors[tt, 0]
+                dy = errors[tt] * unit_vectors[tt, 1]
+                ax.plot([x[tt] - dx, x[tt] + dx],
+                        [y[tt] - dy, y[tt] + dy], color=color)
 
     # Input model
     if input_model != None:
         p_in_lens_tmod = input_model.get_astrometry(t_mod, filt_idx=filt_index) # arcsec
         p_in_lens_tlon = input_model.get_astrometry(t_long, filt_idx=filt_index)
-        if str(model.__class__).startswith('BS'):
-            p_in_unlens_tmod = input_model.get_astrometry_unlensed(t_mod, filt_idx=filt_index) # arcsec
-            p_in_unlens_tlon = input_model.get_astrometry_unlensed(t_long, filt_idx=filt_index)
+        p_in_unlens_tmod = input_model.get_astrometry_unlensed(
+            t_mod, filt_idx=filt_index)
+        p_in_unlens_tlon = input_model.get_astrometry_unlensed(
+            t_long, filt_idx=filt_index)
+            
+        if dat_scan_angle is None:
+            p_in_lens_tdat_scan = None
+            p_in_unlens_tdat_scan = None
         else:
-            p_in_unlens_tmod = input_model.get_astrometry_unlensed(t_mod) # arcsec
-            p_in_unlens_tlon = input_model.get_astrometry_unlensed(t_long)
+            p_in_lens_tdat = input_model.get_astrometry(dat_t, filt_idx=filt_index)
+            p_in_unlens_tdat = input_model.get_astrometry_unlensed(
+                dat_t, filt_idx=filt_index)
+                
+            p_in_lens_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(p_in_lens_tdat[:,0],
+                            p_in_lens_tdat[:,1], dat_scan_angle)).T
+            p_in_unlens_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(p_in_unlens_tdat[:,0],
+                            p_in_unlens_tdat[:,1], dat_scan_angle)).T
 
     # Get trace models and positions if we will be plotting traces
     if mnest_results is None:
@@ -3982,18 +5720,29 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
                                    p=mnest_results['weights'],
                                    size=N_traces)
         trace_models = []
+        p_tr_lens_tdat = []
         p_tr_lens_tmod = []
         p_tr_lens_tlon = []
+        p_tr_lens_tdat_scan = []
         for idx in idx_arr:
             trace_model = fitter.get_model(mnest_results[idx])
             trace_models.append(trace_model)
 
-            pos_tr = trace_model.get_astrometry(t_mod, filt_idx=filt_index) # arcsec
+            pos_tr = trace_model.get_astrometry(dat_t, filt_idx=filt_index)
+            p_tr_lens_tdat.append(pos_tr)
+            if dat_scan_angle is None:
+                pos_tr_scan = None
+                pos_tr_unlens_scan = None
+            else:
+                pos_tr_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+                    pos_tr[:,0], pos_tr[:,1], dat_scan_angle)).T
+            p_tr_lens_tdat_scan.append(pos_tr_scan)
+
+            pos_tr = trace_model.get_astrometry(t_mod, filt_idx=filt_index)
             p_tr_lens_tmod.append(pos_tr)
             
             pos_tr = trace_model.get_astrometry(t_long, filt_idx=filt_index) # arcsec
             p_tr_lens_tlon.append(pos_tr)
-
 
     #####
     # AST FIG 1: Plot On-Sky Astrometry
@@ -4006,8 +5755,13 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
     
     # Data
-    plt.errorbar(dat_x, dat_y, xerr=dat_xe, yerr=dat_ye,
+    if dat_scan_angle is None:
+        plt.errorbar(dat_x, dat_y, xerr=dat_xe, yerr=dat_ye,
                  fmt='k.', alpha=0.2, label='Data')
+    else:
+        plt.plot(dat_ra, dat_dec, 'k.', label=data_label)
+        plot_scan_error_segments(plt.gca(), dat_ra, dat_dec, dat_xe,
+                                 dat_ye if use_dat_y else None)
 
     # Model - usually from fitter
     plt.plot(p_mod_lens_tmod[:, 0] * 1e3, p_mod_lens_tmod[:, 1] * 1e3, 'r-', label='Model')
@@ -4051,20 +5805,34 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     f1.errorbar(dat_t, dat_x, yerr=dat_xe, fmt='k.', alpha=0.2, label='Data')
     
     # Model
-    f1.plot(t_mod, p_mod_lens_tmod[:, 0] * 1e3, 'r-', label='Model')
+    if dat_scan_angle is None:
+        f1.plot(t_mod, p_mod_lens_tmod[:, 0] * 1e3, 'r-', label='Model')
+    else:
+        f1.plot(dat_t, p_mod_lens_tdat_scan[:,0] * 1e3, 'r-', label='Model')
     
     # Input Model
     if input_model != None:
-        f1.plot(t_mod, p_in_lens_tmod[:, 0] * 1e3, 'g-', label='Input Model')
-        
+        if dat_scan_angle is None:
+            f1.plot(t_mod, p_in_lens_tmod[:, 0] * 1e3, 'g-', label='Input Model')
+        else:
+            f1.plot(dat_t, p_in_lens_tdat_scan[:, 0] * 1e3, 'g-', label='Input Model')
+            
     # Trace Plots
     for tt in range(N_traces):
-        pos_tr = p_tr_lens_tmod[tt]
-        f1.plot(t_mod, pos_tr[:, 0] * 1e3,
+        if dat_scan_angle is None:
+            t_tr = t_mod
+            pos_tr = p_tr_lens_tmod[tt]
+        else:
+            t_tr = dat_t
+            pos_tr = p_tr_lens_tdat_scan[tt]
+        f1.plot(t_tr, pos_tr[:, 0] * 1e3,
                 color='c', alpha=0.5, linewidth=1, zorder=-1)
 
     f1.set_xlabel('t - t0 (days)')
-    f1.set_ylabel(r'$\Delta \alpha^*$ (mas)')
+    if dat_scan_angle is None:
+        f1.set_ylabel(r'$\Delta \alpha^*$ (mas)')
+    else:
+        f1.set_ylabel(r'$\Delta w$ (mas)')
     f1.legend()
     if zoomx is not None:
         f1.set_xlim(zoomx[0], zoomx[1])
@@ -4074,11 +5842,21 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     if residuals:
         f1.get_xaxis().set_visible(False)
         f1.sharex(f2)
-        f2.errorbar(dat_t, dat_x - p_mod_lens_tdat[:,0] * 1e3,
+        if dat_scan_angle is None:
+            x_resid = dat_x - p_mod_lens_tdat[:,0] * 1e3
+        else:
+            x_resid = dat_x - p_mod_lens_tdat_scan[:,0] * 1e3
+        f2.errorbar(dat_t, x_resid,
                     yerr=dat_xe, fmt='k.', alpha=0.2)
 
+        # Input model minus model, in the frame of the data.
         if input_model is not None:
-            f2.plot(t_mod, (p_in_lens_tmod[:, 0] - p_mod_lens_tmod[:,0]) * 1e3, 'g--')
+            if dat_scan_angle is None:
+                f2.plot(t_mod, (p_in_lens_tmod[:, 0] - p_mod_lens_tmod[:, 0]) * 1e3,
+                        'g--')
+            else:
+                f2.plot(dat_t, (p_in_lens_tdat_scan[:, 0]
+                                - p_mod_lens_tdat_scan[:, 0]) * 1e3, 'g--')
 
         f2.axhline(0, linestyle='--', color='r')
         f2.set_xlabel('Time (HJD)')
@@ -4104,49 +5882,73 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     else:
         f1 = plt.gca()
 
-    # Data
-    f1.errorbar(dat_t, dat_y, yerr=dat_ye, fmt='k.', alpha=0.2, label='Data')
-    
-    # Model
-    f1.plot(t_mod, p_mod_lens_tmod[:, 1] * 1e3, 'r-', label='Model')
-    
-    # Input Model
-    if input_model != None:
-        f1.plot(t_mod, p_in_lens_tmod[:, 1] * 1e3, 'g-', label='Input')
+    if use_dat_y:
+        # Data
+        f1.errorbar(dat_t, dat_y, yerr=dat_ye, fmt='k.', alpha=0.2, label='Data')
         
-    # Trace Plots
-    for tt in range(N_traces):
-        pos_tr = p_tr_lens_tmod[tt]
-        f1.plot(t_mod, pos_tr[:, 1] * 1e3,
-                color='c', alpha=0.5, linewidth=1, zorder=-1)
+        # Model
+        if dat_scan_angle is None:
+            f1.plot(t_mod, p_mod_lens_tmod[:, 1] * 1e3, 'r-', label='Model')
+        else:
+            f1.plot(dat_t, p_mod_lens_tdat_scan[:, 1] * 1e3, 'r-', label='Model')
+            
+        # Input Model
+        if input_model != None:
+            if dat_scan_angle is None:
+                f1.plot(t_mod, p_in_lens_tmod[:, 1] * 1e3, 'g-', label='Input')
+            else:
+                f1.plot(dat_t, p_in_lens_tdat_scan[:, 1] * 1e3, 'g-', label='Input')
+            
+        # Trace Plots
+        for tt in range(N_traces):
+            if dat_scan_angle is None:
+                t_tr = t_mod
+                pos_tr = p_tr_lens_tmod[tt]
+            else:
+                t_tr = dat_t
+                pos_tr = p_tr_lens_tdat_scan[tt]
+            f1.plot(t_tr, pos_tr[:, 1] * 1e3,
+                    color='c', alpha=0.5, linewidth=1, zorder=-1)
 
-    f1.set_xlabel('t - t0 (days)')
-    f1.set_ylabel(r'$\Delta \delta$ (mas)')
-    f1.legend()
-    if zoomx is not None:
-        f1.set_xlim(zoomx[0], zoomx[1])
-    if zoomy is not None:
-        f1.set_ylim(zoomy[0], zoomy[1])
-
-    if residuals:
-        f1.get_xaxis().set_visible(False)
-        f1.sharex(f2)
-        f2.errorbar(dat_t,
-                    dat_y - p_mod_lens_tdat[:,1] * 1e3,
-                    yerr=dat_ye, fmt='k.', alpha=0.2)
-
-        if input_model is not None:
-            f2.plot(t_mod, (p_in_lens_tmod[:, 1] - p_mod_lens_tmod[:,1]) * 1e3, 'g--')
-
-        f2.axhline(0, linestyle='--', color='r')
-        f2.set_xlabel('Time (HJD)')
-        f2.set_ylabel('Obs - Mod')
+        f1.set_xlabel('t - t0 (days)')
+        if dat_scan_angle is None:
+            f1.set_ylabel(r'$\Delta \delta$ (mas)')
+        else:
+            f1.set_ylabel(r'$\Delta z$ (mas)')
+        f1.legend()
         if zoomx is not None:
-            f2.set_xlim(zoomx[0], zoomx[1])
+            f1.set_xlim(zoomx[0], zoomx[1])
         if zoomy is not None:
-            f2.set_ylim(zoomy[0], zoomy[1])
-        if zoomy_res is not None:
-            f2.set_ylim(zoomy_res[0], zoomy_res[1])
+            f1.set_ylim(zoomy[0], zoomy[1])
+
+        if residuals:
+            f1.get_xaxis().set_visible(False)
+            f1.sharex(f2)
+            if dat_scan_angle is None:
+                y_resid = dat_y - p_mod_lens_tdat[:,1] * 1e3
+            else:
+                y_resid = dat_y - p_mod_lens_tdat_scan[:,1] * 1e3
+            f2.errorbar(dat_t, y_resid,
+                        yerr=dat_ye, fmt='k.', alpha=0.2)
+
+            # Input model minus model, in the frame of the data.
+            if input_model is not None:
+                if dat_scan_angle is None:
+                    f2.plot(t_mod, (p_in_lens_tmod[:, 1]
+                                    - p_mod_lens_tmod[:, 1]) * 1e3, 'g--')
+                else:
+                    f2.plot(dat_t, (p_in_lens_tdat_scan[:, 1]
+                                    - p_mod_lens_tdat_scan[:, 1]) * 1e3, 'g--')
+
+            f2.axhline(0, linestyle='--', color='r')
+            f2.set_xlabel('Time (HJD)')
+            f2.set_ylabel('Obs - Mod')
+            if zoomx is not None:
+                f2.set_xlim(zoomx[0], zoomx[1])
+            if zoomy is not None:
+                f2.set_ylim(zoomy[0], zoomy[1])
+            if zoomy_res is not None:
+                f2.set_ylim(zoomy_res[0], zoomy_res[1])
 
     #####
     # Remove the unlensed motion (proper motion)
@@ -4157,15 +5959,31 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     # Make the model unlensed points matched to the data.
 
     # Data
-    x_mod_tdat = p_mod_unlens_tdat[:, 0] # arcsec
-    y_mod_tdat = p_mod_unlens_tdat[:, 1]
-    x_no_pm = data['xpos' + str(data_filt_index + 1)] - x_mod_tdat # arcsec
-    y_no_pm = data['ypos' + str(data_filt_index + 1)] - y_mod_tdat
+    if dat_scan_angle is None:
+        x_mod_tdat = p_mod_unlens_tdat[:, 0]
+        y_mod_tdat = p_mod_unlens_tdat[:, 1]
+    else:
+        x_mod_tdat = p_mod_unlens_tdat_scan[:, 0]
+        y_mod_tdat = p_mod_unlens_tdat_scan[:, 1]
+    x_no_pm = dat_x/1e3 - x_mod_tdat
+    y_no_pm = dat_y_for_plot/1e3 - y_mod_tdat
+    if dat_scan_angle is None:
+        x_no_pm_sky, y_no_pm_sky = x_no_pm, y_no_pm
+    else:
+        x_no_pm_sky, y_no_pm_sky = fconv.convert_astrometry_to_scan_frame(
+            x_no_pm, y_no_pm, dat_scan_angle, inverse=True)
 
     # Dense sampled model
-    dp_tmod_unlens = p_mod_lens_tmod - p_mod_unlens_tmod # arcsec
-    x_mod_no_pm = dp_tmod_unlens[:, 0] # arcsec
-    y_mod_no_pm = dp_tmod_unlens[:, 1] # arcsec
+    dp_tmod_unlens = p_mod_lens_tmod - p_mod_unlens_tmod
+    if dat_scan_angle is None:
+        x_mod_no_pm = dp_tmod_unlens[:, 0]
+        y_mod_no_pm = dp_tmod_unlens[:, 1]
+    else:
+        dp_tdat_unlens = p_mod_lens_tdat_scan - p_mod_unlens_tdat_scan
+        x_mod_no_pm = dp_tdat_unlens[:, 0]
+        y_mod_no_pm = dp_tdat_unlens[:, 1]
+    x_mod_no_pm_sky_tmod = dp_tmod_unlens[:, 0]
+    y_mod_no_pm_sky_tmod = dp_tmod_unlens[:, 1]
 
     # Long time sampled model
     dp_tmod_unlens_longtime = p_mod_lens_tlon - p_mod_unlens_tlon # arcsec
@@ -4174,9 +5992,14 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
 
     # Make the dense sampled model for the same plot for INPUT model
     if input_model != None:
-        dp_tmod_unlens_in = p_in_lens_tmod - p_mod_unlens_tmod # arcsec
-        x_mod_no_pm_in = dp_tmod_unlens_in[:, 0] # arcsec
-        y_mod_no_pm_in = dp_tmod_unlens_in[:, 1] # arcsec
+        if dat_scan_angle is None:
+            dp_tmod_unlens_in = p_in_lens_tmod - p_mod_unlens_tmod
+            x_mod_no_pm_in = dp_tmod_unlens_in[:, 0]
+            y_mod_no_pm_in = dp_tmod_unlens_in[:, 1]
+        else:
+            dp_tdat_unlens_in = p_in_lens_tdat_scan - p_in_unlens_tdat_scan
+            x_mod_no_pm_in = dp_tdat_unlens_in[:, 0]
+            y_mod_no_pm_in = dp_tdat_unlens_in[:, 1]
 
     if (x_no_pm.ndim == 2 and x_no_pm.shape[0] == 1):
         x_no_pm = x_no_pm.reshape(len(x_no_pm[0])) # arcsec
@@ -4196,24 +6019,38 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
 
     # Plot data
-    plt.errorbar(dat_t, x_no_pm * 1e3, yerr=dat_xe, 
+    plt.errorbar(dat_t, x_no_pm * 1e3, yerr=dat_xe,
                  fmt='k.', alpha=0.2, label='Data')
 
     # plot model
-    plt.plot(t_mod, x_mod_no_pm * 1e3, 'r-', label='Model')
+    if dat_scan_angle is None:
+        plt.plot(t_mod, x_mod_no_pm * 1e3, 'r-', label='Model')
+    else:
+        plt.plot(dat_t, x_mod_no_pm * 1e3, 'r-', label='Model')
 
     # Trace models
     for tt in range(N_traces):
-        pos_no_pm_tr = p_tr_lens_tmod[tt] - p_mod_unlens_tmod # arcsec
-        plt.plot(t_mod, pos_no_pm_tr[:, 0] * 1e3,
+        if dat_scan_angle is None:
+            pos_no_pm_tr = p_tr_lens_tmod[tt] - p_mod_unlens_tmod
+            plt.plot(t_mod, pos_no_pm_tr[:, 0] * 1e3,
+                color='c', alpha=0.5, linewidth=1, zorder=-1)
+        else:
+            pos_no_pm_tr = p_tr_lens_tdat_scan[tt] - p_mod_unlens_tdat_scan
+            plt.plot(dat_t, pos_no_pm_tr[:, 0] * 1e3,
                 color='c', alpha=0.5, linewidth=1, zorder=-1)
 
     # Input model
     if input_model != None:
-        plt.plot(t_mod, x_mod_no_pm_in * 1e3, 'g-', label='Input')
+        if dat_scan_angle is None:
+            plt.plot(t_mod, x_mod_no_pm_in * 1e3, 'g-', label='Input')
+        else:
+            plt.plot(dat_t, x_mod_no_pm_in * 1e3, 'g-', label='Input')
         
     plt.xlabel('t - t0 (days)')
-    plt.ylabel(r'$\Delta \alpha^*$ - $\Delta \alpha^*_{unlensed}$ (mas)')
+    if dat_scan_angle is None:
+        plt.ylabel(r'$\Delta \alpha^*$ - $\Delta \alpha^*_{unlensed}$ (mas)')
+    else:
+        plt.ylabel(r'$\Delta w$ - $\Delta w_{unlensed}$ (mas)')
     plt.legend()
     if zoomx is not None:
         plt.xlim(zoomx[0], zoomx[1])
@@ -4228,22 +6065,37 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
 
     # Data
     plt.errorbar(dat_t, y_no_pm * 1e3,
-                 yerr=dat_ye, fmt='k.', alpha=0.2, label='Data')
+                 yerr=dat_ye if use_dat_y else None,
+                 fmt='k.', alpha=0.2, label=data_label)
     # Model
-    plt.plot(t_mod, y_mod_no_pm * 1e3, 'r-', label='Model')
+    if dat_scan_angle is None:
+        plt.plot(t_mod, y_mod_no_pm * 1e3, 'r-', label='Model')
+    else:
+        plt.plot(dat_t, y_mod_no_pm * 1e3, 'r-', label='Model')
 
     # Trace models
     for tt in range(N_traces):
-        pos_no_pm_tr = p_tr_lens_tmod[tt] - p_mod_unlens_tmod # arcsec
-        plt.plot(t_mod, pos_no_pm_tr[:, 1] * 1e3,
+        if dat_scan_angle is None:
+            pos_no_pm_tr = p_tr_lens_tmod[tt] - p_mod_unlens_tmod
+            plt.plot(t_mod, pos_no_pm_tr[:, 1] * 1e3,
+                color='c', alpha=0.5, linewidth=1, zorder=-1)
+        else:
+            pos_no_pm_tr = p_tr_lens_tdat_scan[tt] - p_mod_unlens_tdat_scan
+            plt.plot(dat_t, pos_no_pm_tr[:, 1] * 1e3,
                 color='c', alpha=0.5, linewidth=1, zorder=-1)
 
     # Input model
     if input_model != None:
-        plt.plot(t_mod, y_mod_no_pm_in * 1e3, 'g-', label='Input')
+        if dat_scan_angle is None:
+            plt.plot(t_mod, y_mod_no_pm_in * 1e3, 'g-', label='Input')
+        else:
+            plt.plot(dat_t, y_mod_no_pm_in * 1e3, 'g-', label='Input')
         
     plt.xlabel('t - t0 (days)')
-    plt.ylabel(r'$\Delta \delta$ - $\Delta \delta_{unlensed}$ (mas)')
+    if dat_scan_angle is None:
+        plt.ylabel(r'$\Delta \delta$ - $\Delta \delta_{unlensed}$ (mas)')
+    else:
+        plt.ylabel(r'$\Delta z$ - $\Delta z_{unlensed}$ (mas)')
     plt.legend()
     if zoomx is not None:
         plt.xlim(zoomx[0], zoomx[1])
@@ -4257,13 +6109,19 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
 
     # Data
-    plt.scatter(x_no_pm * 1e3, y_no_pm * 1e3, c=dat_t,
+    plt.scatter(x_no_pm_sky * 1e3, y_no_pm_sky * 1e3, c=dat_t,
                 cmap=cmap, norm=norm, s=5, alpha=0.2)
-    plt.errorbar(x_no_pm * 1e3, y_no_pm * 1e3,
-                 xerr=dat_xe, yerr=dat_ye,
-                 fmt='none', ecolor=smap.to_rgba(dat_t), alpha=0.2)
+    if dat_scan_angle is None:
+        plt.errorbar(x_no_pm_sky * 1e3, y_no_pm_sky * 1e3,
+                     xerr=dat_xe, yerr=dat_ye,
+                     fmt='none', ecolor=smap.to_rgba(dat_t), alpha=0.2)
+    else:
+        plot_scan_error_segments(plt.gca(), x_no_pm_sky * 1e3,
+                                 y_no_pm_sky * 1e3, dat_xe,
+                                 dat_ye if use_dat_y else None,
+                                 colors=smap.to_rgba(dat_t))
     # Model
-    plt.scatter(x_mod_no_pm * 1e3, y_mod_no_pm * 1e3, c=t_mod, cmap=cmap,
+    plt.scatter(x_mod_no_pm_sky_tmod * 1e3, y_mod_no_pm_sky_tmod * 1e3, c=t_mod, cmap=cmap,
                 norm=norm, zorder=10)
 
     # Trace models
@@ -4289,9 +6147,13 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
 
     # Data
-    plt.errorbar(dat_x, dat_y,
-                 xerr=dat_xe, yerr=dat_ye,
-                 fmt='k.', alpha=0.2, label='Data')
+    if dat_scan_angle is None:
+        plt.errorbar(dat_x, dat_y, xerr=dat_xe, yerr=dat_ye,
+                     fmt='k.', alpha=0.2, label='Data')
+    else:
+        plt.plot(dat_ra, dat_dec, 'k.', label=data_label)
+        plot_scan_error_segments(plt.gca(), dat_ra, dat_dec, dat_xe,
+                                 dat_ye if use_dat_y else None)
 
     # Model
     plt.plot(p_mod_lens_tlon[:, 0] * 1e3, p_mod_lens_tlon[:, 1] * 1e3, 'r-', label='Model')
@@ -4344,8 +6206,9 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
 
     # Data
-    plt.errorbar(dat_t, y_no_pm * 1e3,
-                 yerr=dat_ye, fmt='k.', alpha=0.2, label='Data')
+    plt.errorbar(dat_t, y_no_pm_sky * 1e3,
+                 yerr=dat_ye if use_dat_y else None,
+                 fmt='k.', alpha=0.2, label=data_label)
     
     # Model
     plt.plot(t_long, y_mod_no_pm_longtime * 1e3, 'r-', label='Model')
@@ -4364,6 +6227,14 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     if zoomy is not None:
         plt.ylim(zoomy[0], zoomy[1])
 
+    if dat_scan_angle is None:
+        pass
+    else:
+        plt.close(fig_list[7])
+        plt.close(fig_list[8])
+        fig_list[7] = None
+        fig_list[8] = None
+
     # Astrometry on sky, proper motion removed, in Color-time
     # Prep some colorbar stuff
     cmap = plt.cm.viridis
@@ -4378,11 +6249,17 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.clf()
 
     # Data
-    plt.scatter(x_no_pm * 1e3, y_no_pm * 1e3, c=dat_t,
+    plt.scatter(x_no_pm_sky * 1e3, y_no_pm_sky * 1e3, c=dat_t,
                 cmap=cmap, norm=norm, s=5, alpha=0.2)
-    plt.errorbar(x_no_pm * 1e3, y_no_pm * 1e3,
-                 xerr=dat_xe, yerr=dat_ye,
-                 fmt='none', ecolor=smap.to_rgba(dat_t), alpha=0.2)
+    if dat_scan_angle is None:
+        plt.errorbar(x_no_pm_sky * 1e3, y_no_pm_sky * 1e3,
+                     xerr=dat_xe, yerr=dat_ye,
+                     fmt='none', ecolor=smap.to_rgba(dat_t), alpha=0.2)
+    else:
+        plot_scan_error_segments(plt.gca(), x_no_pm_sky * 1e3,
+                                 y_no_pm_sky * 1e3, dat_xe,
+                                 dat_ye if use_dat_y else None,
+                                 colors=smap.to_rgba(dat_t))
     plt.colorbar()
 
     # model
@@ -4400,8 +6277,157 @@ def plot_astrometry(data, model, input_model=None, dense_time=True,
     plt.xlabel(r'$\Delta \alpha^*$ (mas) - $\Delta \alpha^*_{unlensed}$')
     plt.ylabel(r'$\Delta \delta$ (mas) - $\Delta \delta_{unlensed}$')
 
+    #####
+    # Proper motion subtracted, parallax kept (and lensing kept).
+    # Unlike the "remove_pm" / unlensed-subtracted panels above (which remove
+    # PM + parallax), subtract only the no-parallax unlensed trajectory.
+    #####
+    p_linear_tdat = model.get_astrometry_unlensed_noparallax(dat_t, filt_idx=filt_index)
+    if dat_scan_angle is None:
+        x_keep_par = data['xpos' + str(data_filt_index + 1)] - p_linear_tdat[:, 0]
+        y_keep_par = data['ypos' + str(data_filt_index + 1)] - p_linear_tdat[:, 1]
+    else:
+        p_linear_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+            p_linear_tdat[:, 0], p_linear_tdat[:, 1], dat_scan_angle)).T
+        x_keep_par = data['xpos' + str(data_filt_index + 1)] - p_linear_tdat_scan[:, 0]
+        if use_dat_y:
+            y_keep_par = data['ypos' + str(data_filt_index + 1)] - p_linear_tdat_scan[:, 1]
+        else:
+            y_keep_par = np.full_like(x_keep_par, np.nan)
+
+    if (x_keep_par.ndim == 2 and x_keep_par.shape[0] == 1):
+        x_keep_par = x_keep_par.reshape(len(x_keep_par[0]))
+        y_keep_par = y_keep_par.reshape(len(y_keep_par[0]))
+
+    if dat_scan_angle is None:
+        p_mod_keep_par_tmod = model.get_astrometry_pm_removed(t_mod, filt_idx=filt_index)
+        p_mod_keep_par_tdat_scan = None
+    else:
+        p_mod_keep_par_tmod = None
+        p_mod_keep_par_tdat = model.get_astrometry_pm_removed(dat_t, filt_idx=filt_index)
+        p_mod_keep_par_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+            p_mod_keep_par_tdat[:, 0], p_mod_keep_par_tdat[:, 1], dat_scan_angle)).T
+    if input_model is not None:
+        if dat_scan_angle is None:
+            p_in_keep_par_tmod = input_model.get_astrometry_pm_removed(t_mod, filt_idx=filt_index)
+            p_in_keep_par_tdat_scan = None
+        else:
+            p_in_keep_par_tmod = None
+            p_in_keep_par_tdat = input_model.get_astrometry_pm_removed(dat_t, filt_idx=filt_index)
+            p_in_keep_par_tdat_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+                p_in_keep_par_tdat[:, 0], p_in_keep_par_tdat[:, 1], dat_scan_angle)).T
+
+    p_tr_keep_par_tmod = []
+    p_tr_keep_par_tdat_scan = []
+    for tt in range(N_traces):
+        if dat_scan_angle is None:
+            trace_keep_par_tmod = trace_models[tt].get_astrometry_pm_removed(t_mod, filt_idx=filt_index)
+            p_tr_keep_par_tmod.append(trace_keep_par_tmod)
+            p_tr_keep_par_tdat_scan.append(None)
+        else:
+            p_tr_keep_par_tmod.append(None)
+            trace_keep_par_tdat = trace_models[tt].get_astrometry_pm_removed(dat_t, filt_idx=filt_index)
+            p_tr_keep_par_tdat_scan.append(np.array(fconv.convert_astrometry_to_scan_frame(
+                trace_keep_par_tdat[:, 0], trace_keep_par_tdat[:, 1], dat_scan_angle)).T)
+
+    # AST FIG 11: RA vs time -- PM removed, parallax kept
+    plt.close(n_phot_sets + 11)
+    fig = plt.figure(n_phot_sets + 11, figsize=(10, 10))  # PLOT 11
+    fig_list.append(fig)
+    plt.clf()
+
+    plt.errorbar(dat_t, x_keep_par * 1e3,
+                 yerr=dat_xe, fmt='k.', label='Data')
+    if dat_scan_angle is None:
+        plt.plot(t_mod, p_mod_keep_par_tmod[:, 0] * 1e3, 'r-', label='Model')
+    else:
+        plt.plot(dat_t, p_mod_keep_par_tdat_scan[:, 0] * 1e3, 'r-', label='Model')
+
+    for tt in range(N_traces):
+        if dat_scan_angle is None:
+            plt.plot(t_mod, p_tr_keep_par_tmod[tt][:, 0] * 1e3,
+                     color='c', alpha=0.5, linewidth=1, zorder=-1)
+        else:
+            plt.plot(dat_t, p_tr_keep_par_tdat_scan[tt][:, 0] * 1e3,
+                     color='c', alpha=0.5, linewidth=1, zorder=-1)
+
+    if input_model is not None:
+        if dat_scan_angle is None:
+            plt.plot(t_mod, p_in_keep_par_tmod[:, 0] * 1e3, 'g-', label='Input')
+        else:
+            plt.plot(dat_t, p_in_keep_par_tdat_scan[:, 0] * 1e3, 'g-', label='Input')
+
+    plt.xlabel('t - t0 (days)')
+    if dat_scan_angle is None:
+        plt.ylabel(r'$\Delta \alpha^*$ - linear PM (mas)')
+    else:
+        plt.ylabel(r'$\Delta w$ - linear PM (mas)')
+    plt.legend()
+
+    # AST FIG 12: Dec vs time -- PM removed, parallax kept
+    plt.close(n_phot_sets + 12)
+    fig = plt.figure(n_phot_sets + 12, figsize=(10, 10))  # PLOT 12
+    fig_list.append(fig)
+    plt.clf()
+
+    if use_dat_y:
+        plt.errorbar(dat_t, y_keep_par * 1e3,
+                     yerr=dat_ye, fmt='k.', label='Data')
+    if dat_scan_angle is None:
+        plt.plot(t_mod, p_mod_keep_par_tmod[:, 1] * 1e3, 'r-', label='Model')
+    else:
+        plt.plot(dat_t, p_mod_keep_par_tdat_scan[:, 1] * 1e3, 'r-', label='Model')
+
+    for tt in range(N_traces):
+        if dat_scan_angle is None:
+            plt.plot(t_mod, p_tr_keep_par_tmod[tt][:, 1] * 1e3,
+                     color='c', alpha=0.5, linewidth=1, zorder=-1)
+        else:
+            plt.plot(dat_t, p_tr_keep_par_tdat_scan[tt][:, 1] * 1e3,
+                     color='c', alpha=0.5, linewidth=1, zorder=-1)
+
+    if input_model is not None:
+        if dat_scan_angle is None:
+            plt.plot(t_mod, p_in_keep_par_tmod[:, 1] * 1e3, 'g-', label='Input')
+        else:
+            plt.plot(dat_t, p_in_keep_par_tdat_scan[:, 1] * 1e3, 'g-', label='Input')
+
+    plt.xlabel('t - t0 (days)')
+    if dat_scan_angle is None:
+        plt.ylabel(r'$\Delta \delta$ - linear PM (mas)')
+    else:
+        plt.ylabel(r'$\Delta z$ - linear PM (mas)')
+    plt.legend()
+
     return fig_list
 
+
+
+def _scan_frame_to_sky(along_scan, across_scan, scan_angle):
+    angle = np.deg2rad(scan_angle)
+    return (along_scan * np.sin(angle) - across_scan * np.cos(angle),
+            along_scan * np.cos(angle) + across_scan * np.sin(angle))
+
+
+def _plot_scan_error_segments(ax, x, y, al_err, scan_angle, ac_err=None,
+                              colors='k'):
+    angle = np.deg2rad(scan_angle)
+    al_vectors = np.column_stack((np.sin(angle), np.cos(angle)))
+    ac_vectors = np.column_stack((-np.cos(angle), np.sin(angle)))
+    color_array = np.asarray(colors)
+
+    for tt in range(len(x)):
+        if isinstance(colors, str) or color_array.ndim == 1:
+            color = colors
+        else:
+            color = color_array[tt]
+        for errors, vectors in ((al_err, al_vectors), (ac_err, ac_vectors)):
+            if errors is None:
+                continue
+            dx = errors[tt] * vectors[tt, 0]
+            dy = errors[tt] * vectors[tt, 1]
+            ax.plot([x[tt] - dx, x[tt] + dx],
+                    [y[tt] - dy, y[tt] + dy], color=color)
 
 
 def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
@@ -4453,6 +6479,10 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     p_mod_lens_tmod = []
     p_mod_unlens_tdat = []
     p_mod_unlens_tmod = []
+    scan_angles = []
+    p_dat_scan = []
+    p_mod_lens_tdat_scan = []
+    p_mod_unlens_tdat_scan = []
     p_mod_pm_tdat = []
     p_mod_pm_tmod = []
 
@@ -4461,24 +6491,71 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
         dd = str(ff_dat)
 
         # Data
-        t_dat.append( np.array(data['t_ast' + dd]) )    
-        p_dat.append(  np.array([data['xpos' + dd],     data['ypos' + dd]]).T * 1e3 )    # mas
-        pe_dat.append( np.array([data['xpos_err' + dd], data['ypos_err' + dd]]).T * 1e3 )    # mas
+        t_dat_i = np.asarray(data['t_ast' + dd])
+        t_dat.append(t_dat_i)
+        x_dat = np.asarray(data['xpos' + dd]) * 1e3
+        x_err = np.asarray(data['xpos_err' + dd]) * 1e3
+        y_values = data.get('ypos' + dd)
+        y_errors = data.get('ypos_err' + dd)
+        scan_angle = data.get('scan_angle' + dd)
+        if scan_angle is None:
+            scan_angles.append(None)
+            y_dat = np.asarray(y_values) * 1e3
+            y_err = np.asarray(y_errors) * 1e3
+            p_dat.append(np.column_stack((x_dat, y_dat)))
+            pe_dat.append(np.column_stack((x_err, y_err)))
+            p_dat_scan.append(None)
+            p_mod_lens_tdat_scan.append(None)
+            p_mod_unlens_tdat_scan.append(None)
+        else:
+            scan_angle = np.asarray(scan_angle)
+            scan_angles.append(scan_angle)
+            if y_values is None:
+                y_dat = None
+                y_err = None
+            else:
+                y_dat = np.asarray(y_values) * 1e3
+                y_err = np.asarray(y_errors) * 1e3
+            pe_dat.append((x_err, y_err))
+            p_dat_scan.append((x_dat, y_dat))
+            p_dat.append(None)
 
         # Model lensed astrometry
         p_mod_lens_tdat.append( model.get_astrometry(t_dat[ff], filt_idx=ff_mod) * 1e3 )    # mas
         p_mod_lens_tmod.append( model.get_astrometry(t_mod, filt_idx=ff_mod) * 1e3 )    # mas
 
         # Model unlensed astrometry
-        if str(model.__class__).startswith('BS'):
-            # Binary sources have filter dependent unlensed astrometry.
-            p_mod_unlens_tdat.append( model.get_astrometry_unlensed(t_dat[ff], filt_idx=ff_mod) * 1e3 )
-            p_mod_unlens_tmod.append( model.get_astrometry_unlensed(t_mod, filt_idx=ff_mod) * 1e3 )
-        else:
-            p_mod_unlens_tdat.append( model.get_astrometry_unlensed(t_dat[ff]) * 1e3 )
-            p_mod_unlens_tmod.append( model.get_astrometry_unlensed(t_mod) * 1e3 )
+        p_mod_unlens_tdat.append(
+            model.get_astrometry_unlensed(t_dat[ff], filt_idx=ff_mod) * 1e3
+        )
+        p_mod_unlens_tmod.append(
+            model.get_astrometry_unlensed(t_mod, filt_idx=ff_mod) * 1e3
+        )
 
-            
+        if scan_angle is None:
+            p_mod_lens_tdat_scan.append(None)
+            p_mod_unlens_tdat_scan.append(None)
+        else:
+            model_lens_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+                p_mod_lens_tdat[ff][:, 0], p_mod_lens_tdat[ff][:, 1],
+                scan_angle)).T
+            model_unlens_scan = np.array(fconv.convert_astrometry_to_scan_frame(
+                p_mod_unlens_tdat[ff][:, 0], p_mod_unlens_tdat[ff][:, 1],
+                scan_angle)).T
+            if y_dat is None:
+                y_dat = model_lens_scan[:, 1]
+                p_dat_scan[-1] = (x_dat, y_dat)
+            p_dat[-1] = np.column_stack(_scan_frame_to_sky(
+                x_dat, y_dat, scan_angle))
+            p_mod_lens_tdat_scan.append(model_lens_scan)
+            p_mod_unlens_tdat_scan.append(model_unlens_scan)
+
+    if any(scan_angle is not None for scan_angle in scan_angles):
+        warnings.warn(
+            'Scan-angle datasets are shown in the sky-coordinate plots but '
+            'omitted from the multi-filter versus-time plots.',
+            UserWarning, stacklevel=2)
+
     # Setup colors for each astrometry filter.
     norm = plt.Normalize()
     # colors = plt.cm.jet(np.linspace(0, 1, fitter.n_ast_sets))
@@ -4497,10 +6574,18 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     ax = fig.gca()
     for ff in range(fitter.n_ast_sets):
         # Data
-        ax.errorbar(p_dat[ff][:, 0], p_dat[ff][:, 1],
-                     xerr=pe_dat[ff][:, 0], yerr=pe_dat[ff][:, 1],
-                     color=colors[ff], marker=markers[ff], ls='none',
-                     label=f'Data {ff+1}')
+        if scan_angles[ff] is None:
+            ax.errorbar(p_dat[ff][:, 0], p_dat[ff][:, 1],
+                         xerr=pe_dat[ff][:, 0], yerr=pe_dat[ff][:, 1],
+                         color=colors[ff], marker=markers[ff], ls='none',
+                         label=f'Data {ff+1}')
+        else:
+            ax.plot(p_dat[ff][:, 0], p_dat[ff][:, 1], color=colors[ff],
+                    marker=markers[ff], ls='none', label=f'Data {ff+1}')
+            al_err, ac_err = pe_dat[ff]
+            _plot_scan_error_segments(
+                ax, p_dat[ff][:, 0], p_dat[ff][:, 1], al_err,
+                scan_angles[ff], ac_err=ac_err, colors=colors[ff])
 
         # Model - usually from fitter
         ax.plot(p_mod_lens_tmod[ff][:, 0], p_mod_lens_tmod[ff][:, 1],
@@ -4523,20 +6608,19 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     f2 = fig.add_axes([0.15, 0.1, 0.8, 0.2])
 
     for ff in range(fitter.n_ast_sets):
-        # Data
-        f1.errorbar(t_dat[ff], p_dat[ff][:, 0], yerr=pe_dat[ff][:, 0],
-                    linestyle='none', marker=markers[ff], color=colors[ff],
-                    label=f'Data {ff+1}')
-    
-        # Model
-        f1.plot(t_mod, p_mod_lens_tmod[ff][:, 0],
-                linestyle='-', marker=None, color=colors[ff],
-                label=f'Model {ff+1}')
-
-        # Residuals
-        f2.errorbar(t_dat[ff], p_dat[ff][:, 0] - p_mod_lens_tdat[ff][:,0],
-                    yerr=pe_dat[ff][:, 0],
-                    linestyle='none', marker=markers[ff], color=colors[ff])
+        if scan_angles[ff] is not None:
+            continue
+        data_x = p_dat[ff][:, 0]
+        err_x = pe_dat[ff][:, 0]
+        model_x = p_mod_lens_tdat[ff][:, 0]
+        model_x_dense = p_mod_lens_tmod[ff][:, 0]
+        f1.errorbar(t_dat[ff], data_x, yerr=err_x,
+                linestyle='none', marker=markers[ff], color=colors[ff],
+                label=f'Data {ff+1}')
+        f1.plot(t_mod, model_x_dense, linestyle='-', marker=None,
+            color=colors[ff], label=f'Model {ff+1}')
+        f2.errorbar(t_dat[ff], data_x - model_x, yerr=err_x,
+                linestyle='none', marker=markers[ff], color=colors[ff])
         
     
     f1.set_xlabel('t - t0 (days)')
@@ -4555,20 +6639,19 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     f2 = fig.add_axes([0.15, 0.1, 0.8, 0.2])
 
     for ff in range(fitter.n_ast_sets):
-        # Data
-        f1.errorbar(t_dat[ff], p_dat[ff][:, 1], yerr=pe_dat[ff][:, 1],
-                    linestyle='none', marker=markers[ff], color=colors[ff],
-                    label=f'Data {ff+1}')
-    
-        # Model
-        f1.plot(t_mod, p_mod_lens_tmod[ff][:, 1],
-                    linestyle='-', marker=None, color=colors[ff],
-                    label=f'Model {ff+1}')
-
-        # Residuals
-        f2.errorbar(t_dat[ff], p_dat[ff][:, 1] - p_mod_lens_tdat[ff][:,1],
-                    yerr=pe_dat[ff][:, 1],
-                    linestyle='none', marker=markers[ff], color=colors[ff])
+        if scan_angles[ff] is not None:
+            continue
+        data_y = p_dat[ff][:, 1]
+        err_y = pe_dat[ff][:, 1]
+        model_y = p_mod_lens_tdat[ff][:, 1]
+        model_y_dense = p_mod_lens_tmod[ff][:, 1]
+        f1.errorbar(t_dat[ff], data_y, yerr=err_y,
+                linestyle='none', marker=markers[ff], color=colors[ff],
+                label=f'Data {ff+1}')
+        f1.plot(t_mod, model_y_dense, linestyle='-', marker=None,
+            color=colors[ff], label=f'Model {ff+1}')
+        f2.errorbar(t_dat[ff], data_y - model_y, yerr=err_y,
+                linestyle='none', marker=markers[ff], color=colors[ff])
             
         
     f1.set_xlabel('t - t0 (days)')
@@ -4593,16 +6676,16 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     ax = fig.gca()
 
     for ff in range(fitter.n_ast_sets):
-        # Plot data
-        ax.errorbar(t_dat[ff], p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0],
-                     yerr=pe_dat[ff][:, 0],
-                     linestyle='none', marker=markers[ff], color=colors[ff],
-                     label=f'Data {ff+1}')
-
-        # plot model
-        ax.plot(t_mod, p_mod_lens_tmod[ff][:, 0] - p_mod_unlens_tmod[ff][:, 0],
-                 linestyle='-', marker=None, color=colors[ff],
-                 label=f'Model {ff+1}')
+        if scan_angles[ff] is not None:
+            continue
+        data_x = p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0]
+        err_x = pe_dat[ff][:, 0]
+        model_x = p_mod_lens_tmod[ff][:, 0] - p_mod_unlens_tmod[ff][:, 0]
+        ax.errorbar(t_dat[ff], data_x, yerr=err_x,
+                    linestyle='none', marker=markers[ff], color=colors[ff],
+                    label=f'Data {ff+1}')
+        ax.plot(t_mod, model_x, linestyle='-', marker=None,
+                color=colors[ff], label=f'Model {ff+1}')
 
     ax.set_xlabel('t - t0 (days)')
     ax.set_ylabel(r'$\Delta \alpha^*$ - $\Delta \alpha^*_{unlensed}$ (mas)')
@@ -4613,16 +6696,16 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     ax = fig.gca()
 
     for ff in range(fitter.n_ast_sets):
-        # Plot data
-        ax.errorbar(t_dat[ff], p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1],
-                     yerr=pe_dat[ff][:, 1],
-                     linestyle='none', marker=markers[ff], color=colors[ff],
-                     label=f'Data {ff+1}')
-
-        # plot model
-        ax.plot(t_mod, p_mod_lens_tmod[ff][:, 1] - p_mod_unlens_tmod[ff][:, 1],
-                 linestyle='-', marker=None, color=colors[ff],
-                 label=f'Model {ff+1}')
+        if scan_angles[ff] is not None:
+            continue
+        data_y = p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1]
+        err_y = pe_dat[ff][:, 1]
+        model_y = p_mod_lens_tmod[ff][:, 1] - p_mod_unlens_tmod[ff][:, 1]
+        ax.errorbar(t_dat[ff], data_y, yerr=err_y,
+                    linestyle='none', marker=markers[ff], color=colors[ff],
+                    label=f'Data {ff+1}')
+        ax.plot(t_mod, model_y, linestyle='-', marker=None,
+                color=colors[ff], label=f'Model {ff+1}')
 
     ax.set_xlabel('t - t0 (days)')
     ax.set_ylabel(r'$\Delta \delta$ - $\Delta \delta_{unlensed}$ (mas)')
@@ -4641,15 +6724,21 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
         smap.set_array([])
                 
         # Data
-        cc = ax.scatter(p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0],
-                   p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1],
+        data_x = p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0]
+        data_y = p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1]
+        cc = ax.scatter(data_x, data_y,
                    c=t_dat[ff], marker=markers[ff],
                    cmap=cmap, norm=norm, s=50,
                      label=f'Data {ff+1}')
-        ax.errorbar(p_dat[ff][:, 0] - p_mod_unlens_tdat[ff][:, 0],
-                     p_dat[ff][:, 1] - p_mod_unlens_tdat[ff][:, 1],
-                     xerr=pe_dat[ff][:, 0], yerr=pe_dat[ff][:, 1],
-                     fmt='none', ecolor=smap.to_rgba(t_dat[ff]), alpha=alphas[ff])
+        if scan_angles[ff] is None:
+            ax.errorbar(data_x, data_y, xerr=pe_dat[ff][:, 0],
+                        yerr=pe_dat[ff][:, 1], fmt='none',
+                        ecolor=smap.to_rgba(t_dat[ff]), alpha=alphas[ff])
+        else:
+            al_err, ac_err = pe_dat[ff]
+            _plot_scan_error_segments(
+                ax, data_x, data_y, al_err, scan_angles[ff], ac_err=ac_err,
+                colors=smap.to_rgba(t_dat[ff]))
         
         # Model
         points = np.array([p_mod_lens_tmod[ff][:, 0] - p_mod_unlens_tmod[ff][:, 0],
@@ -4675,195 +6764,223 @@ def plot_astrometry_multi_filt(data, model, fitter, long_time=False):
     return fig_list
 
 def plot_astrometry_on_sky(data, model, data_filt_index=0):
-    #### Get the data out.
-    dat_x = data['xpos' + str(data_filt_index + 1)] * 1e3
-    dat_y = data['ypos' + str(data_filt_index + 1)] * 1e3
-    dat_xe = data['xpos_err' + str(data_filt_index + 1)] * 1e3
-    dat_ye = data['ypos_err' + str(data_filt_index + 1)] * 1e3
-    dat_t = data['t_ast' + str(data_filt_index + 1)]
+    suff = str(data_filt_index + 1)
+    dat_t = data['t_ast' + suff]
+    dat_x = data['xpos' + suff] * 1e3
+    dat_xe = data['xpos_err' + suff] * 1e3
+    dat_y_raw = data.get('ypos' + suff)
+    dat_ye_raw = data.get('ypos_err' + suff)
+    scan_angle = data.get('scan_angle' + suff)
 
-    if (dat_xe.ndim == 2 and dat_xe.shape[0] == 1):
+    if (np.ndim(dat_xe) == 2 and dat_xe.shape[0] == 1):
         dat_t = dat_t.reshape(len(dat_t[0]))
         dat_x = dat_x.reshape(len(dat_x[0]))
-        dat_y = dat_y.reshape(len(dat_y[0]))
         dat_xe = dat_xe.reshape(len(dat_xe[0]))
-        dat_ye = dat_ye.reshape(len(dat_ye[0]))
+        if dat_y_raw is not None:
+            dat_y_raw = dat_y_raw.reshape(len(dat_y_raw[0]))
+            dat_ye_raw = dat_ye_raw.reshape(len(dat_ye_raw[0]))
 
     t_mod = np.arange(dat_t.min() - 300.0, dat_t.max() + 300.0, 5.0)
-
     lens_in = model.get_lens_astrometry(t_mod)
     pos_out = model.get_astrometry(t_mod, filt_idx=data_filt_index)
-    # pos_in
-    if str(model.__class__).startswith('BS'):
-        # Binary sources have filter dependent unlensed astrometry.
-        pos_in = model.get_astrometry_unlensed(dat_t, filt_idx=data_filt_index)
-    else:
-        pos_in = model.get_astrometry_unlensed(dat_t)
+    pos_in = model.get_astrometry_unlensed(t_mod, filt_idx=data_filt_index)
 
     plt.close(1)
     fig = plt.figure(1, figsize=(16, 4))
     plt.subplots_adjust(wspace=0.5, top=0.90)
-    ast_colors = ['maroon', 'navy', 'purple', 'steelblue']
+    ax_x = fig.add_subplot(131)
+    ax_y = fig.add_subplot(132)
+    ax_sky = fig.add_subplot(133)
 
-    # Plot the data: RA vs. time
-    plt.subplot(131)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        plt.errorbar(data['t_ast'+suff], data['xpos'+suff]*1e3,
-                     yerr=data['xpos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none',
-                     label=data['ast_data'][ii])
+    if scan_angle is None:
+        dat_y = dat_y_raw * 1e3
+        dat_ye = dat_ye_raw * 1e3
+        ax_x.errorbar(dat_t, dat_x, yerr=dat_xe, marker='.', color='maroon',
+                      ls='none', label=data['ast_data'][data_filt_index])
+        ax_x.plot(t_mod, pos_out[:, 0] * 1e3, 'r-', label='Src-Lensed')
+        ax_x.plot(t_mod, pos_in[:, 0] * 1e3, 'r--', label='Src-Unlensed')
+        ax_x.plot(t_mod, lens_in[:, 0] * 1e3, 'k-.', label='Lens')
 
-    plt.plot(t_mod, pos_out[:, 0]*1e3, 'r-', label='Src-Lensed')
-    plt.plot(t_mod, pos_in[:, 0]*1e3, 'r--', label='Src-Unlensed')
-    plt.plot(t_mod, lens_in[:, 0]*1e3, 'k-.', label='Lens')
+        ax_y.errorbar(dat_t, dat_y, yerr=dat_ye, marker='.', color='maroon',
+                      ls='none')
+        ax_y.plot(t_mod, pos_out[:, 1] * 1e3, 'r-')
+        ax_y.plot(t_mod, pos_in[:, 1] * 1e3, 'r--')
+        ax_y.plot(t_mod, lens_in[:, 1] * 1e3, 'k-.')
+        ax_sky.errorbar(dat_x, dat_y, xerr=dat_xe, yerr=dat_ye,
+                        marker='.', color='maroon', ls='none')
+    else:
+        pos_lens_dat = model.get_astrometry(dat_t, filt_idx=data_filt_index)
+        pos_unlens_dat = model.get_astrometry_unlensed(
+            dat_t, filt_idx=data_filt_index)
+        lens_dat = model.get_lens_astrometry(dat_t)
+        model_w, model_z = fconv.convert_astrometry_to_scan_frame(
+            pos_lens_dat[:, 0] * 1e3, pos_lens_dat[:, 1] * 1e3, scan_angle)
+        unlens_w, unlens_z = fconv.convert_astrometry_to_scan_frame(
+            pos_unlens_dat[:, 0] * 1e3, pos_unlens_dat[:, 1] * 1e3, scan_angle)
+        lens_w, lens_z = fconv.convert_astrometry_to_scan_frame(
+            lens_dat[:, 0] * 1e3, lens_dat[:, 1] * 1e3, scan_angle)
 
-    plt.xlabel('Time (MJD)')
-    plt.ylabel(r'$\Delta \alpha$ (mas)')
-    # plt.ylim(228, 233)
+        ax_x.errorbar(dat_t, dat_x, yerr=dat_xe, marker='.', color='maroon',
+                      ls='none', label=data['ast_data'][data_filt_index])
+        ax_x.plot(dat_t, model_w, 'r-', label='Src-Lensed')
+        ax_x.plot(dat_t, unlens_w, 'r--', label='Src-Unlensed')
+        ax_x.plot(dat_t, lens_w, 'k-.', label='Lens')
 
+        if dat_y_raw is not None:
+            dat_y = dat_y_raw * 1e3
+            dat_ye = dat_ye_raw * 1e3
+            sky_y = dat_y
+            ax_y.errorbar(dat_t, dat_y, yerr=dat_ye, marker='.',
+                          color='maroon', ls='none')
+            ax_y.plot(dat_t, model_z, 'r-')
+            ax_y.plot(dat_t, unlens_z, 'r--')
+            ax_y.plot(dat_t, lens_z, 'k-.')
+        else:
+            sky_y = model_z
+            ax_y.set_visible(False)
+
+        sky_ra, sky_dec = _scan_frame_to_sky(dat_x, sky_y, scan_angle)
+        ax_sky.plot(sky_ra, sky_dec, marker='.', color='maroon', ls='none')
+        _plot_scan_error_segments(
+            ax_sky, sky_ra, sky_dec, dat_xe, scan_angle,
+            ac_err=(dat_ye if dat_y_raw is not None else None))
+
+    ax_sky.plot(pos_out[:, 0] * 1e3, pos_out[:, 1] * 1e3, 'r-')
+    ax_sky.plot(pos_in[:, 0] * 1e3, pos_in[:, 1] * 1e3, 'r--')
+    ax_sky.plot(lens_in[:, 0] * 1e3, lens_in[:, 1] * 1e3, 'k-.')
+
+    ax_x.set_xlabel('Time (MJD)')
+    ax_y.set_xlabel('Time (MJD)')
+    ax_sky.set_xlabel(r'$\Delta \alpha$ (mas)')
+    ax_sky.set_ylabel(r'$\Delta \delta$ (mas)')
+    ax_sky.invert_xaxis()
+    ax_sky.axis('equal')
+    if scan_angle is None:
+        ax_x.set_ylabel(r'$\Delta \alpha$ (mas)')
+        ax_y.set_ylabel(r'$\Delta \delta$ (mas)')
+    else:
+        ax_x.set_ylabel(r'$\Delta w$ (mas)')
+        if dat_y_raw is not None:
+            ax_y.set_ylabel(r'$\Delta z$ (mas)')
     fig.legend(loc='lower center', ncol=5, bbox_to_anchor=(0.55, 0.95))
-
-
-    # Plot the data: Dec vs. time
-    plt.subplot(132)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        plt.errorbar(data['t_ast'+suff], data['ypos'+suff]*1e3,
-                     yerr=data['ypos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none')
-
-    plt.plot(t_mod, pos_out[:, 1]*1e3, 'r-')
-    plt.plot(t_mod, pos_in[:, 1]*1e3, 'r--')
-    plt.plot(t_mod, lens_in[:, 1]*1e3, 'k-.')
-
-    plt.ylabel(r'$\Delta \delta$ (mas)')
-    plt.xlabel('Time (MJD)')
-
-
-    # Plot the data: Dec vs. time
-    plt.subplot(133)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        plt.errorbar(data['xpos'+suff]*1e3, data['ypos'+suff]*1e3,
-                     xerr=data['xpos_err'+suff]*1e3, yerr=data['ypos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none')
-
-
-    plt.plot(pos_out[:, 0]*1e3, pos_out[:, 1]*1e3, 'r-')
-    plt.plot(pos_in[:, 0]*1e3, pos_in[:, 1]*1e3, 'r--')
-    plt.plot(lens_in[:, 0]*1e3, lens_in[:, 1]*1e3, 'k-.')
-
-    plt.xlabel(r'$\Delta \alpha$ (mas)')
-    plt.ylabel(r'$\Delta \delta$ (mas)')
-    plt.gca().invert_xaxis()
-    plt.axis('equal')
-
     return fig
 
 
 def plot_astrometry_proper_motion_removed(data, model, data_filt_index=0):
     """Proper Motion Subtracted
     """
-    #### Get the data out.
-    dat_x = data['xpos' + str(data_filt_index + 1)] * 1e3
-    dat_y = data['ypos' + str(data_filt_index + 1)] * 1e3
-    dat_xe = data['xpos_err' + str(data_filt_index + 1)] * 1e3
-    dat_ye = data['ypos_err' + str(data_filt_index + 1)] * 1e3
-    dat_t = data['t_ast' + str(data_filt_index + 1)]
-
-    if (dat_xe.ndim == 2 and dat_xe.shape[0] == 1):
-        dat_t = dat_t.reshape(len(dat_t[0]))
-        dat_x = dat_x.reshape(len(dat_x[0]))
-        dat_y = dat_y.reshape(len(dat_y[0]))
-        dat_xe = dat_xe.reshape(len(dat_xe[0]))
-        dat_ye = dat_ye.reshape(len(dat_ye[0]))
+    suff = str(data_filt_index + 1)
+    dat_t = data['t_ast' + suff]
+    raw_x = np.asarray(data['xpos' + suff])
+    x_err = np.asarray(data['xpos_err' + suff]) * 1e3
+    y_values = data.get('ypos' + suff)
+    y_errors = data.get('ypos_err' + suff)
+    scan_angle = data.get('scan_angle' + suff)
 
     t_mod = np.arange(dat_t.min() - 300.0, dat_t.max() + 300.0, 5.0)
+    pm_mod = (model.muS[np.newaxis, :] * 1e-3
+              * (t_mod[:, np.newaxis] - model.t0) / 365.25)
 
-    lens_in = model.get_lens_astrometry(t_mod)
-    pos_out = model.get_astrometry(t_mod, filt_index=data_filt_index)
-    # pos_in
-    if str(model.__class__).startswith('BS'):
-        # Binary sources have filter dependent unlensed astrometry.
-        pos_in = model.get_astrometry_unlensed(dat_t, filt_idx=data_filt_index)
-    else:
-        pos_in = model.get_astrometry_unlensed(dat_t)
-    
-
-    pos_out -= model.muS[np.newaxis, :] * 1e-3 * (t_mod[:, np.newaxis] - model.t0) / 365.25
-    pos_in  -= model.muS[np.newaxis, :] * 1e-3 * (t_mod[:, np.newaxis] - model.t0) / 365.25
-    lens_in -= model.muS[np.newaxis, :] * 1e-3 * (t_mod[:, np.newaxis] - model.t0) / 365.25
-
+    lens_in = model.get_lens_astrometry(t_mod) - pm_mod
+    pos_out = model.get_astrometry(t_mod, filt_idx=data_filt_index) - pm_mod
+    pos_in = model.get_astrometry_unlensed(
+        t_mod, filt_idx=data_filt_index) - pm_mod
 
     plt.close('all')
-
     fig = plt.figure(figsize=(16, 4))
     plt.subplots_adjust(wspace=0.5, top=0.90)
-    ast_colors = ['maroon', 'navy', 'purple']
+    ax_x = fig.add_subplot(131)
+    ax_y = fig.add_subplot(132)
+    ax_sky = fig.add_subplot(133)
+    if scan_angle is None:
+        raw_y = np.asarray(y_values)
+        y_err = np.asarray(y_errors) * 1e3
+        pm_data = (model.muS[np.newaxis, :] * 1e-3
+                   * (dat_t[:, np.newaxis] - model.t0) / 365.25)
+        x_pm = raw_x - pm_data[:, 0]
+        y_pm = raw_y - pm_data[:, 1]
+        ax_x.errorbar(dat_t, x_pm * 1e3, yerr=x_err, marker='.',
+                      color='maroon', ls='none',
+                      label=data['ast_data'][data_filt_index])
+        ax_x.plot(t_mod, pos_out[:, 0] * 1e3, 'r-', label='Src-Lensed')
+        ax_x.plot(t_mod, pos_in[:, 0] * 1e3, ls='--', color='orange',
+                  label='Src-Unlensed')
+        ax_x.plot(t_mod, lens_in[:, 0] * 1e3, 'k-.', label='Lens')
 
-    # Plot the data: RA vs. time
-    plt.subplot(131)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        x = data['xpos'+suff] - (model.muS[0] * 1e-3 * (data['t_ast'+suff] - model.t0) / 365.25)
-        plt.errorbar(data['t_ast'+suff], x*1e3,
-                     yerr=data['xpos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii],
-                     ls='none', label=data['ast_data'][ii])
+        ax_y.errorbar(dat_t, y_pm * 1e3, yerr=y_err, marker='.',
+                      color='maroon', ls='none')
+        ax_y.plot(t_mod, pos_out[:, 1] * 1e3, 'r-')
+        ax_y.plot(t_mod, pos_in[:, 1] * 1e3, ls='--', color='orange')
+        ax_y.plot(t_mod, lens_in[:, 1] * 1e3, 'k-.')
+        ax_sky.errorbar(x_pm * 1e3, y_pm * 1e3, xerr=x_err, yerr=y_err,
+                        marker='.', color='maroon', ls='none')
+    else:
+        scan_angle = np.asarray(scan_angle)
+        pm_data = (model.muS[np.newaxis, :] * 1e-3
+                   * (dat_t[:, np.newaxis] - model.t0) / 365.25)
+        pm_x, pm_y = fconv.convert_astrometry_to_scan_frame(
+            pm_data[:, 0], pm_data[:, 1], scan_angle)
+        data_x = raw_x - pm_x
+        pos_lens_dat = model.get_astrometry(dat_t, filt_idx=data_filt_index)
+        pos_unlens_dat = model.get_astrometry_unlensed(
+            dat_t, filt_idx=data_filt_index)
+        lens_dat = model.get_lens_astrometry(dat_t)
+        pos_lens_dat = pos_lens_dat - pm_data
+        pos_unlens_dat = pos_unlens_dat - pm_data
+        lens_dat = lens_dat - pm_data
+        model_x, model_y = fconv.convert_astrometry_to_scan_frame(
+            pos_lens_dat[:, 0], pos_lens_dat[:, 1], scan_angle)
+        unlens_x, unlens_y = fconv.convert_astrometry_to_scan_frame(
+            pos_unlens_dat[:, 0], pos_unlens_dat[:, 1], scan_angle)
+        lens_x, lens_y = fconv.convert_astrometry_to_scan_frame(
+            lens_dat[:, 0], lens_dat[:, 1], scan_angle)
 
-    plt.plot(t_mod, pos_out[:, 0]*1e3, 'r-', label='Src-Lensed')
-    plt.plot(t_mod, pos_in[:, 0]*1e3, ls='--', color='orange', label='Src-Unlensed')
-    plt.plot(t_mod, lens_in[:, 0]*1e3, 'k-.', label='Lens')
+        ax_x.errorbar(dat_t, data_x * 1e3, yerr=x_err, marker='.',
+                      color='maroon', ls='none',
+                      label=data['ast_data'][data_filt_index])
+        ax_x.plot(dat_t, model_x * 1e3, 'r-', label='Src-Lensed')
+        ax_x.plot(dat_t, unlens_x * 1e3, ls='--', color='orange',
+                  label='Src-Unlensed')
+        ax_x.plot(dat_t, lens_x * 1e3, 'k-.', label='Lens')
 
-    plt.xlabel('Time (MJD)')
-    plt.ylabel(r'$\Delta \alpha$ - PM (mas)')
-    plt.ylim(x.min()*1e3-2, x.max()*1e3+2)
+        if y_values is not None:
+            y_err = np.asarray(y_errors) * 1e3
+            data_y = np.asarray(y_values) - pm_y
+            ax_y.errorbar(dat_t, data_y * 1e3, yerr=y_err, marker='.',
+                          color='maroon', ls='none')
+            ax_y.plot(dat_t, model_y * 1e3, 'r-')
+            ax_y.plot(dat_t, unlens_y * 1e3, ls='--', color='orange')
+            ax_y.plot(dat_t, lens_y * 1e3, 'k-.')
+            sky_y = data_y * 1e3
+        else:
+            sky_y = model_y * 1e3
+            ax_y.set_visible(False)
 
+        sky_ra, sky_dec = _scan_frame_to_sky(data_x * 1e3, sky_y, scan_angle)
+        ax_sky.plot(sky_ra, sky_dec, marker='.', color='maroon', ls='none')
+        _plot_scan_error_segments(
+            ax_sky, sky_ra, sky_dec, x_err, scan_angle,
+            ac_err=(y_err if y_values is not None else None))
+
+    ax_sky.plot(pos_out[:, 0] * 1e3, pos_out[:, 1] * 1e3, 'r-')
+    ax_sky.plot(pos_in[:, 0] * 1e3, pos_in[:, 1] * 1e3,
+                ls='--', color='orange')
+    ax_sky.plot(lens_in[:, 0] * 1e3, lens_in[:, 1] * 1e3, 'k-.')
+
+    ax_x.set_xlabel('Time (MJD)')
+    ax_y.set_xlabel('Time (MJD)')
+    ax_sky.set_xlabel(r'$\Delta \alpha$ - PM (mas)')
+    ax_sky.set_ylabel(r'$\Delta \delta$ - PM (mas)')
+    ax_sky.axis('equal')
+    ax_sky.invert_xaxis()
+    if scan_angle is None:
+        ax_x.set_ylabel(r'$\Delta \alpha$ - PM (mas)')
+        ax_y.set_ylabel(r'$\Delta \delta$ - PM (mas)')
+    else:
+        ax_x.set_ylabel(r'$\Delta w$ - PM (mas)')
+        if y_values is not None:
+            ax_y.set_ylabel(r'$\Delta z$ - PM (mas)')
     fig.legend(loc='lower center', ncol=5, bbox_to_anchor=(0.55, 0.95))
-
-
-
-    # Plot the data: Dec vs. time
-    plt.subplot(132)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        y = data['ypos'+suff] - (model.muS[1] * 1e-3 * (data['t_ast'+suff] - model.t0) / 365.25)
-        plt.errorbar(data['t_ast'+suff], y*1e3,
-                     yerr=data['ypos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none')
-
-    plt.plot(t_mod, pos_out[:, 1]*1e3, 'r-')
-    plt.plot(t_mod, pos_in[:, 1]*1e3, ls='--', color='orange')
-    plt.plot(t_mod, lens_in[:, 1]*1e3, 'k-.')
-
-    plt.ylabel(r'$\Delta \delta$ - PM (mas)')
-    plt.xlabel('Time (MJD)')
-    plt.ylim(y.min()*1e3-2, y.max()*1e3+2)
-
-
-    # Plot the data: Dec vs. time
-    plt.subplot(133)
-    for ii in range(len(data['ast_data'])):
-        suff = str(ii+1)
-        x = data['xpos'+suff] - (model.muS[0] * 1e-3 * (data['t_ast'+suff] - model.t0) / 365.25)
-        y = data['ypos'+suff] - (model.muS[1] * 1e-3 * (data['t_ast'+suff] - model.t0) / 365.25)
-
-        plt.errorbar(x*1e3, y*1e3,
-                     xerr=data['xpos_err'+suff]*1e3, yerr=data['ypos_err'+suff]*1e3,
-                     marker='.', color=ast_colors[ii], ls='none')
-
-    plt.plot(pos_out[:, 0]*1e3, pos_out[:, 1]*1e3, 'r-')
-    plt.plot(pos_in[:, 0]*1e3, pos_in[:, 1]*1e3, ls='--', color='orange')
-    plt.plot(lens_in[:, 0]*1e3, lens_in[:, 1]*1e3, 'k-.')
-
-    plt.xlabel(r'$\Delta \alpha$ - PM (mas)')
-    plt.ylabel(r'$\Delta \delta$ - PM (mas)')
-    plt.axis('equal')
-    plt.xlim(x.min()*1e3-1, x.max()*1e3+1)
-    plt.ylim(y.min()*1e3-1, y.max()*1e3+1)
-    plt.gca().invert_xaxis()
-
     return fig
 
 
@@ -5698,6 +7815,7 @@ def cornerplot_2truth(results, dims=None, span=None, quantiles=[0.025, 0.5, 0.97
 
     return (fig, axes)
 
+
 def contour2d_alpha(x, y, smooth=0.02, span=None, weights=None, sigma_levels=[1, 2, 3],
                     ax=None, color='gray',
                     plot_density=True,
@@ -6518,4 +8636,4 @@ def cornerplot_custom(results_list, dims=None, quantiles=[0.025, 0.5, 0.975],
                             ax.axhline(truths[i], color=truth_color,
                                        **truth_kwargs)
     return (fig, axes)
-    
+

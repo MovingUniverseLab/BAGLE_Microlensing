@@ -15,6 +15,26 @@ BAGLE can also be installed from pip (especially useful for Windows users)::
 
     pip install bagle
 
+Optional dependencies
+---------------------
+
+A plain install has everything needed for the NumPy models and fitter
+(``bagle.model`` and ``bagle.model_fitter``). The JAX models and fitter
+(``bagle.model_jax`` and ``bagle.model_fitter_jax``) need JAX, NumPyro,
+tinygp and PyMC, which are installed with the ``jax`` extra::
+
+    pip install "bagle[jax]"
+
+Importing a JAX module without them raises an ``ImportError`` that names
+the missing packages. The JAX fitter's extra samplers each have their own
+extra, which also installs the ``jax`` extra::
+
+    pip install "bagle[jaxns]"      # nested sampling via jaxns
+    pip install "bagle[nautilus]"
+    pip install "bagle[pocomc]"
+    pip install "bagle[blackjax]"
+    pip install "bagle[all]"        # all of the above
+
 From source
 -----------
 
@@ -22,18 +42,11 @@ Clone the repository::
 
     git clone https://github.com/MovingUniverseLab/BAGLE_Microlensing.git bagle
 
-Install required modules::
+Build and install, with the required modules, from inside your cloned
+repo (add ``[jax]`` or ``[all]`` for the optional dependencies above)::
 
-    pip install numpy
-    pip install matplotlib
-    pip install astropy
-    pip install celerite
-    pip install ephem
-    pip install pymultinest
-
-Build and install using the command line inside your cloned repo::
-
-    python setupy.py install
+    pip install .
+    pip install ".[jax]"
 
 Or you can use the source in place (for development) by adding to your
 $.bash_profile$ or $.zshenv$::

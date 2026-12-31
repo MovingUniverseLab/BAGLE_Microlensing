@@ -5,6 +5,11 @@ photometric or astrometric plots, we have created an `Intro Jupyter Notebook
 <https://github.com/MovingUniverseLab/BAGLE_Microlensing/blob/main/BAGLE_TUTORIAL.ipynb>`_
 tutorial. A subset of the content is reproduced below.
 
+Static geometry plots of PSBL, BSPL, and BSBL events, including
+Keplerian orbits and parallax-only (no orbits) examples, are shown in
+`example_plot_PSBL_BSBL.ipynb
+<https://github.com/MovingUniverseLab/BAGLE_Microlensing/blob/dev/docs/notebooks/example_plot_PSBL_BSBL.ipynb>`_.
+
 Using BAGLE
 -----------
 To make microlensing models::
@@ -32,7 +37,9 @@ First, define a microlensing event with a set of parameters:
 
   mL = 10.0                       # lens mass in Msun
   t0 = 57000.00                   # closest approach time in MJD (days)
-  xS0 = np.array([0.000, 0.000])  # arcsec, arbitrary
+  # East and North origin, one entry per filter (arcsec).
+  xS0_E = np.array([0.000])
+  xS0_N = np.array([0.000])
   beta = 1.4                      # source-lens separation in mas
   muS = np.array([8.0, 0.0])      # source proper motion in mas/yr
   muL = np.array([0.00, 0.00])    # lens proper motion in mas/yr
@@ -45,7 +52,7 @@ First, define a microlensing event with a set of parameters:
                                   # one for each filter
 
   event1 = model.PSPL_PhotAstrom_noPar_Param1(mL, t0, beta, dL,
-                                              dL / dS, xS0[0], xS0[1],
+                                              dL / dS, xS0_E, xS0_N,
                                               muL[0], muL[1], muS[0],
                                               muS[1],
                                               b_sff, mag_src)
@@ -55,8 +62,12 @@ Note that BAGLE mas many different parameterizations that all
 specify the same event. We have chosen ``Param1``.
 
 Once you have created the event, you can see numerous event
-properties. BAGLE defines event parameteres in Solar System barycentric
-coordinates unless otherwise specified. To see properties,
+properties. BAGLE defines event parameters in Solar System barycentric
+coordinates unless otherwise specified. Times (``t0`` and the times you
+pass to ``get_amplification``) are MJD on the TDB scale. On-sky vectors
+are East and North in the ICRS tangent plane. The full convention,
+including the conversion onto VBMicrolensing's UTC clock, is in
+:doc:`frame_convert`. To see properties,
 use::
 
   print(event1.t0)      # Time of closest apparent approach
@@ -107,7 +118,8 @@ Making a PSPL Model with Parallax
 ---------------------------------
 The second step is to generate a PSPL model with parallax adding the
 *ra* (right ascention of lens) and *dec* (declination of lens).
-Again, all of the parameters are specified in Solar System barycentric coordinates.
+Again, all of the parameters are specified in Solar System barycentric
+coordinates, with times in TDB MJD and on-sky vectors in ICRS East and North.
 
 .. code-block:: python3
 
@@ -115,7 +127,9 @@ Again, all of the parameters are specified in Solar System barycentric coordinat
   dec = -28.6449444   # in decimal degrees
   mL = 10.0           # lens mass in Msun
   t0 = 55150.0        # closest apparent approach time in MJD  
-  xS0 = [0, 0]        # position of source at t0, arbitrary (arcsec)
+  # One entry per filter.
+  xS0_E = np.array([0.0])
+  xS0_N = np.array([0.0])
   beta = -2.0         # source - lens separation in mas,
                       # sign follows Gould convention.
   muS = [5, 0]        # source proper motion in mas/yr
@@ -128,16 +142,62 @@ Again, all of the parameters are specified in Solar System barycentric coordinat
   mag_src = [19.0]    # list of source baseline magnitude
                       # one for each filter
 
-  event2 = model.PSPL_PhotAstrom_Par_Param1(mL, t0, beta, dL, dL/dS, 
-                                            xS0[0], xS0[1], 
-                                            muL[0], muL[1], 
-                                            muS[0], muS[1], 
+  event2 = model.PSPL_PhotAstrom_Par_Param1(mL, t0, beta, dL, dL/dS,
+                                            xS0_E, xS0_N,
+                                            muL[0], muL[1],
+                                            muS[0], muS[1],
                                             b_sff, mag_src,
                                             raL=ra, decL=dec)
                                             
   print('tE = ', event2.tE)
   print('thetaE = ', event2.thetaE_amp)
   print('piE = ', event2.piE_amp)
+
+
+Parallax ephemeris and cache
+----------------------------
+Parallax vectors come from astropy's solar-system ephemeris. BAGLE
+selects JPL DE440s when ``bagle.parallax`` is imported (``bagle.model``
+imports it). Astropy downloads that ephemeris on first use, about 32 MB.
+
+For large simulations, such as PopSyCLE, you can switch to astropy's
+``'builtin'`` ephemeris (ERFA's analytic Earth model). It needs no
+ephemeris file, so there is no download and no shared cache file to
+read. This helps on compute nodes without internet access, or when many
+workers start at once. The trade-offs:
+
+* It is slower: about 10 times slower than DE440s per call.
+* Earth's position differs from DE440s by up to about 115 km
+  (8e-7 AU) over 2000-2047. That is negligible for ground-based
+  parallax.
+* Spacecraft observers (e.g. ``obsLocation='jwst'``) still come from
+  JPL Horizons and need network access.
+
+Switch *after* importing BAGLE, because importing ``bagle.parallax``
+selects DE440s again. Also turn off BAGLE's parallax cache. Cached
+results are not labelled with the ephemeris that made them, so they
+would mix DE440s and builtin values.
+
+.. code-block:: python3
+
+  import bagle
+  from bagle import model
+  from astropy.coordinates import solar_system_ephemeris
+
+  bagle.use_parallax_cache = False
+  solar_system_ephemeris.set('builtin')
+
+  # ... build and evaluate models as usual ...
+
+  # Or use the builtin ephemeris for one block of code only.
+  with solar_system_ephemeris.set('builtin'):
+      mag = event2.get_photometry(t)
+
+Both settings apply to the current process only. A
+``multiprocessing`` (spawn) or MPI worker imports BAGLE again, so set
+them in each worker; ``BAGLE_PARALLAX_CACHE=0`` in the environment turns
+off the cache everywhere. To keep the cache with the builtin ephemeris,
+give those runs their own ``PARALLAX_CACHE_DIR``.
 
 
 Advanced Astrometric Plots
@@ -147,7 +207,8 @@ event from Belokurov and Evans 2002. First, define the event::
 
   mL = 0.5  # msun
   t0 = 57160.00
-  xS0 = np.array([0.000, 0.000])
+  xS0_E = np.array([0.000])  # arcsec, one entry per filter
+  xS0_N = np.array([0.000])
   beta = -7.41  # mas
   muS = np.array([-2.0, 7.0])
   muL = np.array([90.00, -24.71])
@@ -158,7 +219,7 @@ event from Belokurov and Evans 2002. First, define the event::
 
   belukurov = model.PSPL_PhotAstrom_noPar_Param1(mL, t0, beta,
                                                  dL, dL / dS,
-                                                 xS0[0], xS0[1],
+                                                 xS0_E, xS0_N,
                                                  muL[0], muL[1],
                                                  muS[0], muS[1],
                                                  b_sff, mag_src)
@@ -174,9 +235,10 @@ apparent shifted source position over time::
   shift = belukurov.get_centroid_shift(t) 
   shift_amp = np.linalg.norm(shift, axis=1)
 
-  # Positions for lens, source, and observed image
-  lens_pos = belukurov.xL0 + np.outer(dt / model.days_per_year, belukurov.muL) * 1e-3
-  srce_pos = belukurov.xS0 + np.outer(dt / model.days_per_year, belukurov.muS) * 1e-3
+  # Positions for lens, source, and observed image.
+  # xS0 and xL0 are (n_filters, 2). Index 0 is the East/North pair.
+  lens_pos = belukurov.xL0[0] + np.outer(dt / model.days_per_year, belukurov.muL) * 1e-3
+  srce_pos = belukurov.xS0[0] + np.outer(dt / model.days_per_year, belukurov.muS) * 1e-3
   imag_pos = srce_pos + (shift * 1e-3)
 
 Note that the returned quantities (e.g. ``lens_pos``) have dimensions

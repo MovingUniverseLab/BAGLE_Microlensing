@@ -1,3 +1,4 @@
+import os
 import math
 from bagle import parallax
 from bagle import model
@@ -18,10 +19,16 @@ from astropy.coordinates import get_body_barycentric_posvel
 # Always generate the same fake data.
 np.random.seed(0)
 
+# All figures / fit outputs from this module go under tests/test_output/.
+_TESTS_DIR = os.path.dirname(os.path.realpath(__file__))
+TEST_OUTPUT_DIR = os.path.join(_TESTS_DIR, 'test_output')
+os.makedirs(TEST_OUTPUT_DIR, exist_ok=True)
+
 def test_default_priors():
     all_classes_pspl = [model.PSPL_PhotAstromParam1, model.PSPL_PhotAstromParam2, 
                         model.PSPL_PhotAstromParam1, model.PSPL_PhotAstromParam4, 
                         model.PSPL_PhotAstromParam5, model.PSPL_PhotAstromParam6,
+                        model.PSPL_PhotAstromParam7,
                         model.PSPL_GP_PhotAstromParam3, model.PSPL_GP_PhotAstromParam4]
 
     
@@ -63,7 +70,7 @@ def test_default_priors():
     unmatched = []
 
     def check_lengths(carg):
-        fitter_params = carg.fitter_param_names + carg.phot_param_names
+        fitter_params = list(carg.fitter_param_names)
         #print("Fitter count :", len(fitter_params)) 
     
         missing_params = [i for i in fitter_params if i not in check_keys]
@@ -104,7 +111,7 @@ def test_PSPL_other(plot=False):
     mag_src = 19.0
 
     run_test_PSPL(mL, t0, xS0, beta, muS, muL, dL, dS, b_sff, mag_src,
-                  outdir='tests/test_pspl_other/', plot=plot)
+                  outdir=f'{TEST_OUTPUT_DIR}/test_pspl_other/', plot=plot)
 
     return
 
@@ -124,7 +131,7 @@ def test_PSPL_belokurov(plot=False):
     mag_src = 19.0
 
     run_test_PSPL(mL, t0, xS0, beta, muS, muL, dL, dS, b_sff, mag_src,
-                  outdir='tests/test_pspl_belokurov/', plot=plot)
+                  outdir=f'{TEST_OUTPUT_DIR}/test_pspl_belokurov/', plot=plot)
 
     return
 
@@ -151,8 +158,8 @@ def run_test_PSPL(mL, t0, xS0, beta, muS, muL, dL, dS, b_sff, mag_src,
     assert pspl.t0 == t0
     assert pspl.beta == beta
     assert pspl.dL == dL
-    assert pspl.xS0[0] == xS0[0]
-    assert pspl.xS0[1] == xS0[1]
+    assert pspl.xS0[0, 0] == xS0[0]
+    assert pspl.xS0[0, 1] == xS0[1]
     assert pspl.muL[0] == muL[0]
     assert pspl.muL[1] == muL[1]
     assert pspl.muS[0] == muS[0]
@@ -246,7 +253,7 @@ def run_test_PSPL(mL, t0, xS0, beta, muS, muL, dL, dS, b_sff, mag_src,
 
 
 def compare_pspl_parallax_belokurov():
-    outdir = 'tests/test_pspl_parallax_belokurov/'
+    outdir = f'{TEST_OUTPUT_DIR}/test_pspl_parallax_belokurov/'
     dim_ang = u.dimensionless_angles()
 
     # Scenario from Belokurov and Evans 2002 (Figure 1)
@@ -323,7 +330,7 @@ def compare_pspl_parallax_belokurov():
     b_sff = 1.0
 
     run_test_pspl_parallax(raL, decL, mL, t0, xS0, beta, muS, muL, dL, dS,
-                           b_sff, imag, outdir='tests/test_pspl_parallax_belokurov/')
+                           b_sff, imag, outdir=f'{TEST_OUTPUT_DIR}/test_pspl_parallax_belokurov/')
 
     # Modify some axis limits to match the published figure.
     plt.figure(2)
@@ -377,7 +384,7 @@ def compare_pspl_parallax_han2000():
     imag = 19.0
 
     run_test_pspl_parallax(raL, decL, mL, t0, xS0, beta, muS, muL, dL, dS,
-                           b_sff, imag, outdir='tests/test_pspl_parallax_han2000/')
+                           b_sff, imag, outdir=f'{TEST_OUTPUT_DIR}/test_pspl_parallax_han2000/')
 
     return
 
@@ -398,7 +405,7 @@ def compare_pspl_parallax_bulge1():
     imag = 19.0
 
     run_test_pspl_parallax(raL, decL, mL, t0, xS0, beta, muS, muL, dL, dS,
-                           b_sff, imag, outdir='tests/test_pspl_par_bulge1/')
+                           b_sff, imag, outdir=f'{TEST_OUTPUT_DIR}/test_pspl_par_bulge1/')
 
     return
 
@@ -551,7 +558,7 @@ def compare_pspl_parallax_paczynski1998(t0=57000):
     i.e. just removed proper motions. 
     """
 
-    outdir = 'tests/test_pspl_parallax_paczynski1998/'
+    outdir = f'{TEST_OUTPUT_DIR}/test_pspl_parallax_paczynski1998/'
     if (outdir != '') and (outdir != None):
         os.makedirs(outdir, exist_ok=True)
 
@@ -1028,7 +1035,7 @@ def compare_PSPL_phot_Lu2016():
 
 
 def test_pspl_parallax2_bulge():
-    outdir = 'tests/test_pspl_par2_bulge1/'
+    outdir = f'{TEST_OUTPUT_DIR}/test_pspl_par2_bulge1/'
 
     if (outdir != '') and (outdir != None):
         os.makedirs(outdir, exist_ok=True)
@@ -1070,8 +1077,8 @@ def test_pspl_parallax2_bulge():
                                                  pspl_par1.piS,
                                                  pspl_par1.piE_E,
                                                  pspl_par1.piE_N,
-                                                 pspl_par1.xS0[0],
-                                                 pspl_par1.xS0[1],
+                                                 pspl_par1.xS0[0, 0],
+                                                 pspl_par1.xS0[0, 1],
                                                  pspl_par1.muS[0],
                                                  pspl_par1.muS[1],
                                                  [b_sff],
@@ -1189,6 +1196,203 @@ def test_pspl_parallax2_bulge():
     return
 
 
+def test_pspl_photastrom_param7_matches_param3():
+    """Param7 (log10_piE, phi_muRel, log10_thetaE, mag_base) matches Param3."""
+    raL = 17.5 * 15.0
+    decL = -30.0
+    t0 = 57650.0
+    u0_amp = -0.3
+    tE = 80.0
+    log10_thetaE = np.log10(1.5)
+    piS = 0.125
+    piE_E = -0.08
+    piE_N = 0.03
+    xS0_E, xS0_N = 0.0, 0.0
+    muS_E, muS_N = -4.0, -4.0
+    b_sff = [1.0]
+    mag_base = [19.0]
+
+    piE_amp = np.hypot(piE_E, piE_N)
+    log10_piE = np.log10(piE_amp)
+    phi_muRel = np.rad2deg(np.arctan2(piE_E, piE_N))
+
+    p3 = model.PSPL_PhotAstrom_Par_Param3(
+        t0, u0_amp, tE, log10_thetaE, piS, piE_E, piE_N,
+        xS0_E, xS0_N, muS_E, muS_N, b_sff, mag_base,
+        raL=raL, decL=decL)
+    p7 = model.PSPL_PhotAstrom_Par_Param7(
+        t0, u0_amp, tE, log10_thetaE, piS, log10_piE, phi_muRel,
+        xS0_E, xS0_N, muS_E, muS_N, b_sff, mag_base,
+        raL=raL, decL=decL)
+
+    np.testing.assert_allclose(p7.piE, p3.piE, rtol=1e-12)
+    np.testing.assert_allclose(p7.mL, p3.mL, rtol=1e-12)
+    np.testing.assert_allclose(p7.muRel, p3.muRel, rtol=1e-12)
+    np.testing.assert_allclose(p7.thetaE_amp, p3.thetaE_amp, rtol=1e-12)
+
+    t = np.linspace(t0 - 400, t0 + 400, 200)
+    np.testing.assert_allclose(p7.get_photometry(t), p3.get_photometry(t),
+                               rtol=1e-12)
+    np.testing.assert_allclose(p7.get_astrometry(t), p3.get_astrometry(t),
+                               rtol=1e-12)
+
+
+def test_pspl_photastrom_param8_matches_param7():
+    """Param8 matches Param7 after u0_amp8 = u0_amp7 * sign(cos(phi))."""
+    raL = 17.5 * 15.0
+    decL = -30.0
+    t0 = 57650.0
+    tE = 80.0
+    log10_thetaE = np.log10(1.5)
+    piS = 0.125
+    log10_piE = np.log10(0.1)
+    xS0_E, xS0_N = 0.0, 0.0
+    muS_E, muS_N = -4.0, -4.0
+    b_sff = [0.9]
+    mag_base = [19.0]
+    t = np.linspace(t0 - 400, t0 + 400, 200)
+
+    for phi_muRel in [30.0, 120.0, 200.0, 269.5, 270.5, 330.0]:
+        for u0_amp7 in [0.2, -0.2]:
+            u0_amp8 = u0_amp7 * np.sign(np.cos(np.deg2rad(phi_muRel)))
+
+            p7 = model.PSPL_PhotAstrom_Par_Param7(
+                t0, u0_amp7, tE, log10_thetaE, piS, log10_piE, phi_muRel,
+                xS0_E, xS0_N, muS_E, muS_N, b_sff, mag_base,
+                raL=raL, decL=decL)
+            p8 = model.PSPL_PhotAstrom_Par_Param8(
+                t0, u0_amp8, tE, log10_thetaE, piS, log10_piE, phi_muRel,
+                xS0_E, xS0_N, muS_E, muS_N, b_sff, mag_base,
+                raL=raL, decL=decL)
+
+            np.testing.assert_allclose(p8.u0, p7.u0, atol=1e-14)
+            np.testing.assert_allclose(p8.xL0, p7.xL0, atol=1e-14)
+            np.testing.assert_allclose(p8.get_photometry(t),
+                                       p7.get_photometry(t), rtol=1e-12)
+            np.testing.assert_allclose(p8.get_astrometry(t),
+                                       p7.get_astrometry(t), atol=1e-12)
+
+
+def test_bspl_photastrom_param8_matches_param3():
+    """BSPL Param8 matches Param3 after u0_amp8 = u0_amp3 * sign(cos(phi))."""
+    raL = 17.5 * 15.0
+    decL = -30.0
+    t0 = 57650.0
+    tE = 80.0
+    log10_thetaE = np.log10(1.5)
+    piS = 0.125
+    piE_amp = 0.1
+    xS0_E, xS0_N = [0.0], [0.0]
+    muS_E, muS_N = -4.0, -4.0
+    sep, alpha = 2.0, 70.0
+    fratio_bin = [0.4]
+    mag_base = [19.0]
+    b_sff = [0.9]
+    t = np.linspace(t0 - 400, t0 + 400, 200)
+
+    for phi_muRel in [30.0, 120.0, 200.0, 269.5, 270.5, 330.0]:
+        phi_rad = np.deg2rad(phi_muRel)
+        piE_E = piE_amp * np.sin(phi_rad)
+        piE_N = piE_amp * np.cos(phi_rad)
+
+        for u0_amp3 in [0.2, -0.2]:
+            u0_amp8 = u0_amp3 * np.sign(np.cos(phi_rad))
+
+            for p3_cls, p8_cls, kw in [
+                (model.BSPL_PhotAstrom_Par_Param3,
+                 model.BSPL_PhotAstrom_Par_Param8,
+                 dict(raL=raL, decL=decL)),
+                (model.BSPL_PhotAstrom_noPar_Param3,
+                 model.BSPL_PhotAstrom_noPar_Param8,
+                 {}),
+            ]:
+                p3 = p3_cls(t0, u0_amp3, tE, log10_thetaE, piS,
+                            piE_E, piE_N, xS0_E, xS0_N, muS_E, muS_N,
+                            sep, alpha, fratio_bin, mag_base, b_sff, **kw)
+                p8 = p8_cls(t0, u0_amp8, tE, log10_thetaE, piS,
+                            np.log10(piE_amp), phi_muRel,
+                            xS0_E, xS0_N, muS_E, muS_N,
+                            sep, alpha, fratio_bin, mag_base, b_sff, **kw)
+
+                np.testing.assert_allclose(p8.piE, p3.piE, atol=1e-14)
+                np.testing.assert_allclose(p8.u0, p3.u0, atol=1e-14)
+                np.testing.assert_allclose(p8.xL0, p3.xL0, atol=1e-14)
+                np.testing.assert_allclose(p8.xS0_sec, p3.xS0_sec, atol=1e-14)
+                np.testing.assert_allclose(p8.mL, p3.mL, rtol=1e-12)
+                np.testing.assert_allclose(p8.get_photometry(t),
+                                           p3.get_photometry(t), rtol=1e-12)
+                np.testing.assert_allclose(p8.get_astrometry(t),
+                                           p3.get_astrometry(t), atol=1e-12)
+                np.testing.assert_allclose(
+                    p8.get_resolved_astrometry(t),
+                    p3.get_resolved_astrometry(t), atol=1e-12)
+
+
+def test_pspl_phot_param5_matches_param4():
+    """Param5 matches Param4 after u0_amp5 = u0_amp4 * sign(cos(phi))."""
+    raL = 17.5 * 15.0
+    decL = -30.0
+    t0 = 57650.0
+    tE = 80.0
+    log10_piE = np.log10(0.1)
+    b_sff = [0.9]
+    mag_base = [19.0]
+    t = np.linspace(t0 - 400, t0 + 400, 200)
+
+    for phi_muRel in [30.0, 120.0, 200.0, 269.5, 270.5, 330.0]:
+        for u0_amp4 in [0.2, -0.2]:
+            u0_amp5 = u0_amp4 * np.sign(np.cos(np.deg2rad(phi_muRel)))
+
+            p4 = model.PSPL_Phot_Par_Param4(
+                t0, u0_amp4, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                raL=raL, decL=decL)
+            p5 = model.PSPL_Phot_Par_Param5(
+                t0, u0_amp5, tE, log10_piE, phi_muRel, b_sff, mag_base,
+                raL=raL, decL=decL)
+
+            np.testing.assert_allclose(p5.u0, p4.u0, atol=1e-14)
+            np.testing.assert_allclose(p5.piE, p4.piE, rtol=1e-12)
+            np.testing.assert_allclose(p5.get_photometry(t),
+                                       p4.get_photometry(t), rtol=1e-12)
+
+
+def test_pspl_phot_param5_u0_continuous_across_270():
+    """Param5 u0 is continuous across phi = 270 deg; Param4 u0 is not."""
+    args = (57650.0, -0.03, 100.0, np.log10(0.05))
+    kw = dict(b_sff=[1.0], mag_base=[19.0], raL=17.5 * 15.0, decL=-30.0)
+
+    p5_lo = model.PSPL_Phot_Par_Param5(*args, 269.9, **kw)
+    p5_hi = model.PSPL_Phot_Par_Param5(*args, 270.1, **kw)
+    p4_lo = model.PSPL_Phot_Par_Param4(*args, 269.9, **kw)
+    p4_hi = model.PSPL_Phot_Par_Param4(*args, 270.1, **kw)
+
+    # Small step in phi gives a small step in u0 for Param5 ...
+    assert np.linalg.norm(p5_hi.u0 - p5_lo.u0) < 1e-3
+    # ... but Param4 jumps to the other side of the trajectory.
+    assert np.linalg.norm(p4_hi.u0 - p4_lo.u0) > 0.05
+
+    # u0 is always perpendicular to the trajectory.
+    for p in [p5_lo, p5_hi]:
+        np.testing.assert_allclose(np.dot(p.u0_hat, p.thetaE_hat), 0.0,
+                                   atol=1e-14)
+
+
+def test_pspl_phot_nopar_param5_runs():
+    """noPar Param5 builds and gives the same photometry as noPar Param4."""
+    phi_muRel = 250.0
+    u0_amp4 = 0.15
+    u0_amp5 = u0_amp4 * np.sign(np.cos(np.deg2rad(phi_muRel)))
+    t = np.linspace(57000.0, 58000.0, 100)
+
+    p4 = model.PSPL_Phot_noPar_Param4(57500.0, u0_amp4, 60.0, np.log10(0.1),
+                                      phi_muRel, [1.0], [18.0])
+    p5 = model.PSPL_Phot_noPar_Param5(57500.0, u0_amp5, 60.0, np.log10(0.1),
+                                      phi_muRel, [1.0], [18.0])
+
+    np.testing.assert_allclose(p5.get_photometry(t), p4.get_photometry(t),
+                               rtol=1e-12)
+
+
 def compare_lumlens_parallax_bulge():
     raL_in = 17.30 * 15.  # Bulge R.A.
     decL_in = -29.0
@@ -1232,7 +1436,7 @@ def compare_lumlens_parallax_bulge():
                                             muS_N=muS_in[1],
                                             raL=raL_in,
                                             decL=decL_in,
-                                            b_sff=[b_sff_in],
+                                            b_sff=[1.0],
                                             mag_src=[mag_src_in])
 
     t = np.linspace(t0_in - 1500, t0_in + 1500, 1000)
@@ -1256,8 +1460,8 @@ def compare_lumlens_parallax_bulge():
     plt.plot((pos_ll[:, 0] - pos_src_ll[:, 0]) * 1E3, (pos_ll[:, 1] - pos_src_ll[:, 1]) * 1E3, label='Lum Lens')
     plt.legend()
     plt.axis('equal')
-    plt.xlabel('$\delta_{c,x}$ (mas)')
-    plt.ylabel('$\delta_{c,y}$ (mas)')
+    plt.xlabel(r'$\delta_{c,x}$ (mas)')
+    plt.ylabel(r'$\delta_{c,y}$ (mas)')
     plt.show()
     #
     plt.figure(2)
@@ -1346,8 +1550,8 @@ def test_parallax(plot=False, verbose=False):
 
     #### SOURCE
     # Define the source coordinates (with the correct proper motion and distance).
-    raS0 = (raL_in * u.deg) + (pspl.xS0[0] * u.deg / 3600)
-    decS0 = (decL_in * u.deg) + (pspl.xS0[1] * u.deg / 3600)
+    raS0 = (raL_in * u.deg) + (pspl.xS0[0, 0] * u.deg / 3600)
+    decS0 = (decL_in * u.deg) + (pspl.xS0[0, 1] * u.deg / 3600)
     if verbose: print(f'S0 coords = {raS0:.10f}, {decS0:.10f}')
     cS = SkyCoord(raS0, decS0,
                   pm_ra_cosdec=muS_in[0] * u.mas / u.yr,
@@ -1367,8 +1571,9 @@ def test_parallax(plot=False, verbose=False):
     xS_astropy = np.vstack([dxS_apy.value, dyS_apy.value]).T * u.mas
 
     #### LENS
-    raL0 = (raL_in * u.deg) + (pspl.xL0[0] * u.deg / 3600)
-    decL0 = (decL_in * u.deg) + (pspl.xL0[1] * u.deg / 3600)
+    # Filter 0. xL0 is (n_filters, 2).
+    raL0 = (raL_in * u.deg) + (pspl.xL0[0, 0] * u.deg / 3600)
+    decL0 = (decL_in * u.deg) + (pspl.xL0[0, 1] * u.deg / 3600)
     if verbose: print(f'L0 coords = {raL0:.10f}, {decL0:.10f}')
     
     cL = SkyCoord(raL0, decL0,
@@ -1734,7 +1939,8 @@ def plot_PSBL(psbl, t_obs):
         # Find the points closest to t0
         t0idx = np.argmin(np.abs(t_obs - psbl.t0))
 
-        xL1, xL2 = psbl.get_resolved_lens_astrometry(t_obs)
+        _xL = psbl.get_resolved_lens_astrometry(t_obs)
+        xL1, xL2 = _xL[:, 0], _xL[:, 1]
         xL1 *= 1e3
         xL2 *= 1e3
         xS_unlens = psbl.get_astrometry_unlensed(t_obs) * 1e3
@@ -1826,10 +2032,12 @@ def plot_PSBL_compare(psbl1, label1, psbl2, label2, t_obs):
         t0idx1 = np.argmin(np.abs(t_obs - psbl1.t0))
         t0idx2 = np.argmin(np.abs(t_obs - psbl2.t0))
 
-        xL1_1, xL2_1 = psbl1.get_resolved_lens_astrometry(t_obs)
+        _xL = psbl1.get_resolved_lens_astrometry(t_obs)
+        xL1_1, xL2_1 = _xL[:, 0], _xL[:, 1]
         xL1_1 *= 1e3
         xL2_1 *= 1e3
-        xL1_2, xL2_2 = psbl2.get_resolved_lens_astrometry(t_obs)
+        _xL = psbl2.get_resolved_lens_astrometry(t_obs)
+        xL1_2, xL2_2 = _xL[:, 0], _xL[:, 1]
         xL1_2 *= 1e3
         xL2_2 *= 1e3
 
@@ -2024,6 +2232,7 @@ def plot_BSPL(bspl, t_obs, fignum_init=1):
 
     return
 
+
 def test_PSBL_PhotAstrom_noPar_Param2(plot=False):
     """
     General testing of PSBL... caustic crossings.
@@ -2069,6 +2278,50 @@ def test_PSBL_PhotAstrom_noPar_Param2(plot=False):
     phot = psbl.get_photometry(t_obs)
 
     assert phot.min() < 16
+
+    # Reference astrometry (arcsec) from bagle.model at caustic-crossing test params.
+    t_check = np.array([56000.0, 56999.0, 57038.0, 57998.0])
+    ref_xL1 = np.array(
+        [
+            [2.81731342511383964e-03, -2.30365799264592962e-03],
+            [4.26657118068330603e-04, 8.29233712343448691e-03],
+            [3.33328193168656015e-04, 8.70599459042861734e-03],
+            [-1.96399918897717865e-03, 1.88883322395149052e-02],
+        ]
+    )
+    ref_xL2 = np.array(
+        [
+            [6.95993081554196775e-04, -1.82337649086287404e-04],
+            [-1.69466322549131215e-03, 1.04136574669941289e-02],
+            [-1.78799215039098696e-03, 1.08273149339882593e-02],
+            [-4.08531953253682151e-03, 2.10096525830745472e-02],
+        ]
+    )
+    ref_xS_unlensed = np.array(
+        [
+            [-8.21355236139630247e-03, 1.00000000000000002e-02],
+            [-8.21355236139630459e-06, 1.00000000000000002e-02],
+            [3.12114989733059561e-04, 1.00000000000000002e-02],
+            [8.19712525667351012e-03, 1.00000000000000002e-02],
+        ]
+    )
+    ref_xS_lensed = np.array(
+        [
+            [-8.58820507365765790e-03, 1.04229234330981725e-02],
+            [-9.11111377791287442e-04, 9.50802959338672461e-03],
+            [-7.51789226797274315e-04, 8.28956252307679400e-03],
+            [8.63000294925506117e-03, 9.61763832782568974e-03],
+        ]
+    )
+    _xL = psbl.get_resolved_lens_astrometry(t_check)
+    xL1, xL2 = _xL[:, 0], _xL[:, 1]
+    xS_unlensed = psbl.get_astrometry_unlensed(t_check)
+    images, amps = psbl.get_all_arrays(t_check)
+    xS_lensed = psbl.get_astrometry(t_check, image_arr=images, amp_arr=amps)
+    np.testing.assert_allclose(xL1, ref_xL1, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(xL2, ref_xL2, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(xS_unlensed, ref_xS_unlensed, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(xS_lensed, ref_xS_lensed, rtol=1e-10, atol=1e-12)
 
     return
 
@@ -2339,7 +2592,55 @@ def test_PSBL_Phot_Par_Param1(plot=False, verbose=False):
     return
 
 
+def test_PSBL_Phot_Par_Param2():
+    """
+    PSBL_Phot_Par_Param2 (alpha, mag_base) matches the equivalent
+    PSBL_Phot_Par_Param1 (phi, mag_src) model.
+    """
+    raL = 259.5
+    decL = -29.0
+    t0 = 57000
+    u0 = 0.3  # in units of Einstein radii
+    tE = 200.0
+    piE_E = 0.01
+    piE_N = -0.01
+    b_sff = np.array([0.8])
+    mag_base = np.array([18.0])
+    q = 0.8  # M2 / M1
+    sep = 1.0  # in Einstein radii
+    alpha = 135.0  # PA of binary on the sky (East of North)
+
+    # Equivalent Param1 inputs.
+    phi = alpha - np.degrees(np.arctan2(piE_E, piE_N))
+    mag_src = mag_base - 2.5 * np.log10(b_sff)
+
+    psbl_2 = model.PSBL_Phot_Par_Param2(t0, u0, tE, piE_E, piE_N,
+                                        q, sep, alpha, b_sff, mag_base,
+                                        raL=raL, decL=decL, root_tol=1e-4)
+    psbl_1 = model.PSBL_Phot_Par_Param1(t0, u0, tE, piE_E, piE_N,
+                                        q, sep, phi, b_sff, mag_src,
+                                        raL=raL, decL=decL, root_tol=1e-4)
+
+    np.testing.assert_allclose(psbl_2.phi, phi)
+    np.testing.assert_allclose(psbl_2.mag_src, mag_src)
+    np.testing.assert_allclose(psbl_2.xL1_over_theta, psbl_1.xL1_over_theta,
+                               atol=1e-12)
+    np.testing.assert_allclose(psbl_2.xL2_over_theta, psbl_1.xL2_over_theta,
+                               atol=1e-12)
+
+    t_obs = np.arange(56000.0, 58000.0, 3)
+    phot2 = psbl_2.get_photometry(t_obs)
+    phot1 = psbl_1.get_photometry(t_obs)
+    np.testing.assert_allclose(phot2, phot1, rtol=1e-10)
+
+    # Caustic crossing -> some strong magnification.
+    assert phot2.min() < 16.5
+
+    return
+
+
 def test_PSBL_phot_vs_pyLIMA(plot=False):
+    pytest.importorskip('pyLIMA')
     # Parameters -- common to ours and pyLIMA
     t0 = 55775.0
     u0_amp = 0.5
@@ -2501,9 +2802,9 @@ def plot_compare_vs_pylima(t0, u0_amp, tE, mag_src, b_sff, q, sep, phi, piEE=0.1
     if plot:
         plt.figure(1, figsize=(11, 6))
         plt.clf()
-        f1 = plt.gcf().add_axes([0.4, 0.35, 0.57, 0.6])
-        f2 = plt.gcf().add_axes([0.4, 0.15, 0.57, 0.2])
-        f1.get_shared_x_axes().join(f1, f2)
+        fig = plt.gcf()
+        f1 = fig.add_axes([0.4, 0.35, 0.57, 0.6])
+        f2 = fig.add_axes([0.4, 0.15, 0.57, 0.2], sharex=f1)
         f1.set_xticklabels([])
 
         f1.plot(time_mjd, pylima_lcurve_mag, 'ko', label='pyLIMA')
@@ -2540,7 +2841,7 @@ def plot_compare_vs_pylima(t0, u0_amp, tE, mag_src, b_sff, q, sep, phi, piEE=0.1
         if max_delta > tol:
             fig.text(tleft, 0.05, '!!BAD!!', fontsize=16, color='red')
 
-            plt.savefig('PSBL_phot_vs_pyLIMA.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'PSBL_phot_vs_pyLIMA.png'))
 
     return (time_mjd, pylima_lcurve_mag, our_mag, max_delta)
 
@@ -2572,6 +2873,7 @@ def test_PSPL_phot_vs_pyLIMA_parallax(plot=False):
     return
 
 def test_PSPL_phot_vs_pyLIMA_noparallax(plot=False):
+    pytest.importorskip('pyLIMA')
     # Parameters: BAGLE style (conversion down later)
     ra = 267.4640833333333
     dec = -34.62555555555556
@@ -2713,9 +3015,9 @@ def plot_compare_vs_pylima_pspl(ra, dec, t0, u0_amp, tE, piEE, piEN, mag_src, b_
     if plot:
         plt.figure(1, figsize=(11, 6))
         plt.clf()
-        f1 = plt.gcf().add_axes([0.4, 0.35, 0.57, 0.6])
-        f2 = plt.gcf().add_axes([0.4, 0.15, 0.57, 0.2])
-        f1.get_shared_x_axes().join(f1, f2)
+        fig = plt.gcf()
+        f1 = fig.add_axes([0.4, 0.35, 0.57, 0.6])
+        f2 = fig.add_axes([0.4, 0.15, 0.57, 0.2], sharex=f1)
         f1.set_xticklabels([])
 
         f1.plot(time_mjd, pylima_lcurve_mag, 'ko', label='pyLIMA')
@@ -2750,13 +3052,13 @@ def plot_compare_vs_pylima_pspl(ra, dec, t0, u0_amp, tE, piEE, piEN, mag_src, b_
         if max_delta > 1e-6:
             fig.text(tleft, 0.05, '!!BAD!!', fontsize=16, color='red')
 
-        plt.savefig('PSPL_phot_vs_pyLIMA.png')
+        plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'PSPL_phot_vs_pyLIMA.png'))
 
         # plt.figure(2, figsize=(11, 6))
         # plt.clf()
         # f3 = plt.gcf().add_axes([0.4, 0.60, 0.57, 0.3])
         # f4 = plt.gcf().add_axes([0.4, 0.15, 0.57, 0.3])
-        # f3.get_shared_x_axes().join(f3, f4)
+        # f4 = fig.add_axes([0.4, 0.15, 0.57, 0.3], sharex=f3)
 
         # f3.plot(time_mjd, pylima_x, 'ko', label='pyLIMA')
         # f3.plot(time_mjd, our_u[:, 0], 'r.', label='Ours')
@@ -2855,6 +3157,10 @@ def test_u0_hat_thetaE_hat():
     E_hat = np.array([1.0, 0.0])
     N_hat = np.array([0.0, 1.0])
 
+    def cross2(a, b):
+        # NumPy 2 rejects np.cross on length-2 vectors.
+        return a[0] * b[1] - a[1] * b[0]
+
     ##########
     # Test 1:
     #   u0 sign:     +, +
@@ -2872,7 +3178,7 @@ def test_u0_hat_thetaE_hat():
 
     # Should be positive.
     # in units of thetaE, opposite sign as beta???? NOT SURE ANYMORE.
-    u0amp_in = np.hypot(u0_hatE_in, u0_hatN_in) * np.cross(u0_hat_in, N_hat) * 1.0
+    u0amp_in = np.hypot(u0_hatE_in, u0_hatN_in) * cross2(u0_hat_in, N_hat) * 1.0
 
     # Test
     u0_hat = model.u0_hat_from_thetaE_hat(muRel_hat_in, u0amp_in)
@@ -2900,7 +3206,7 @@ def test_u0_hat_thetaE_hat():
     muRel_hat_in = np.array([muRel_hatE_in, muRel_hatN_in])
 
     # Should be negative.
-    u0amp_in = np.hypot(u0_hatE_in, u0_hatN_in) * np.cross(u0_hat_in, N_hat) * 1.0
+    u0amp_in = np.hypot(u0_hatE_in, u0_hatN_in) * cross2(u0_hat_in, N_hat) * 1.0
 
     # Test
     u0_hat = model.u0_hat_from_thetaE_hat(muRel_hat_in, u0amp_in)
@@ -2927,7 +3233,7 @@ def test_u0_hat_thetaE_hat():
     muRel_hat_in = np.array([muRel_hatE_in, muRel_hatN_in])
 
     # Should be negative.
-    u0amp_in = np.hypot(u0_hatE_in, u0_hatN_in) * np.cross(u0_hat_in, N_hat) * 1.0
+    u0amp_in = np.hypot(u0_hatE_in, u0_hatN_in) * cross2(u0_hat_in, N_hat) * 1.0
 
     # Test
     u0_hat = model.u0_hat_from_thetaE_hat(muRel_hat_in, u0amp_in)
@@ -2954,7 +3260,7 @@ def test_u0_hat_thetaE_hat():
     muRel_hat_in = np.array([muRel_hatE_in, muRel_hatN_in])
 
     # Should be negative.
-    u0amp_in = np.hypot(u0_hatE_in, u0_hatN_in) * np.cross(u0_hat_in, N_hat) * 1.0
+    u0amp_in = np.hypot(u0_hatE_in, u0_hatN_in) * cross2(u0_hat_in, N_hat) * 1.0
 
     # Test
     u0_hat = model.u0_hat_from_thetaE_hat(muRel_hat_in, u0amp_in)
@@ -2987,8 +3293,8 @@ def test_u0_hat_thetaE_hat():
     muRel_hat_in2 = np.array([muRel_hatE_in2, muRel_hatN_in2])
 
     # Should be negative.
-    u0amp_in1 = np.hypot(u0_hatE_in1, u0_hatN_in1) * np.cross(u0_hat_in1, N_hat) * 1.0
-    u0amp_in2 = np.hypot(u0_hatE_in2, u0_hatN_in2) * np.cross(u0_hat_in2, N_hat) * 1.0
+    u0amp_in1 = np.hypot(u0_hatE_in1, u0_hatN_in1) * cross2(u0_hat_in1, N_hat) * 1.0
+    u0amp_in2 = np.hypot(u0_hatE_in2, u0_hatN_in2) * cross2(u0_hat_in2, N_hat) * 1.0
 
     # Test
     u0_hat1 = model.u0_hat_from_thetaE_hat(muRel_hat_in1, u0amp_in1)
@@ -3058,7 +3364,7 @@ def test_PSBL_get_photometry_nans():
 
     # Check that we have both NaNs and valid values
     # in our amplifications for testing.
-    idx_nan = np.where(np.isnan(amp).sum(axis=1) == 5)[0]
+    idx_nan = np.where(np.isnan(amp).sum(axis=(1, 2)) == 5)[0]
     # print(amp.shape)
     if len(idx_nan) > 0:
         assert len(idx_nan) != amp.shape[0]
@@ -3318,7 +3624,7 @@ def test_FSPL_PhotAstrom_source_astrometry(plot=False):
     decL = -29.0
 
     tests_dir = os.path.dirname(os.path.realpath(__file__))
-    outdir = tests_dir + '/test_FSPL_source_astrometry/'
+    outdir = os.path.join(TEST_OUTPUT_DIR, 'test_FSPL_source_astrometry') + '/'
 
     if (outdir != '') and (outdir != None):
         os.makedirs(outdir, exist_ok=True)
@@ -3488,12 +3794,12 @@ def test_FSPL_PhotAstrom_source_astrometry(plot=False):
             plt.plot(fspl_xyS_lensed[tt, 0], fspl_xyS_lensed[tt, 1],
                      ls='None', marker='o', color=colors[tt], ms=5, label=lab_src_lensed)
 
-            # lensed image, resolved plus
-            plt.plot(fspl_xyS_lensed_res[tt, 0, 0], fspl_xyS_lensed_res[tt, 0, 1],
+            # lensed image, resolved plus (shape is [n_images, N_t, 2])
+            plt.plot(fspl_xyS_lensed_res[0, tt, 0], fspl_xyS_lensed_res[0, tt, 1],
                      ls='None', marker='x', color=colors[tt], ms=5, label=lab_src_p)
 
             # lensed image, resolved minus
-            plt.plot(fspl_xyS_lensed_res[tt, 1, 0], fspl_xyS_lensed_res[tt, 1, 1],
+            plt.plot(fspl_xyS_lensed_res[1, tt, 0], fspl_xyS_lensed_res[1, tt, 1],
                      ls='None', marker='+', color=colors[tt], ms=5, label=lab_src_m)
 
 
@@ -3528,7 +3834,7 @@ def test_FSPL_PhotAstrom_source_centroid_shift(plot=False):
     mag_src = np.array([18])
 
     tests_dir = os.path.dirname(os.path.realpath(__file__))
-    outdir = tests_dir + '/test_FSPL_source_astrometry/'
+    outdir = os.path.join(TEST_OUTPUT_DIR, 'test_FSPL_source_astrometry') + '/'
 
     if (outdir != '') and (outdir != None):
         os.makedirs(outdir, exist_ok=True)
@@ -3650,6 +3956,82 @@ def test_FSPL_boundary(plot=False):
     return
     
     
+
+
+def test_FSPL_host_single_kernel_all_epochs():
+    """
+    Every epoch, near or far from the lens, uses the same limb-integral kernel.
+
+    ``get_all_arrays`` must equal ``get_all_arrays_CI`` (the NumPy kernel) on
+    a light curve that passes inside the source and far from it.
+    """
+    mL = 10.0
+    t0 = 57000.0
+    beta = 0.05  # mas; small enough that the track passes inside the source
+    dL = 4000.0
+    dS = 8000.0
+    radiusS = 0.0004  # arcsec
+    n_outline = 50
+
+    fspl = model.FSPL_PhotAstrom_noPar_Param1(
+        mL, t0, beta, dL, dL / dS,
+        0.0, 0.0, 0.0, 0.0, 3.0, 0.0,
+        radiusS, 1.0, 18.0, n_outline, raL=259.0, decL=-29.0,
+    )
+
+    # Span inside the source and well outside 2 rho around the peak.
+    t = np.linspace(t0 - 2.0 * fspl.tE, t0 + 2.0 * fspl.tE, 81)
+    u_amp = np.linalg.norm(fspl.get_u(t), axis=1)
+    rho = fspl.source_radius_thetaE_units()
+    assert np.any(u_amp < rho) and np.any(u_amp > 2.0 * rho)
+
+    images, amps = fspl.get_all_arrays(t)
+    assert images.shape == (len(t), 1, 2)
+    assert amps.shape == (len(t), 1, 2)
+
+    # Drop the source axis; get_all_arrays_CI returns real [E, N] images.
+    images = images[:, 0]
+    amps = amps[:, 0]
+    img_ci, amp_ci = fspl.get_all_arrays_CI(t)
+    img_ci = img_ci[..., 0] + 1j * img_ci[..., 1]
+    np.testing.assert_allclose(images, img_ci, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(amps, amp_ci, rtol=1e-10, atol=1e-12)
+
+    return None
+
+
+def test_FSPL_host_branch_split_through_limb():
+    """
+    Branch-split magnifications stay physical while the limb crosses the lens.
+
+    The plus and minus images are the light outside and inside the Einstein
+    ring: both non-negative, differing by exactly 1, and summing to a total
+    of at least 1.
+    """
+    mL = 10.0
+    t0 = 57755.0
+    dL = 8000.0
+    dL_dS = 0.1
+    radiusS = 0.0004
+    b_sff = np.array([1.0])
+    mag_src = np.array([18.0])
+    n_outline = 50
+    beta = 0.38
+
+    fspl = model.FSPL_PhotAstrom_noPar_Param1(
+        mL, t0, beta, dL, dL_dS,
+        0.0, 0.0, 0.0, 0.0, 2.0, 0.0,
+        radiusS, b_sff, mag_src, n_outline, raL=259.0, decL=30.0,
+    )
+    t = np.arange(fspl.t0 - fspl.tE, fspl.t0 + fspl.tE)
+    images, amps = fspl.get_all_arrays_CI(t)
+
+    assert images.shape == (len(t), 2, 2)
+    assert np.min(np.sum(amps, axis=1)) >= 1.0
+    assert np.min(amps) >= 0.0
+    np.testing.assert_allclose(amps[:, 0] - amps[:, 1], 1.0, atol=1e-10)
+
+    return None
 
 
 def test_FSPL_PhotAstrom_lens_astrometry(plot=False):
@@ -3783,6 +4165,7 @@ def test_FSPL_PhotAstrom_lens_astrometry_origin(plot=False):
         fig.show()
 
         
+@pytest.mark.slow
 def test_FSPL_PhotAstrom_methods(plot=False):
     """
     Test FSPL astrometry with a really really small source.
@@ -3891,6 +4274,7 @@ def test_FSPL_PhotAstrom_methods(plot=False):
 
     return
 
+@pytest.mark.slow
 def test_FSPL_Phot_methods(plot=False):
     """
     Make sure can instantiate.
@@ -4091,7 +4475,10 @@ def test_ABC_MRO():
     # All data classes should be hard-coded into this test.
     # But we will test such that new ones won't make this test fail. 
     data_classes_good = ['BSPL', 'BSPL_Phot', 'BSPL_PhotAstrom',
-                         'FSPL', 'FSPL_Limb', 'FSPL_Phot', 'FSPL_PhotAstrom',
+                         'BFSPL', 'BFSPL_Limb', 'BFSPL_Limb_PhotAstrom',
+                         'BFSPL_PhotAstrom',
+                         'FSPL', 'FSPL_Limb', 'FSPL_Limb_Phot',
+                         'FSPL_Limb_PhotAstrom', 'FSPL_Phot', 'FSPL_PhotAstrom',
                          'PSBL', 'PSBL_Phot', 'PSBL_PhotAstrom', 'PSPL',
                          'PSPL_Astrom', 'PSPL_Phot', 'PSPL_PhotAstrom']
     for dcls in data_classes_good:
@@ -4099,7 +4486,9 @@ def test_ABC_MRO():
 
     assert gp_classes[0] == 'PSPL_GP'
 
-    parallax_classes_good = ['BSPL_Parallax', 'BSPL_noParallax', 'FSPL_Limb_Parallax',
+    parallax_classes_good = ['BFSPL_Limb_Parallax', 'BFSPL_Limb_noParallax',
+                             'BFSPL_Parallax', 'BFSPL_noParallax',
+                             'BSPL_Parallax', 'BSPL_noParallax', 'FSPL_Limb_Parallax',
                              'FSPL_Limb_noParallax', 'FSPL_Parallax', 'FSPL_noParallax',
                              'PSBL_Parallax', 'PSBL_noParallax', 'PSPL_Parallax',
                              'PSPL_noParallax']
@@ -4139,7 +4528,8 @@ def plot_BSBL(bsbl, t_obs):
         t0idx = np.argmin(np.abs(t_obs - bsbl.t0))
 
         # Resolved astrometry - unlensed
-        xL1, xL2 = bsbl.get_resolved_lens_astrometry(t_obs)
+        _xL = bsbl.get_resolved_lens_astrometry(t_obs)
+        xL1, xL2 = _xL[:, 0], _xL[:, 1]
         xL1 *= 1e3
         xL2 *= 1e3
         xS_res_unlens = bsbl.get_resolved_source_astrometry_unlensed(t_obs) * 1e3
@@ -4511,7 +4901,8 @@ def test_psbl_noparallax(plot=False):
         time_setting = 1600
         t = np.arange(t0_com-time_setting, t0_com+time_setting, 1) 
         img, amp = psbl.get_all_arrays(t)
-        lens1, lens2 = psbl.get_resolved_lens_astrometry(t)
+        _xL = psbl.get_resolved_lens_astrometry(t)
+        lens1, lens2 = _xL[:, 0], _xL[:, 1]
         source_unlensed = psbl.get_astrometry_unlensed(t)
         source_resolved = psbl.get_resolved_astrometry(t, image_arr=img, amp_arr=amp)
 
@@ -4558,7 +4949,7 @@ def test_psbl_noparallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Period_test_nopar.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Period_test_nopar.png'))
     
         
     def e_test(plot=False): 
@@ -4586,14 +4977,14 @@ def test_psbl_noparallax(plot=False):
                         label = 'Image Position'
                     else:
                         label = ''
-                        ax[k][j].plot(source_resolved[:, ii, 0], source_resolved[:, ii, 1], '.', linewidth = 4, alpha=0.5, color='hotpink', label=label)
+                        ax[k][j].plot(source_resolved[:, 0, ii, 0], source_resolved[:, 0, ii, 1], '.', linewidth = 4, alpha=0.5, color='hotpink', label=label)
                 ax[k][j].set_xlabel(r'$\Delta$ RA (arcsec)')
                 ax[k][j].set_ylabel(r'$\Delta$ Dec (arcsec)')
                 ax[k][j].set_title(f'Elliptical Orbits Source Motions with eccentricity {e} ')
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Eccentricity_test_nopar.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Eccentricity_test_nopar.png'))
 
     def i_test(plot=False):
         fig, ax = plt.subplots(2, 2, figsize=(25,18))
@@ -4620,7 +5011,7 @@ def test_psbl_noparallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('inclination_test_nopar.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'inclination_test_nopar.png'))
     sep_test(plot)
     e_test(plot)
     i_test(plot)
@@ -4677,7 +5068,8 @@ def test_psbl_parallax(plot=False):
         time_setting = 1600
         t = np.arange(t0_com-time_setting, t0_com+time_setting, 1) 
         img, amp = psbl.get_all_arrays(t)
-        lens1, lens2 = psbl.get_resolved_lens_astrometry(t)
+        _xL = psbl.get_resolved_lens_astrometry(t)
+        lens1, lens2 = _xL[:, 0], _xL[:, 1]
         source_unlensed = psbl.get_astrometry_unlensed(t)
         source_resolved = psbl.get_resolved_astrometry(t, image_arr=img, amp_arr=amp)
 
@@ -4725,7 +5117,7 @@ def test_psbl_parallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Period_test_par.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Period_test_par.png'))
 
         
     def e_test(plot=False): 
@@ -4753,14 +5145,14 @@ def test_psbl_parallax(plot=False):
                         label = 'Image Position'
                     else:
                         label = ''
-                        ax[k][j].plot(source_resolved[:, ii, 0], source_resolved[:, ii, 1], '.', linewidth = 4, alpha=0.5, color='hotpink', label=label)
+                        ax[k][j].plot(source_resolved[:, 0, ii, 0], source_resolved[:, 0, ii, 1], '.', linewidth = 4, alpha=0.5, color='hotpink', label=label)
                 ax[k][j].set_xlabel(r'$\Delta$ RA (arcsec)')
                 ax[k][j].set_ylabel(r'$\Delta$ Dec (arcsec)')
                 ax[k][j].set_title(f'Elliptical Orbits Source Motions with eccentricity {e} ')
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Eccentricity_test_par.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Eccentricity_test_par.png'))
     
     def i_test(plot=False):
         fig, ax = plt.subplots(2, 2, figsize=(25,18))
@@ -4787,7 +5179,7 @@ def test_psbl_parallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('inclination_test_par.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'inclination_test_par.png'))
     a_test(plot)
     e_test(plot)
     i_test(plot)
@@ -4845,7 +5237,8 @@ def test_psbl_nopropermotion(plot=False):
         time_setting = 1600
         t = np.arange(t0_com-time_setting, t0_com+time_setting, 1) 
         img, amp = psbl.get_all_arrays(t)
-        lens1, lens2 = psbl.get_resolved_lens_astrometry(t)
+        _xL = psbl.get_resolved_lens_astrometry(t)
+        lens1, lens2 = _xL[:, 0], _xL[:, 1]
         source_unlensed = psbl.get_astrometry_unlensed(t)
         source_resolved = psbl.get_resolved_astrometry(t, image_arr=img, amp_arr=amp)
 
@@ -4893,7 +5286,7 @@ def test_psbl_nopropermotion(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-                plt.savefig('Period_test_nopropmo.png')
+                plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Period_test_nopropmo.png'))
 
         
     def e_test(plot=False): 
@@ -4921,14 +5314,14 @@ def test_psbl_nopropermotion(plot=False):
                         label = 'Image Position'
                     else:
                         label = ''
-                        ax[k][j].plot(source_resolved[:, ii, 0], source_resolved[:, ii, 1], '.', linewidth = 4, alpha=0.5, color='hotpink', label=label)
+                        ax[k][j].plot(source_resolved[:, 0, ii, 0], source_resolved[:, 0, ii, 1], '.', linewidth = 4, alpha=0.5, color='hotpink', label=label)
                 ax[k][j].set_xlabel(r'$\Delta$ RA (arcsec)')
                 ax[k][j].set_ylabel(r'$\Delta$ Dec (arcsec)')
                 ax[k][j].set_title(f'Elliptical Orbits Source Motions with eccentricity {e} ')
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Eccentricity_test_nopropmo.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Eccentricity_test_nopropmo.png'))
     
     def i_test(plot=False):
         fig, ax = plt.subplots(2, 2, figsize=(25,18))
@@ -4955,7 +5348,7 @@ def test_psbl_nopropermotion(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('inclination_test_nopropmo.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'inclination_test_nopropmo.png'))
     a_test(plot)
     e_test(plot)
     i_test(plot)
@@ -4974,7 +5367,8 @@ def magnification_maps():
             cmap = matplotlib.colors.LinearSegmentedColormap.from_list("", ["#21B1FF", "aqua","cyan","#FFD800", "#FF218C", "fuchsia"]) 
         m1 = psbl.m1
         m2 = psbl.m2
-        xL1_0, xL2_0 = psbl.get_resolved_lens_astrometry(np.array([t_obs]))
+        _xL = psbl.get_resolved_lens_astrometry(np.array([t_obs]))
+        xL1_0, xL2_0 = _xL[:, 0], _xL[:, 1]
         print(xL1_0)
         z1 = xL1_0[0][0] + 1j*xL1_0[0][1]
         z2 = xL2_0[0][0] + 1j*xL2_0[0][1]
@@ -5058,7 +5452,7 @@ def magnification_maps():
             ax[i][j].legend(markerscale = 1)
             fig.colorbar(val[3])
             time = time + 500
-    plt.savefig('mag_maps.png')
+    plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'mag_maps.png'))
 
     return
 
@@ -5121,7 +5515,8 @@ def test_bsbl_noparallax(plot=False):
         time_setting = 2400
         t = np.arange(t0_com-time_setting, t0_com+time_setting, 1) 
         img, amp = bsbl.get_all_arrays(t)
-        lens1, lens2 = bsbl.get_resolved_lens_astrometry(t)
+        _xL = bsbl.get_resolved_lens_astrometry(t)
+        lens1, lens2 = _xL[:, 0], _xL[:, 1]
         source_unlensed = bsbl.get_resolved_source_astrometry_unlensed(t)
         source_resolved = bsbl.get_resolved_astrometry(t, image_arr=img)
 
@@ -5178,7 +5573,7 @@ def test_bsbl_noparallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Period_test_lens_nopar.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Period_test_lens_nopar.png'))
     
 
     
@@ -5219,7 +5614,7 @@ def test_bsbl_noparallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Period_test_source_nopar.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Period_test_source_nopar.png'))
 
 
 
@@ -5249,7 +5644,7 @@ def test_bsbl_noparallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Eccentricity_test_lens_nopar.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Eccentricity_test_lens_nopar.png'))
 
     def e_test_source(plot=False): 
         fig, ax = plt.subplots(2, 2, figsize=(25,18))
@@ -5281,7 +5676,7 @@ def test_bsbl_noparallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Eccentricity_test_source_nopar.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Eccentricity_test_source_nopar.png'))
         
     
     def i_test_vis(plot=False): 
@@ -5310,7 +5705,7 @@ def test_bsbl_noparallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Inc_test_vis_nopar.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Inc_test_vis_nopar.png'))
         
     P_test_lens(plot)
     P_test_source(plot)
@@ -5380,7 +5775,8 @@ def test_bsbl_parallax(plot=False):
         time_setting = 2400
         t = np.arange(t0_com-time_setting, t0_com+time_setting, 1) 
         img, amp = bsbl.get_all_arrays(t)
-        lens1, lens2 = bsbl.get_resolved_lens_astrometry(t)
+        _xL = bsbl.get_resolved_lens_astrometry(t)
+        lens1, lens2 = _xL[:, 0], _xL[:, 1]
         source_unlensed = bsbl.get_resolved_source_astrometry_unlensed(t)
         source_resolved = bsbl.get_resolved_astrometry(t, image_arr=img)
 
@@ -5437,7 +5833,7 @@ def test_bsbl_parallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Period_test_lens_par.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Period_test_lens_par.png'))
     
 
     
@@ -5478,7 +5874,7 @@ def test_bsbl_parallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Period_test_source_par.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Period_test_source_par.png'))
 
 
 
@@ -5508,7 +5904,7 @@ def test_bsbl_parallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Eccentricity_test_lens_par.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Eccentricity_test_lens_par.png'))
 
     def e_test_source(plot=False): 
         fig, ax = plt.subplots(2, 2, figsize=(25,18))
@@ -5540,7 +5936,7 @@ def test_bsbl_parallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Eccentricity_test_source_par.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Eccentricity_test_source_par.png'))
         
     
     def i_test_vis(plot=False): 
@@ -5569,7 +5965,7 @@ def test_bsbl_parallax(plot=False):
                 ax[k][j].legend(loc="best")
                 count +=1
         if plot:
-            plt.savefig('Inc_test_vis_par.png')
+            plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'Inc_test_vis_par.png'))
         
     P_test_lens(plot)
     P_test_source(plot)
@@ -5598,7 +5994,8 @@ def magnification_maps():
         def helper(t_obs, grid_size, plot_radius):
             m1 = bsbl.m1
             m2 = bsbl.m2
-            xL1_0, xL2_0 = bsbl.get_resolved_lens_astrometry(np.array([t_obs]))
+            _xL = bsbl.get_resolved_lens_astrometry(np.array([t_obs]))
+            xL1_0, xL2_0 = _xL[:, 0], _xL[:, 1]
             print(xL1_0)
             z1 = xL1_0[0][0] + 1j*xL1_0[0][1]
             z2 = xL2_0[0][0] + 1j*xL2_0[0][1]
@@ -5654,7 +6051,7 @@ def magnification_maps():
                 ax[i][j].legend(markerscale = 1)
                 fig.colorbar(val[3])
                 time = time + 500
-        plt.savefig('mag_maps.png')
+        plt.savefig(os.path.join(TEST_OUTPUT_DIR, 'mag_maps.png'))
     
     t0_com = 57000.00
     u0_amp_com = .4
@@ -5722,8 +6119,12 @@ def test_jwst_parallax_bulge1(plot=False, verbose=False):
 
     run_test_pspl_satellite_parallax(raL, decL, obsLocation,
                                      mL, t0, xS0, beta, muS, muL, dL, dS,
-                                     b_sff, imag, outdir='tests/test_pspl_par_jwst_bulge1/',
-                                     plot=plot, verbose=verbose)
+                                     b_sff, imag, outdir=f'{TEST_OUTPUT_DIR}/test_pspl_par_jwst_bulge1/',
+                                     plot=plot, verbose=verbose,
+                                     # JWST orbits L2, only ~0.01 AU from Earth, so
+                                     # the Earth-JWST difference is small: max |dA|
+                                     # ~3e-4 and max |dx| ~1.3e-6 arcsec here.
+                                     min_dA=1e-4, min_dx=5e-7)
 
     return
 
@@ -5745,7 +6146,7 @@ def test_spitzer_parallax_bulge1(plot=False, verbose=False):
 
     run_test_pspl_satellite_parallax(raL, decL, obsLocation,
                                      mL, t0, xS0, beta, muS, muL, dL, dS,
-                                     b_sff, imag, outdir='tests/test_pspl_par_spitzer_bulge1/',
+                                     b_sff, imag, outdir=f'{TEST_OUTPUT_DIR}/test_pspl_par_spitzer_bulge1/',
                                      plot=plot, verbose=verbose)
 
     return
@@ -5753,7 +6154,8 @@ def test_spitzer_parallax_bulge1(plot=False, verbose=False):
 def run_test_pspl_satellite_parallax(raL, decL, obsLocation,
                                      mL, t0, xS0, beta, muS, muL, dL, dS,
                                      b_sff, mag_src, outdir='',
-                                     plot=False, verbose=False):
+                                     plot=False, verbose=False,
+                                     min_dA=1e-3, min_dx=1e-6):
     if (outdir != '') and (outdir != None):
         os.makedirs(outdir, exist_ok=True)
 
@@ -5901,8 +6303,10 @@ def run_test_pspl_satellite_parallax(raL, decL, obsLocation,
         print('Einstein crossing time: ', pspl_e.tE, pspl_e.tE)
 
     # make sure the two light curves and trajectories are different.
-    assert np.abs(A_e - A_s).max() > 1e-3  # mag
-    assert np.abs(xS_e - xS_s_lensed).max() > 1e-6  # arcsec
+    # The satellite must change the light curve and astrometry by at
+    # least min_dA (amplification) and min_dx (arcsec).
+    assert np.abs(A_e - A_s).max() > min_dA
+    assert np.abs(xS_e - xS_s_lensed).max() > min_dx  # arcsec
 
     return
 
@@ -5947,7 +6351,7 @@ def test_spitzer_zang2020(plot=False):
     piEE_helio = out[3]
     piEN_helio = out[4]
 
-    outdir = 'tests/test_pspl_par_spitzer_zang2020/'
+    outdir = f'{TEST_OUTPUT_DIR}/test_pspl_par_spitzer_zang2020/'
 
     # Make Earth and Spitzer observations and make plots.
     if (outdir != '') and (outdir != None):
@@ -6078,7 +6482,7 @@ def test_spitzer_shvartzvald2019(plot=False):
     piEE_helio = out[3]
     piEN_helio = out[4]
 
-    outdir = 'tests/test_pspl_par_spitzer_shvartzvald2019/'
+    outdir = f'{TEST_OUTPUT_DIR}/test_pspl_par_spitzer_shvartzvald2019/'
 
     # Make Earth and Spitzer observations and make plots.
     if (outdir != '') and (outdir != None):
@@ -6178,7 +6582,9 @@ def test_spitzer_shvartzvald2019(plot=False):
     return
 
 @pytest.mark.skip(reason="broken: plot_PSBL not working. Fixing rn")
-def test_roman_lightcurve(nstart=0, nevents=10, outdir = './'):
+def test_roman_lightcurve(nstart=0, nevents=10, outdir=None):
+    if outdir is None:
+        outdir = TEST_OUTPUT_DIR
     from bagle import fake_data
 
     # Get times for the two different roman filters.
@@ -6337,21 +6743,21 @@ def test_roman_lightcurve(nstart=0, nevents=10, outdir = './'):
         axs['AA'].errorbar(tab_w149['x_w149'], tab_w149['y_w149'],
                      xerr=tab_w149['xe_w149'], yerr=tab_w149['ye_w149'],
                      ls='none', marker='.')
-        axs['AA'].set_xlabel(f'$\Delta\\alpha \cos \delta$ (mas)')
-        axs['AA'].set_ylabel(f'$\Delta\delta$ (mas)')
+        axs['AA'].set_xlabel(rf'$\Delta\alpha \cos \delta$ (mas)')
+        axs['AA'].set_ylabel(rf'$\Delta\delta$ (mas)')
 
         axs['A1'].errorbar(tab_w149['t_w149'], tab_w149['x_w149'],
                      yerr=tab_w149['xe_w149'],
                      ls='none', marker='.')
         axs['A1'].set_xlabel(f'Time (MJD)')
-        axs['A1'].set_ylabel(f'$\Delta\\alpha \cos \delta$ (mas)')
+        axs['A1'].set_ylabel(rf'$\Delta\alpha \cos \delta$ (mas)')
         axs['A1'].sharex(axs['F1'])
 
         axs['A2'].errorbar(tab_w149['t_w149'], tab_w149['y_w149'],
                      yerr=tab_w149['ye_w149'],
                      ls='none', marker='.')
         axs['A2'].set_xlabel(f'Time (MJD)')
-        axs['A2'].set_ylabel(f'$\Delta\delta$ (mas)')
+        axs['A2'].set_ylabel(rf'$\Delta\delta$ (mas)')
         axs['A2'].sharex(axs['F1'])
 
         # Print out all the parameters to the screen and in a YAML file.
@@ -6409,7 +6815,7 @@ def test_roman_lightcurve(nstart=0, nevents=10, outdir = './'):
 
 
 def test_pspl_luminous_lens(plot=False):
-    outdir = 'tests/test_pspl_lumlens/'
+    outdir = f'{TEST_OUTPUT_DIR}/test_pspl_lumlens/'
 
     if (outdir != '') and (outdir != None):
         os.makedirs(outdir, exist_ok=True)
@@ -6605,7 +7011,7 @@ def test_pspl_luminous_lens(plot=False):
 
 
 def test_psbl_luminous_lens(plot=False):
-    outdir = 'tests/test_pspl_lumlens/'
+    outdir = f'{TEST_OUTPUT_DIR}/test_pspl_lumlens/'
 
     if (outdir != '') and (outdir != None):
         os.makedirs(outdir, exist_ok=True)
@@ -6671,8 +7077,10 @@ def test_psbl_luminous_lens(plot=False):
         xS2 = psbl2.get_source_astrometry_unlensed(t)
         pos_out1 = psbl1.get_astrometry(t)     # lensed centroid
         pos_out2 = psbl2.get_astrometry(t)
-        xL1p, xL1s = psbl1.get_resolved_lens_astrometry(t) # lens position
-        xL2p, xL2s = psbl2.get_resolved_lens_astrometry(t)
+        _xL = psbl1.get_resolved_lens_astrometry(t)  # (N, 2, 2)
+        xL1p, xL1s = _xL[:, 0], _xL[:, 1]
+        _xL = psbl2.get_resolved_lens_astrometry(t)
+        xL2p, xL2s = _xL[:, 0], _xL[:, 1]
 
         shift1 = psbl1.get_centroid_shift(t)
         shift2 = psbl2.get_centroid_shift(t)
@@ -6830,3 +7238,278 @@ def test_psbl_luminous_lens(plot=False):
     return
 
 
+PSPL_PHOT_ASTROM_CLASSES = (
+    "PSPL_Phot_noPar_Param1",
+    "PSPL_Phot_Par_Param1",
+)
+
+
+@pytest.mark.parametrize("class_name", PSPL_PHOT_ASTROM_CLASSES)
+def test_pspl_phot_get_astrometry_matches_evaluate_jax(class_name):
+    """PSPL_Phot NumPy get_astrometry vs model_jax kernel-backed path."""
+    pytest.importorskip("jax")
+    from model_old_vs_jax_fixtures import build_paired_instances, time_grid_ast
+
+    ref_inst, jax_inst = build_paired_instances(class_name)
+    t = time_grid_ast(ref_inst)
+    ref = np.asarray(ref_inst.get_astrometry(t), dtype=np.float64)
+    jax_out = np.asarray(jax_inst.get_astrometry(t), dtype=np.float64)
+    np.testing.assert_allclose(jax_out, ref, rtol=1e-10, atol=1e-12)
+
+
+def test_fspl_resolved_astrometry_shape_matches_pspl():
+    """FSPL get_resolved_astrometry uses the PSPL layout (N_t, 1, 2, 2)."""
+    t0 = 57000.0
+    kw = dict(
+        mL=10.0, t0=t0, beta=0.5, dL=4000.0, dL_dS=0.5,
+        xS0_E=0.0, xS0_N=0.0, muL_E=0.0, muL_N=0.0, muS_E=3.0, muS_N=0.0,
+        b_sff=[1.0], mag_src=[18.0],
+    )
+    pspl = model.PSPL_PhotAstrom_noPar_Param1(**kw)
+    fspl = model.FSPL_PhotAstrom_noPar_Param1(
+        **kw, radiusS=1e-4, n_outline=40
+    )
+    t = np.linspace(t0 - 20.0, t0 + 20.0, 9)
+    r_p = np.asarray(pspl.get_resolved_astrometry(t))
+    r_f = np.asarray(fspl.get_resolved_astrometry(t))
+    assert r_p.shape == (len(t), 1, 2, 2)
+    assert r_f.shape == (len(t), 1, 2, 2)
+    # Complex images share the time-first (N_t, S, I) layout.
+    img, _amp = fspl.get_all_arrays(t)
+    assert np.asarray(img).shape == (len(t), 1, 2)
+    return None
+
+
+def test_bfspl_photastrom_param1_fitter_names_construct():
+    """A-03: BFSPL_PhotAstromParam1 constructs from fitter_param_names order."""
+    import inspect
+
+    cls = model.BFSPL_PhotAstromParam1
+    names = list(cls.fitter_param_names)
+    sig = inspect.signature(cls.__init__)
+    params = [p for p in sig.parameters if p != "self"]
+    # Fitter names must appear in the constructor in the same order.
+    for name in names:
+        assert name in params, f"{name!r} missing from __init__"
+    name_pos = {n: i for i, n in enumerate(params)}
+    fitter_pos = [name_pos[n] for n in names]
+    assert fitter_pos == sorted(fitter_pos), (
+        "fitter_param_names must follow __init__ argument order"
+    )
+
+    # Build kwargs for required constructor args (constructor extras get defaults).
+    kwargs = {
+        "mL": 1.0,
+        "t0": 57000.0,
+        "beta": 0.5,
+        "dL": 4000.0,
+        "dL_dS": 0.5,
+        "xS0_E": [0.0],
+        "xS0_N": [0.0],
+        "muL_E": 0.0,
+        "muL_N": 0.0,
+        "alpha": 45.0,
+        "muS_E": 3.0,
+        "muS_N": 0.0,
+        "radiusS_pri": 1e-4,
+        "radiusS_sec": 8e-5,
+        "sep": 2e-3,
+        "b_sff": [1.0],
+        "mag_src_pri": [18.0],
+        "mag_src_sec": [19.0],
+    }
+    inst = cls(**kwargs)
+    assert hasattr(inst, "radiusS_pri")
+    assert hasattr(inst, "mag_src_sec")
+    return None
+
+
+def test_fspl_limb_xl0_uses_per_filter_xs0():
+    """
+    A-02: limb-darkened FSPL PhotAstrom xL0 and gamma are per filter.
+
+    Returns
+    -------
+    None
+    """
+    xS0 = np.array([[0.0, 0.0], [0.05, -0.02]], dtype=float)
+    cls = model.FSPL_Limb_PhotAstrom_noPar_Param1
+    kw = dict(mL=1.0, t0=57000.0, beta=0.5, dL=4000.0, dL_dS=0.5,
+              muL_E=0.0, muL_N=0.0, muS_E=3.0, muS_N=0.0, radiusS=1e-5)
+
+    # Two filters with different source origins and limb darkening.
+    limb = cls(**kw, xS0_E=xS0[:, 0], xS0_N=xS0[:, 1], b_sff=[1.0, 1.0],
+               mag_src=[18.0, 18.0], gamma=[0.2, 0.6])
+    assert limb.xL0.shape == (2, 2)
+
+    # Same thetaS0 offset for every filter; lens origins follow xS0.
+    np.testing.assert_allclose(
+        limb.xL0[1] - limb.xL0[0], xS0[1] - xS0[0], rtol=0.0, atol=1e-15
+    )
+
+    # Each filter sees its own gamma.
+    assert limb.limb_gamma(0) == 0.2
+    assert limb.limb_gamma(1) == 0.6
+
+    # One-filter slice matches constructing with that filter alone.
+    limb0 = cls(**kw, xS0_E=xS0[0:1, 0], xS0_N=xS0[0:1, 1], b_sff=[1.0],
+                mag_src=[18.0], gamma=[0.2])
+    np.testing.assert_allclose(limb.xL0[0], limb0.xL0[0], rtol=0.0, atol=1e-15)
+
+    return None
+
+
+def _pstl_noPar_param1_args(mLt=2.0):
+    """Shared constructor kwargs for PSTL_PhotAstrom_noPar_Param1 tests."""
+    return dict(
+        mLp=10.0,
+        mLs=5.0,
+        mLt=mLt,
+        t0=57000.0,
+        xS0_E=np.array([0.0]),
+        xS0_N=np.array([0.01]),
+        beta=0.4,
+        muL_E=0.0,
+        muL_N=0.0,
+        sep12=3.0,
+        sep13=2.0,
+        muS_E=4.0,
+        muS_N=-3.0,
+        dL=2000.0,
+        dS=4000.0,
+        alpha12=90.0,
+        alpha13=45.0,
+        b_sff=np.array([1.0]),
+        mag_src=np.array([18.0]),
+        dmag_Lp_Ls=np.array([20.0]),
+        root_tol=1e-4,
+    )
+
+
+def test_PSTL_PhotAstrom_noPar_Param1():
+    """A-22: construct PSTL Param1; photometry and three-lens astrometry."""
+    args = _pstl_noPar_param1_args()
+    pstl = model.PSTL_PhotAstrom_noPar_Param1(
+        args['mLp'], args['mLs'], args['mLt'], args['t0'],
+        args['xS0_E'], args['xS0_N'], args['beta'],
+        args['muL_E'], args['muL_N'], args['sep12'], args['sep13'],
+        args['muS_E'], args['muS_N'], args['dL'], args['dS'],
+        args['alpha12'], args['alpha13'], args['b_sff'], args['mag_src'],
+        args['dmag_Lp_Ls'], root_tol=args['root_tol'])
+
+    assert pstl.xS0.shape == (1, 2)
+    assert pstl.mLt == args['mLt']
+    assert pstl.m3 > 0
+
+    t = np.array([56000.0, 57000.0, 57500.0, 58000.0])
+    phot = np.asarray(pstl.get_photometry(t), dtype=float)
+    assert phot.shape == (len(t),)
+    assert np.all(np.isfinite(phot))
+
+    # Three resolved lenses: shape [N_times, 3, 2].
+    xL = np.asarray(pstl.get_resolved_lens_astrometry(t), dtype=float)
+    assert xL.shape == (len(t), 3, 2)
+    assert np.all(np.isfinite(xL))
+
+    # Primary/secondary sit at +/- sep12/2 along alpha12 about the origin.
+    offset12 = 0.5 * args['sep12'] * 1e-3 * np.array(
+        [np.sin(np.deg2rad(args['alpha12'])),
+         np.cos(np.deg2rad(args['alpha12']))])
+    xL_origin = 0.5 * (xL[:, 0] + xL[:, 1])
+    np.testing.assert_allclose(
+        xL[:, 0] - xL_origin, np.broadcast_to(offset12, xL[:, 0].shape),
+        rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        xL[:, 1] - xL_origin, np.broadcast_to(-offset12, xL[:, 1].shape),
+        rtol=0, atol=1e-12)
+
+    # Tertiary is sep13 from the primary along alpha13.
+    offset13 = args['sep13'] * 1e-3 * np.array(
+        [np.sin(np.deg2rad(args['alpha13'])),
+         np.cos(np.deg2rad(args['alpha13']))])
+    np.testing.assert_allclose(
+        xL[:, 2] - xL[:, 0], np.broadcast_to(offset13, xL[:, 2].shape),
+        rtol=0, atol=1e-12)
+
+    images, amps = pstl.get_all_arrays(t)
+    images = np.asarray(images)
+    amps = np.asarray(amps)
+    assert images.shape[0] == len(t)
+    assert amps.shape == images.shape
+    assert np.isfinite(amps).sum() >= len(t)
+
+    xS = np.asarray(pstl.get_astrometry(t, image_arr=images, amp_arr=amps))
+    assert xS.shape == (len(t), 2)
+    assert np.all(np.isfinite(xS))
+
+    return None
+
+
+def test_PSTL_mLt_zero_recovers_PSBL():
+    """A-24: mLt -> 0 recovers PSBL_PhotAstrom_noPar_Param1 photometry."""
+    args = _pstl_noPar_param1_args(mLt=0.0)
+    pstl = model.PSTL_PhotAstrom_noPar_Param1(
+        args['mLp'], args['mLs'], args['mLt'], args['t0'],
+        args['xS0_E'], args['xS0_N'], args['beta'],
+        args['muL_E'], args['muL_N'], args['sep12'], args['sep13'],
+        args['muS_E'], args['muS_N'], args['dL'], args['dS'],
+        args['alpha12'], args['alpha13'], args['b_sff'], args['mag_src'],
+        args['dmag_Lp_Ls'], root_tol=args['root_tol'])
+
+    psbl = model.PSBL_PhotAstrom_noPar_Param1(
+        args['mLp'], args['mLs'], args['t0'],
+        args['xS0_E'], args['xS0_N'], args['beta'],
+        args['muL_E'], args['muL_N'], args['muS_E'], args['muS_N'],
+        args['dL'], args['dS'], args['sep12'], args['alpha12'],
+        args['b_sff'], args['mag_src'], args['dmag_Lp_Ls'],
+        root_tol=args['root_tol'])
+
+    # Avoid epochs near caustics where root masking can differ.
+    t = np.array([56000.0, 56500.0, 57500.0, 58000.0])
+    phot_t = np.asarray(pstl.get_photometry(t), dtype=float)
+    phot_b = np.asarray(psbl.get_photometry(t), dtype=float)
+    np.testing.assert_allclose(phot_t, phot_b, rtol=1e-6, atol=1e-6)
+
+    return None
+
+
+def test_PSTL_PhotAstrom_dmag_Lp_Lt_luminous_tertiary():
+    """Luminous tertiary shifts the unlensed lens centroid toward xL3."""
+    args = _pstl_noPar_param1_args()
+    args['b_sff'] = np.array([0.5])
+    args['dmag_Lp_Ls'] = np.array([-20.0])
+    args['dmag_Lp_Lt'] = np.array([0.0])
+    pstl = model.PSTL_PhotAstrom_noPar_Param1(
+        args['mLp'], args['mLs'], args['mLt'], args['t0'],
+        args['xS0_E'], args['xS0_N'], args['beta'],
+        args['muL_E'], args['muL_N'], args['sep12'], args['sep13'],
+        args['muS_E'], args['muS_N'], args['dL'], args['dS'],
+        args['alpha12'], args['alpha13'], args['b_sff'], args['mag_src'],
+        args['dmag_Lp_Ls'], dmag_Lp_Lt=args['dmag_Lp_Lt'],
+        root_tol=args['root_tol'])
+
+    t = np.array([57000.0])
+    xL = np.asarray(pstl.get_resolved_lens_astrometry(t), dtype=float)
+    xL_cent = np.asarray(pstl.get_lens_astrometry(t), dtype=float)
+
+    # Equal primary and tertiary; secondary is dark.
+    expected = 0.5 * (xL[:, 0] + xL[:, 2])
+    np.testing.assert_allclose(xL_cent, expected, rtol=0, atol=1e-10)
+
+    mags = np.asarray(pstl.get_resolved_lens_photometry(), dtype=float)
+    assert mags.shape == (3,)
+    np.testing.assert_allclose(mags[0], mags[2], rtol=0, atol=1e-8)
+    assert mags[1] > mags[0] + 10.0
+
+    # Default dmag_Lp_Lt=-20 keeps the tertiary dark (primary-only centroid).
+    pstl_dark = model.PSTL_PhotAstrom_noPar_Param1(
+        args['mLp'], args['mLs'], args['mLt'], args['t0'],
+        args['xS0_E'], args['xS0_N'], args['beta'],
+        args['muL_E'], args['muL_N'], args['sep12'], args['sep13'],
+        args['muS_E'], args['muS_N'], args['dL'], args['dS'],
+        args['alpha12'], args['alpha13'], args['b_sff'], args['mag_src'],
+        args['dmag_Lp_Ls'], root_tol=args['root_tol'])
+    xL_dark = np.asarray(pstl_dark.get_lens_astrometry(t), dtype=float)
+    np.testing.assert_allclose(xL_dark, xL[:, 0], rtol=0, atol=1e-8)
+    assert 'dmag_Lp_Lt' in pstl_dark.fitter_param_names
+    return None
